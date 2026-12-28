@@ -1,0 +1,1316 @@
+import { useEffect, useState } from 'react';
+import {
+  Archive,
+  CalendarClock,
+  CheckCircle2,
+  ChevronRight,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
+  Database,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  FolderKanban,
+  Loader2,
+  Moon,
+  Package,
+  PieChart,
+  ShieldAlert,
+  Smartphone,
+  Sparkles,
+  Sun,
+  Trash2,
+  Upload,
+  X
+} from 'lucide-react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  checkStoragePersistence,
+  db,
+  getAIConfig,
+  getCloudSyncConfig,
+  getPreferences,
+  saveAIConfig,
+  saveCloudSyncConfig,
+  savePreferences,
+  type StorageHealth
+} from '../db/database';
+import {
+  TOTAL_BUDGET_CATEGORY_ID,
+  type AIConfig,
+  type CategoryType,
+  type CloudSyncConfig,
+  type ThemeMode
+} from '../types';
+import {
+  GITHUB_CREATE_TOKEN_URL,
+  pullBackupFromGitHubGist,
+  pushBackupToGitHubGist,
+  testAndDiscoverCloudBackup
+} from '../services/cloudSyncService';
+import { AI_PRESETS, testAIConnection } from '../services/aiService';
+import { buildCategoryTree, createCategory, setCategoryArchived, upsertBudget } from '../services/catalogService';
+import { computeFixedPlanSummary } from '../services/fixedPlanService';
+import { computeConsumablesOverview } from '../services/consumableService';
+import { computeGearOverview } from '../services/gearService';
+import { computeBudgetProgress } from '../services/statsService';
+import {
+  buildExportFileName,
+  exportBackupJson,
+  exportTransactionsCsv,
+  exportTransactionsXlsxBlob,
+  restoreBackupJson,
+  triggerFileDownload
+} from '../services/importExportService';
+import { centsToYuanString, formatMoney, parseAmountToCents } from '../utils/money';
+import { formatMonthLabel } from '../utils/date';
+import { DynamicIcon, SELECTABLE_ICON_NAMES } from '../components/common/DynamicIcon';
+import { ImportBillModal } from '../components/settings/ImportBillModal';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
+
+interface SettingsPageProps {
+  month: string;
+  externalDrawer?: 'budget' | 'ai' | null;
+  onClearExternalDrawer?: () => void;
+  onOpenInvoiceCenter: (tab?: 'invoices' | 'headers') => void;
+  onOpenFixedPlans: () => void;
+  onOpenConsumables: () => void;
+  onThemeChange: (theme: ThemeMode) => void;
+  onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
+}
+
+const COLOR_PALETTE = [
+  '#10b981', '#f97316', '#3b82f6', '#ec4899', '#8b5cf6', '#ef4444', '#eab308', '#14b8a6', '#6366f1', '#64748b'
+];
+
+export function SettingsPage({
+  month,
+  externalDrawer,
+  onClearExternalDrawer,
+  onOpenInvoiceCenter,
+  onOpenFixedPlans,
+  onOpenConsumables,
+  onThemeChange,
+  onToast
+}: SettingsPageProps) {
+  const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
+  const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
+  const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
+  const invoices = useLiveQuery(() => db.invoices.toArray(), []) ?? [];
+  const invoiceHeaders = useLiveQuery(() => db.invoiceHeaders.toArray(), []) ?? [];
+  const fixedPlans = useLiveQuery(() => db.fixedPlans.toArray(), []) ?? [];
+  const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
+  const gearItems = useLiveQuery(() => db.gearItems.toArray(), []) ?? [];
+  const fixedPlanSummary = computeFixedPlanSummary(fixedPlans);
+  const consumableOverview = computeConsumablesOverview(consumables);
+  const gearOverview = computeGearOverview(gearItems);
+  const prefs = useLiveQuery(() => getPreferences(), []);
+  const cloudConfig = useLiveQuery(() => getCloudSyncConfig(), []);
+
+  const [activeDrawer, setActiveDrawer] = useState<'budget' | 'category' | 'ai' | 'cloud' | 'harmony' | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [storageHealth, setStorageHealth] = useState<StorageHealth | null>(null);
+
+  useEffect(() => {
+    void checkStoragePersistence().then(setStorageHealth);
+  }, []);
+
+  useEffect(() => {
+    if (externalDrawer) {
+      setActiveDrawer(externalDrawer);
+    }
+  }, [externalDrawer]);
+
+  const closeDrawer = () => {
+    setActiveDrawer(null);
+    onClearExternalDrawer?.();
+  };
+
+  useModalBackHandler(Boolean(activeDrawer), closeDrawer, 'settings_drawer');
+
+  // ---------- 预算抽屉状态 ----------
+  const [budgetScope, setBudgetScope] = useState<'default' | 'month'>('default');
+  const budgetTargetMonth = budgetScope === 'default' ? 'default' : month;
+  const budgetProgress = computeBudgetProgress(month, transactions, budgets, categories);
+
+  // ---------- 分类抽屉状态 ----------
+  const [catTab, setCatTab] = useState<CategoryType>('expense');
+  const [newCatParentId, setNewCatParentId] = useState<string>('');
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatIcon, setNewCatIcon] = useState('Utensils');
+  const [newCatColor, setNewCatColor] = useState('#10b981');
+
+  // ---------- AI 配置状态 ----------
+  const [aiForm, setAiForm] = useState<AIConfig | null>(null);
+  const [testingAI, setTestingAI] = useState(false);
+
+  // ---------- GitHub 私有云备份状态 ----------
+  const [cloudForm, setCloudForm] = useState<CloudSyncConfig | null>(null);
+  const [cloudBusy, setCloudBusy] = useState<'idle' | 'test' | 'push' | 'pull'>('idle');
+
+  useEffect(() => {
+    if (activeDrawer === 'ai') {
+      void getAIConfig().then(setAiForm);
+    } else if (activeDrawer === 'cloud') {
+      void getCloudSyncConfig().then(setCloudForm);
+    }
+  }, [activeDrawer]);
+
+  const needsBackupReminder = (() => {
+    if (!prefs) return false;
+    if (transactions.length === 0) return false;
+    // 若已启用 GitHub 自动云备份且 7 天内成功同步过，不打扰用户
+    if (
+      cloudConfig?.enabled &&
+      cloudConfig.autoBackup &&
+      cloudConfig.lastSyncStatus === 'success' &&
+      cloudConfig.lastSyncAt &&
+      Date.now() - cloudConfig.lastSyncAt < 7 * 86_400_000
+    ) {
+      return false;
+    }
+    if (!prefs.lastBackupAt) return true;
+    const daysSince = (Date.now() - prefs.lastBackupAt) / 86_400_000;
+    return daysSince >= 30 || transactions.length - prefs.lastBackupTxCount >= 30;
+  })();
+
+  const formatSyncTime = (ts: number | null) => {
+    if (!ts) return '尚未同步';
+    const d = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const handleCloudSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cloudForm) return;
+    const trimmedToken = cloudForm.token.trim();
+    const saved = await saveCloudSyncConfig({
+      ...cloudForm,
+      token: trimmedToken,
+      enabled: Boolean(trimmedToken)
+    });
+    setCloudForm(saved);
+    onToast(trimmedToken ? 'GitHub 云备份配置已保存' : '已关闭 GitHub 云备份', 'success');
+  };
+
+  const handleCloudTest = async () => {
+    if (!cloudForm?.token.trim()) {
+      onToast('请先粘贴 GitHub Token', 'error');
+      return;
+    }
+    setCloudBusy('test');
+    try {
+      const res = await testAndDiscoverCloudBackup(cloudForm.token);
+      if (res.foundGistId) {
+        const refreshed = await getCloudSyncConfig();
+        setCloudForm(refreshed);
+        onToast('验证通过！已自动发现你之前的私有云备份，可直接拉取恢复或覆盖备份', 'success');
+      } else {
+        await saveCloudSyncConfig({
+          token: cloudForm.token.trim(),
+          enabled: true,
+          autoBackup: cloudForm.autoBackup
+        });
+        onToast('Token 验证通过！云端暂无旧备份，点击「立即备份到云端」即可创建', 'success');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '验证失败', 'error');
+    } finally {
+      setCloudBusy('idle');
+    }
+  };
+
+  const handleCloudPush = async () => {
+    if (!cloudForm?.token.trim()) {
+      onToast('请先粘贴 GitHub Token', 'error');
+      return;
+    }
+    setCloudBusy('push');
+    try {
+      const res = await pushBackupToGitHubGist({
+        isAuto: false,
+        overrideConfig: {
+          token: cloudForm.token.trim(),
+          gistId: cloudForm.gistId.trim(),
+          autoBackup: cloudForm.autoBackup
+        }
+      });
+      const refreshed = await getCloudSyncConfig();
+      setCloudForm(refreshed);
+      onToast(res.createdNew ? '已创建私有云备份并上传成功！' : '已同步最新账本至 GitHub 私有云！', 'success');
+    } catch (err) {
+      const refreshed = await getCloudSyncConfig();
+      setCloudForm(refreshed);
+      onToast(err instanceof Error ? err.message : '云端备份失败', 'error');
+    } finally {
+      setCloudBusy('idle');
+    }
+  };
+
+  const handleCloudPull = async () => {
+    if (!cloudForm?.token.trim()) {
+      onToast('请先粘贴 GitHub Token', 'error');
+      return;
+    }
+    if (!window.confirm('从 GitHub 云端恢复将用云端账本替换当前本机账目（先完成完整性校验，校验失败不改动本机数据）。确认继续？')) {
+      return;
+    }
+    setCloudBusy('pull');
+    try {
+      const stats = await pullBackupFromGitHubGist({
+        token: cloudForm.token.trim(),
+        gistId: cloudForm.gistId.trim()
+      });
+      const refreshed = await getCloudSyncConfig();
+      setCloudForm(refreshed);
+      onToast(`云端恢复成功：${stats.accounts} 个账户，${stats.transactions} 条流水，${stats.debts} 笔借贷`, 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '云端恢复失败', 'error');
+    } finally {
+      setCloudBusy('idle');
+    }
+  };
+
+  const handleSaveBudget = async (categoryId: string, rawValue: string) => {
+    try {
+      const cents = rawValue.trim() ? parseAmountToCents(rawValue) : 0;
+      await upsertBudget(budgetTargetMonth, categoryId, cents);
+      onToast(cents > 0 ? '预算已更新' : '预算已清除', 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '预算格式有误', 'error');
+    }
+  };
+
+  const handleCreateCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await createCategory({
+        name: newCatName,
+        type: catTab,
+        parentId: newCatParentId || undefined,
+        icon: newCatIcon,
+        color: newCatColor
+      });
+      setNewCatName('');
+      onToast(newCatParentId ? '二级分类已新增' : '一级大类已新增', 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '新增失败', 'error');
+    }
+  };
+
+  const handleSaveAI = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!aiForm) return;
+    await saveAIConfig(aiForm);
+    onToast(
+      aiForm.keyStorageMode === 'session'
+        ? 'AI 配置已保存（Key 仅本次会话有效，关闭页面自动清除）'
+        : 'AI 配置已保存至本机数据库',
+      'success'
+    );
+    closeDrawer();
+  };
+
+  const handleTestAI = async () => {
+    if (!aiForm) return;
+    setTestingAI(true);
+    try {
+      const reply = await testAIConnection(aiForm);
+      onToast(`连接成功！模型回复：${reply.slice(0, 30)}`, 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '测试失败', 'error');
+    } finally {
+      setTestingAI(false);
+    }
+  };
+
+  const handleExportJson = async () => {
+    try {
+      const json = await exportBackupJson();
+      triggerFileDownload(json, buildExportFileName('轻记备份', 'json'), 'application/json;charset=utf-8');
+      onToast('JSON 备份已导出（已自动排除 AI Key）', 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '导出失败', 'error');
+    }
+  };
+
+  const handleRestoreJson = async (file: File | undefined) => {
+    if (!file) return;
+    if (!window.confirm('恢复备份将替换当前全部账目数据（先完整校验，校验失败不改动现有数据）。确认继续？')) {
+      return;
+    }
+    try {
+      const raw = await file.text();
+      const stats = await restoreBackupJson(raw);
+      onToast(`恢复成功：${stats.accounts} 个账户，${stats.transactions} 条流水，${stats.debts} 笔借贷`, 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '备份恢复失败', 'error');
+    }
+  };
+
+  const handleExportCsv = async () => {
+    try {
+      const csv = await exportTransactionsCsv();
+      triggerFileDownload(csv, buildExportFileName('轻记账单', 'csv'), 'text/csv;charset=utf-8');
+      onToast('CSV 账单已导出（兼容 Excel 中文）', 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '导出失败', 'error');
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    try {
+      const blob = await exportTransactionsXlsxBlob();
+      triggerFileDownload(blob, buildExportFileName('轻记账单', 'xlsx'));
+      onToast('Excel 账单已导出', 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '导出失败', 'error');
+    }
+  };
+
+  const formatBytes = (bytes: number | null) => {
+    if (bytes === null) return '未知';
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const currentBudgetMap = new Map(
+    budgets.filter((b) => b.month === budgetTargetMonth).map((b) => [b.categoryId, b.amountCents])
+  );
+
+  return (
+    <div className="px-4 pt-3 pb-24 space-y-4">
+      <div className="flex items-center justify-between px-1">
+        <div>
+          <h1 className="text-lg font-extrabold text-slate-900 dark:text-white">我的 · 设置与数据</h1>
+          <p className="text-xs text-slate-400">纯本地零后端架构 · 数据完全掌握在你自己手里</p>
+        </div>
+      </div>
+
+      {/* 备份提醒条 */}
+      {needsBackupReminder && (
+        <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 p-3.5 flex items-center justify-between gap-2">
+          <div className="flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
+            <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <span>
+              {prefs?.lastBackupAt
+                ? '距离上次备份已有一段时间或新增多笔账单，建议导出一份 JSON 备份。'
+                : '你已开始记账，建议定期导出 JSON 备份以防浏览器清理缓存。'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleExportJson()}
+            className="shrink-0 px-3 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-bold"
+          >
+            立即备份
+          </button>
+        </div>
+      )}
+
+      {/* 核心功能配置入口 */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setActiveDrawer('budget')}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-left active:bg-slate-50 dark:active:bg-slate-800"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950 text-emerald-600 flex items-center justify-center">
+              <PieChart className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">预算管理</div>
+              <div className="text-xs text-slate-400">
+                {budgetProgress.total
+                  ? `本月总预算 ${formatMoney(budgetProgress.total.budgetCents, { compact: true })} · 已用 ${budgetProgress.total.rawPercent}%`
+                  : '设置月总预算与分类预算预警'}
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveDrawer('category')}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-left active:bg-slate-50 dark:active:bg-slate-800"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950 text-blue-600 flex items-center justify-center">
+              <FolderKanban className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">分类管理</div>
+              <div className="text-xs text-slate-400">新增自定义分类、归档停用（不破坏历史账单）</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenFixedPlans}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-left active:bg-slate-50 dark:active:bg-slate-800"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-violet-50 dark:bg-violet-950 text-violet-600 flex items-center justify-center">
+              <CalendarClock className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">固定支出前置规划</div>
+              <div className="text-xs text-slate-400">
+                {fixedPlanSummary.activeCount > 0
+                  ? `${fixedPlanSummary.activeCount} 项 · 月摊 ${formatMoney(fixedPlanSummary.monthlyReserveCents)} · 全年 ${formatMoney(fixedPlanSummary.yearlyTotalCents, { compact: true })}`
+                  : '提前规划学费、健身房、话费、加速器等年/月固定支出'}
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenConsumables}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-left active:bg-slate-50 dark:active:bg-slate-800"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950 text-orange-600 flex items-center justify-center">
+              <Package className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">物品管理（装备与消耗品）</div>
+              <div className="text-xs text-slate-400">
+                {gearOverview.activeCount > 0 || consumableOverview.inUseCount > 0
+                  ? `在役装备 ${gearOverview.activeCount} 件（${formatMoney(gearOverview.activeDailyCostCents)}/天）· 消耗品 ${consumableOverview.inUseCount} 件`
+                  : '追踪数码/自行车/电脑日均持有成本与消耗品性价比'}
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenInvoiceCenter('invoices')}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-left active:bg-slate-50 dark:active:bg-slate-800"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-600 flex items-center justify-center">
+              <FileText className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">发票管理与抬头</div>
+              <div className="text-xs text-slate-400">
+                已存 {invoices.length} 张发票 · {invoiceHeaders.length} 个开票抬头（一键复制税号/定位账单）
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveDrawer('ai')}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-left active:bg-slate-50 dark:active:bg-slate-800"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950 text-purple-600 flex items-center justify-center">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">AI 识别模型配置</div>
+              <div className="text-xs text-slate-400">支持百炼 / DeepSeek / OpenRouter / OpenAI 与会话密钥模式</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveDrawer('cloud')}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-left active:bg-slate-50 dark:active:bg-slate-800"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950 text-sky-600 flex items-center justify-center">
+              <Cloud className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                GitHub 私有云备份 / 恢复
+                {cloudConfig?.enabled && cloudConfig.token && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-300 font-semibold">
+                    {cloudConfig.autoBackup ? '自动备份已开' : '已配置'}
+                  </span>
+                )}
+              </div>
+              <div className="text-xs text-slate-400">
+                {cloudConfig?.lastSyncAt
+                  ? `上次云同步：${formatSyncTime(cloudConfig.lastSyncAt)}`
+                  : '免费私有 Gist 备份，防浏览器清缓存、换新机秒恢复'}
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowImportModal(true)}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-left active:bg-slate-50 dark:active:bg-slate-800"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950 text-amber-600 flex items-center justify-center">
+              <FileSpreadsheet className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">账单导入（微信 / 支付宝 / 鲸鲨 / CSV）</div>
+              <div className="text-xs text-slate-400">支持支付方式映射、单号/指纹去重、审核入账与批次撤销</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+      </div>
+
+      {/* 数据备份与导出 */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+            <Database className="w-4 h-4 text-emerald-500" />
+            数据安全与导入导出
+          </div>
+          <span
+            className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${
+              storageHealth?.persisted
+                ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-300'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+            }`}
+          >
+            {storageHealth?.persisted ? '持久化已保护' : '常规本地存储'}
+          </span>
+        </div>
+
+        <div className="text-xs text-slate-400 flex items-center justify-between">
+          <span>本地已存 {transactions.length} 条流水</span>
+          <span>占用 {formatBytes(storageHealth?.usageBytes ?? null)}</span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => void handleExportJson()}
+            className="py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+          >
+            <Download className="w-4 h-4" />
+            导出 JSON 备份
+          </button>
+
+          <label className="py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
+            <Upload className="w-4 h-4" />
+            从 JSON 恢复
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                void handleRestoreJson(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+          </label>
+
+          <button
+            type="button"
+            onClick={() => void handleExportCsv()}
+            className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            导出 CSV 表格
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportXlsx()}
+            className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            导出 Excel (.xlsx)
+          </button>
+        </div>
+      </div>
+
+      {/* 偏好与鸿蒙指引 */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            {prefs?.theme === 'dark' ? <Moon className="w-4 h-4 text-indigo-400" /> : <Sun className="w-4 h-4 text-amber-500" />}
+            外观主题
+          </div>
+          <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold">
+            {([
+              { id: 'light', label: '浅色' },
+              { id: 'dark', label: '深色' },
+              { id: 'system', label: '系统' }
+            ] as const).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={async () => {
+                  await savePreferences({ theme: t.id });
+                  onThemeChange(t.id);
+                }}
+                className={`px-2.5 py-1 rounded-lg ${
+                  (prefs?.theme ?? 'system') === t.id
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-500'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <label className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 cursor-pointer">
+          <div>
+            <div className="text-sm font-semibold">净资产计入借出/借入余额</div>
+            <div className="text-[11px] text-slate-400">应收款计入总资产，应付款计入总负债</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={prefs?.includeDebtsInNetWorth ?? true}
+            onChange={async (e) => {
+              await savePreferences({ includeDebtsInNetWorth: e.target.checked });
+            }}
+            className="w-4 h-4 accent-emerald-500"
+          />
+        </label>
+
+        <button
+          type="button"
+          onClick={() => setActiveDrawer('harmony')}
+          className="w-full pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-left"
+        >
+          <div className="flex items-center gap-2 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+            <Smartphone className="w-4 h-4" />
+            鸿蒙手机“添加到桌面”使用指南
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+      </div>
+
+      {/* ---------- 预算管理抽屉 ---------- */}
+      {activeDrawer === 'budget' && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[88vh] flex flex-col space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">预算管理</h3>
+              <button type="button" onClick={closeDrawer} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setBudgetScope('default')}
+                className={`py-2 rounded-lg ${budgetScope === 'default' ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-slate-500'}`}
+              >
+                每月默认预算
+              </button>
+              <button
+                type="button"
+                onClick={() => setBudgetScope('month')}
+                className={`py-2 rounded-lg ${budgetScope === 'month' ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-slate-500'}`}
+              >
+                仅 {formatMonthLabel(month)} 覆盖
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-3">
+              {/* 总预算 */}
+              <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-emerald-800 dark:text-emerald-200">月总预算（元）</div>
+                  <div className="text-[11px] text-emerald-600/80 dark:text-emerald-400">填 0 或清空表示不设限</div>
+                </div>
+                <input
+                  key={`${budgetTargetMonth}_${TOTAL_BUDGET_CATEGORY_ID}`}
+                  type="number"
+                  step="1"
+                  defaultValue={
+                    currentBudgetMap.get(TOTAL_BUDGET_CATEGORY_ID)
+                      ? centsToYuanString(currentBudgetMap.get(TOTAL_BUDGET_CATEGORY_ID)!, 0)
+                      : ''
+                  }
+                  onBlur={(e) => void handleSaveBudget(TOTAL_BUDGET_CATEGORY_ID, e.target.value)}
+                  placeholder="如 3000"
+                  className="w-28 text-right font-bold px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-800 text-sm outline-none"
+                />
+              </div>
+
+              {/* 分类预算（按一级大类分组，支持整类预算与二级单项预算） */}
+              <div className="space-y-2.5">
+                <div className="text-xs font-bold text-slate-500 px-1">
+                  支出分类预算（可给一级大类设整类上限，也可给二级细项单独设限）
+                </div>
+                {buildCategoryTree(categories, 'expense').map((group) => {
+                  const parentSaved = currentBudgetMap.get(group.parent.id);
+                  const parentProg = budgetProgress.categories.find((p) => p.categoryId === group.parent.id);
+                  return (
+                    <div
+                      key={`${budgetTargetMonth}_${group.parent.id}`}
+                      className="rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden"
+                    >
+                      {/* 一级大类整类预算 */}
+                      <div className="p-3 bg-slate-100/85 dark:bg-slate-800/80 border-b border-slate-200/70 dark:border-slate-700/70 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <DynamicIcon name={group.parent.icon} className="w-4 h-4" style={{ color: group.parent.color }} />
+                            <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                              {group.parent.name}（整类）
+                            </span>
+                          </div>
+                          <input
+                            type="number"
+                            step="1"
+                            defaultValue={parentSaved ? centsToYuanString(parentSaved, 0) : ''}
+                            onBlur={(e) => void handleSaveBudget(group.parent.id, e.target.value)}
+                            placeholder="整类限额"
+                            className="w-24 text-right font-bold px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                          />
+                        </div>
+                        {parentProg && (
+                          <div className="space-y-1">
+                            <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  parentProg.status === 'exceeded'
+                                    ? 'bg-rose-500'
+                                    : parentProg.status === 'warning'
+                                      ? 'bg-amber-500'
+                                      : 'bg-emerald-500'
+                                }`}
+                                style={{ width: `${parentProg.barPercent}%` }}
+                              />
+                            </div>
+                            <div className="flex justify-between text-[10px] text-slate-400">
+                              <span>本月整类净支出 {formatMoney(parentProg.spentCents)}</span>
+                              <span>{parentProg.rawPercent}%</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 二级细项预算 */}
+                      {group.children.length > 0 && (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                          {group.children.map((cat) => {
+                            const saved = currentBudgetMap.get(cat.id);
+                            const prog = budgetProgress.categories.find((p) => p.categoryId === cat.id);
+                            return (
+                              <div key={`${budgetTargetMonth}_${cat.id}`} className="px-3 py-2 pl-7 space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs text-slate-600 dark:text-slate-300">{cat.name}</span>
+                                  <input
+                                    type="number"
+                                    step="1"
+                                    defaultValue={saved ? centsToYuanString(saved, 0) : ''}
+                                    onBlur={(e) => void handleSaveBudget(cat.id, e.target.value)}
+                                    placeholder="未设"
+                                    className="w-20 text-right font-semibold px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] outline-none"
+                                  />
+                                </div>
+                                {prog && (
+                                  <div className="flex justify-between text-[10px] text-slate-400">
+                                    <span>本月 {formatMoney(prog.spentCents)}</span>
+                                    <span>{prog.rawPercent}%</span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- 分类管理抽屉 ---------- */}
+      {activeDrawer === 'category' && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[88vh] flex flex-col space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">分类管理</h3>
+              <button type="button" onClick={closeDrawer} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => {
+                  setCatTab('expense');
+                  setNewCatParentId('');
+                }}
+                className={`py-2 rounded-lg ${catTab === 'expense' ? 'bg-rose-500 text-white' : 'text-slate-500'}`}
+              >
+                支出分类
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCatTab('income');
+                  setNewCatParentId('');
+                }}
+                className={`py-2 rounded-lg ${catTab === 'income' ? 'bg-emerald-500 text-white' : 'text-slate-500'}`}
+              >
+                收入分类
+              </button>
+            </div>
+
+            {/* 新增一级/二级分类 */}
+            <form onSubmit={(e) => void handleCreateCategory(e)} className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 space-y-2.5">
+              <select
+                value={newCatParentId}
+                onChange={(e) => setNewCatParentId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+              >
+                <option value="">新建为「一级大类」</option>
+                {categories
+                  .filter((c) => c.type === catTab && !c.parentId && !c.isArchived && !c.isSystem)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      归属一级大类：{p.name}（新增二级分类）
+                    </option>
+                  ))}
+              </select>
+              <div className="flex gap-2">
+                <input
+                  required
+                  type="text"
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  placeholder={newCatParentId ? '新二级分类名（如 宠物、桌游）' : '新一级大类名（如 宠物养育）'}
+                  className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+                <button type="submit" className="px-4 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold">
+                  添加
+                </button>
+              </div>
+              <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                {COLOR_PALETTE.map((col) => (
+                  <button
+                    key={col}
+                    type="button"
+                    onClick={() => setNewCatColor(col)}
+                    className={`w-6 h-6 rounded-full shrink-0 ${newCatColor === col ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-white' : ''}`}
+                    style={{ backgroundColor: col }}
+                  />
+                ))}
+              </div>
+              <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                {SELECTABLE_ICON_NAMES.slice(0, 14).map((ic) => (
+                  <button
+                    key={ic}
+                    type="button"
+                    onClick={() => setNewCatIcon(ic)}
+                    className={`w-8 h-8 rounded-lg shrink-0 flex items-center justify-center ${
+                      newCatIcon === ic ? 'bg-emerald-500 text-white' : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <DynamicIcon name={ic} className="w-4 h-4" />
+                  </button>
+                ))}
+              </div>
+            </form>
+
+            {/* 分组树状分类列表 */}
+            <div className="flex-1 overflow-y-auto space-y-2.5">
+              {buildCategoryTree(categories, catTab, { includeArchived: true }).map((group) => (
+                <div
+                  key={group.parent.id}
+                  className="rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden"
+                >
+                  <div className="px-3.5 py-3 bg-slate-100/85 dark:bg-slate-800/80 border-b border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between">
+                    <div className={`flex items-center gap-2.5 ${group.parent.isArchived ? 'opacity-50' : ''}`}>
+                      <div
+                        className="w-7 h-7 rounded-lg flex items-center justify-center"
+                        style={{ backgroundColor: `${group.parent.color}20`, color: group.parent.color }}
+                      >
+                        <DynamicIcon name={group.parent.icon} className="w-4 h-4" />
+                      </div>
+                      <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                        {group.parent.name} {group.parent.isArchived && '(已归档)'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await setCategoryArchived(group.parent.id, !group.parent.isArchived);
+                        onToast(group.parent.isArchived ? '已恢复大类' : '已归档大类（历史流水不受影响）', 'info');
+                      }}
+                      className="text-[11px] font-semibold text-slate-500 hover:text-emerald-600 flex items-center gap-1"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      {group.parent.isArchived ? '恢复' : '归档'}
+                    </button>
+                  </div>
+                  {group.children.length > 0 && (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                      {group.children.map((cat) => (
+                        <div key={cat.id} className="px-3 py-2 pl-8 flex items-center justify-between">
+                          <span className={`text-xs ${cat.isArchived ? 'opacity-50 line-through' : 'text-slate-700 dark:text-slate-200'}`}>
+                            {cat.name} {cat.isArchived && '(已归档)'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await setCategoryArchived(cat.id, !cat.isArchived);
+                              onToast(cat.isArchived ? '已恢复二级分类' : '已归档（历史记录仍保留该分类）', 'info');
+                            }}
+                            className="text-[11px] text-slate-400 hover:text-emerald-600"
+                          >
+                            {cat.isArchived ? '恢复' : '归档'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- AI 配置抽屉 ---------- */}
+      {activeDrawer === 'ai' && aiForm && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+          <form
+            onSubmit={(e) => void handleSaveAI(e)}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[90vh] overflow-y-auto space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">AI 识别模型配置（BYOK）</h3>
+              <button type="button" onClick={closeDrawer} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-[11px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-500 leading-relaxed">
+              零后端纯前端直连：你输入的文本与压缩后的小票图片会直接发送至下方配置的模型服务商。建议使用独立的限额子 API Key；JSON 导出备份会自动剔除密钥。
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-500">服务商预设</label>
+                <select
+                  value={aiForm.presetId}
+                  onChange={(e) => {
+                    const p = AI_PRESETS.find((item) => item.id === e.target.value);
+                    if (!p) return;
+                    setAiForm((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            presetId: p.id,
+                            baseUrl: p.baseUrl || prev.baseUrl,
+                            model: p.defaultModel || prev.model,
+                            supportsVision: p.supportsVision
+                          }
+                        : prev
+                    );
+                  }}
+                  className="mt-1 w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                >
+                  {AI_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  {AI_PRESETS.find((p) => p.id === aiForm.presetId)?.note}
+                </p>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-500">接口 Base URL</label>
+                <input
+                  required
+                  type="url"
+                  value={aiForm.baseUrl}
+                  onChange={(e) => setAiForm({ ...aiForm, baseUrl: e.target.value })}
+                  placeholder="https://.../v1"
+                  className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-500">模型名称</label>
+                <input
+                  required
+                  type="text"
+                  value={aiForm.model}
+                  onChange={(e) => setAiForm({ ...aiForm, model: e.target.value })}
+                  placeholder="qwen-vl-plus / deepseek-chat / gpt-4o-mini"
+                  className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+              </div>
+
+              <label className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs cursor-pointer">
+                <span>该模型支持图片 / 截图视觉识别</span>
+                <input
+                  type="checkbox"
+                  checked={aiForm.supportsVision}
+                  onChange={(e) => setAiForm({ ...aiForm, supportsVision: e.target.checked })}
+                  className="accent-emerald-500"
+                />
+              </label>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-500">API Key</label>
+                  {aiForm.apiKey && (
+                    <button
+                      type="button"
+                      onClick={() => setAiForm({ ...aiForm, apiKey: '' })}
+                      className="text-[11px] text-rose-500 flex items-center gap-0.5"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      清除密钥
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={aiForm.apiKey}
+                  onChange={(e) => setAiForm({ ...aiForm, apiKey: e.target.value })}
+                  placeholder="sk-..."
+                  className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAiForm({ ...aiForm, keyStorageMode: 'local' })}
+                  className={`p-2.5 rounded-xl border text-left text-xs ${
+                    aiForm.keyStorageMode === 'local'
+                      ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50'
+                      : 'border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <div className="font-bold">本机记住 Key</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">存本机浏览器，下次免输</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAiForm({ ...aiForm, keyStorageMode: 'session' })}
+                  className={`p-2.5 rounded-xl border text-left text-xs ${
+                    aiForm.keyStorageMode === 'session'
+                      ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50'
+                      : 'border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <div className="font-bold">仅本次会话</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">仅存内存，关闭即清</div>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={testingAI}
+                onClick={() => void handleTestAI()}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+              >
+                {testingAI ? '测试中...' : '测试连通性'}
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                保存配置
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ---------- GitHub 私有云备份抽屉 ---------- */}
+      {activeDrawer === 'cloud' && cloudForm && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+          <form
+            onSubmit={(e) => void handleCloudSave(e)}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[90vh] overflow-y-auto space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base flex items-center gap-1.5">
+                <Cloud className="w-5 h-5 text-sky-500" />
+                GitHub 私有云备份 / 恢复
+              </h3>
+              <button type="button" onClick={closeDrawer} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-[11px] px-3 py-2.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900 text-slate-600 dark:text-slate-300 space-y-1.5 leading-relaxed">
+              <div className="font-bold text-sky-700 dark:text-sky-300">1 分钟免费配置步骤：</div>
+              <div>
+                1. 点击打开{' '}
+                <a
+                  href={GITHUB_CREATE_TOKEN_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sky-600 dark:text-sky-400 font-bold underline inline-flex items-center gap-0.5"
+                >
+                  GitHub 申请 Token 页面
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                （已自动勾好最小 <code>gist</code> 权限）
+              </div>
+              <div>2. 页面拉到最底部点绿色按钮「Generate token」，复制 <code>ghp_...</code> 粘贴到下方即可。</div>
+              <div className="text-slate-400">
+                注：账本存在你账号下仅自己可见的 <strong>Secret Gist</strong>，备份内容自动剔除 AI Key 与 GitHub Token。
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-500">GitHub Personal Access Token</label>
+                  {cloudForm.token && (
+                    <button
+                      type="button"
+                      onClick={() => setCloudForm({ ...cloudForm, token: '', enabled: false })}
+                      className="text-[11px] text-rose-500 flex items-center gap-0.5"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      清除 Token
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={cloudForm.token}
+                  onChange={(e) => setCloudForm({ ...cloudForm, token: e.target.value })}
+                  placeholder="粘贴 ghp_...（只需 gist 权限）"
+                  className="mt-1 w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+              </div>
+
+              <label className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 cursor-pointer">
+                <div>
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-100">记账 / 导入后自动后台云备份</div>
+                  <div className="text-[11px] text-slate-400">联网时静默防抖上传；新机空账本自动保护不覆盖云端</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={cloudForm.autoBackup}
+                  onChange={(e) => setCloudForm({ ...cloudForm, autoBackup: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-500"
+                />
+              </label>
+
+              {cloudForm.gistId && (
+                <div className="text-[11px] text-slate-400 px-1 truncate">
+                  已绑定私有 Gist ID：<code>{cloudForm.gistId}</code>
+                </div>
+              )}
+
+              {cloudForm.lastSyncMessage && (
+                <div
+                  className={`text-xs px-3 py-2 rounded-xl ${
+                    cloudForm.lastSyncStatus === 'error'
+                      ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300'
+                      : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  {cloudForm.lastSyncMessage}
+                  {cloudForm.lastSyncAt ? ` · ${formatSyncTime(cloudForm.lastSyncAt)}` : ''}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={cloudBusy !== 'idle'}
+                  onClick={() => void handleCloudTest()}
+                  className="py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1 disabled:opacity-50"
+                >
+                  {cloudBusy === 'test' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  验证 & 查找备份
+                </button>
+                <button
+                  type="submit"
+                  disabled={cloudBusy !== 'idle'}
+                  className="py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold flex items-center justify-center gap-1 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  保存设置
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={cloudBusy !== 'idle'}
+                  onClick={() => void handleCloudPush()}
+                  className="py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  {cloudBusy === 'push' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CloudUpload className="w-4 h-4" />}
+                  立即备份到云端
+                </button>
+                <button
+                  type="button"
+                  disabled={cloudBusy !== 'idle'}
+                  onClick={() => void handleCloudPull()}
+                  className="py-2.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  {cloudBusy === 'pull' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CloudDownload className="w-4 h-4" />}
+                  从云端恢复账本
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ---------- 鸿蒙桌面安装指引抽屉 ---------- */}
+      {activeDrawer === 'harmony' && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">鸿蒙手机添加到桌面指南</h3>
+              <button type="button" onClick={closeDrawer} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-2.5 list-decimal pl-4 leading-relaxed">
+              <li>将构建后的 <code>dist/</code> 免费部署到 Cloudflare Pages / Vercel / GitHub Pages，获得 <strong>HTTPS</strong> 访问地址。</li>
+              <li>首次在 <strong>华为浏览器</strong> 中联网打开该地址，等待页面加载完成（Service Worker 会自动缓存静态资源以便断网离线启动）。</li>
+              <li>点击浏览器底部或右上角菜单「<strong>更多 / 分享</strong>」→ 选择「<strong>添加到桌面 / 添加快捷方式</strong>」。</li>
+              <li>后续直接从鸿蒙桌面图标即可启动记账（支持断网离线记账）。换手机或重装浏览器前，请先在本页导出 <strong>JSON 备份</strong>。</li>
+            </ol>
+          </div>
+        </div>
+      )}
+
+      {/* 账单导入审核向导弹窗 */}
+      <ImportBillModal isOpen={showImportModal} onClose={() => setShowImportModal(false)} onToast={onToast} />
+    </div>
+  );
+}

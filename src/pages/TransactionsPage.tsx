@@ -1,0 +1,581 @@
+import { useMemo, useState } from 'react';
+import { ArrowUpDown, ChevronLeft, ChevronRight, Receipt, Search, Sparkles, SlidersHorizontal, X } from 'lucide-react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from '../db/database';
+import type { Transaction } from '../types';
+import { computeBudgetProgress, computePeriodSummary } from '../services/statsService';
+import { formatCategoryDisplayName } from '../services/catalogService';
+import { isPendingReimbursement } from '../services/reimburseService';
+import { formatFriendlyDate, formatMonthLabel, getMonthPrefix, shiftMonth } from '../utils/date';
+import { formatMoney } from '../utils/money';
+import { DynamicIcon } from '../components/common/DynamicIcon';
+
+type TxSortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
+
+interface TransactionsPageProps {
+  month: string;
+  onChangeMonth: (next: string) => void;
+  onEditTransaction: (tx: Transaction) => void;
+  onOpenDebtDetail: (debtId: string) => void;
+  onOpenReimburseTab: () => void;
+  onOpenAI: () => void;
+  onOpenBudgetSettings: () => void;
+}
+
+const SOURCE_BADGES: Record<string, string> = {
+  ai: 'AI',
+  wechat: '微信',
+  alipay: '支付宝',
+  jinsha: '鲸鲨',
+  csv: 'CSV',
+  debt: '借贷',
+  system: '校准'
+};
+
+export function TransactionsPage({
+  month,
+  onChangeMonth,
+  onEditTransaction,
+  onOpenDebtDetail,
+  onOpenReimburseTab,
+  onOpenAI,
+  onOpenBudgetSettings
+}: TransactionsPageProps) {
+  const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
+  const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
+  const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
+  const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
+
+  const [keyword, setKeyword] = useState('');
+  const [searchAllMonths, setSearchAllMonths] = useState(false);
+  const [filterAccountId, setFilterAccountId] = useState('');
+  const [filterType, setFilterType] = useState('');
+  const [sortBy, setSortBy] = useState<TxSortKey>('date_desc');
+  const [showFilters, setShowFilters] = useState(false);
+
+  const pendingReimburseStats = useMemo(() => {
+    const list = transactions.filter(isPendingReimbursement);
+    return {
+      count: list.length,
+      totalCents: list.reduce((s, t) => s + t.amountCents, 0)
+    };
+  }, [transactions]);
+
+  const accMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+  const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+
+  const monthTxs = useMemo(() => {
+    return transactions
+      .filter((tx) => getMonthPrefix(tx.date) === month)
+      .sort((a, b) => {
+        if (a.date !== b.date) return b.date.localeCompare(a.date);
+        if ((a.time ?? '') !== (b.time ?? '')) return (b.time ?? '').localeCompare(a.time ?? '');
+        return b.createdAt - a.createdAt;
+      });
+  }, [transactions, month]);
+
+  const summary = useMemo(() => computePeriodSummary(monthTxs, categories), [monthTxs, categories]);
+  const budgetProgress = useMemo(
+    () => computeBudgetProgress(month, transactions, budgets, categories),
+    [month, transactions, budgets, categories]
+  );
+
+  const filteredTxs = useMemo(() => {
+    const kw = keyword.trim().toLowerCase();
+    const basePool = kw && searchAllMonths ? transactions : monthTxs;
+    const list = basePool.filter((tx) => {
+      if (filterAccountId && tx.accountId !== filterAccountId && tx.toAccountId !== filterAccountId) {
+        return false;
+      }
+      if (filterType && tx.type !== filterType) {
+        return false;
+      }
+      if (kw) {
+        const catName = formatCategoryDisplayName(tx.categoryId, catMap);
+        const accName = tx.accountId ? (accMap.get(tx.accountId)?.name ?? '') : '';
+        const text = `${tx.note} ${catName} ${accName} ${tx.date}`.toLowerCase();
+        if (!text.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'amount_desc') return b.amountCents - a.amountCents || b.date.localeCompare(a.date);
+      if (sortBy === 'amount_asc') return a.amountCents - b.amountCents || b.date.localeCompare(a.date);
+      if (sortBy === 'date_asc') {
+        if (a.date !== b.date) return a.date.localeCompare(b.date);
+        return a.createdAt - b.createdAt;
+      }
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      if ((a.time ?? '') !== (b.time ?? '')) return (b.time ?? '').localeCompare(a.time ?? '');
+      return b.createdAt - a.createdAt;
+    });
+  }, [transactions, monthTxs, keyword, searchAllMonths, filterAccountId, filterType, sortBy, catMap, accMap]);
+
+  const groupedByDate = useMemo(() => {
+    const groups: Array<{
+      date: string;
+      items: Transaction[];
+      dayExpenseCents: number;
+      dayIncomeCents: number;
+    }> = [];
+    const map = new Map<string, (typeof groups)[number]>();
+
+    for (const tx of filteredTxs) {
+      let g = map.get(tx.date);
+      if (!g) {
+        g = { date: tx.date, items: [], dayExpenseCents: 0, dayIncomeCents: 0 };
+        map.set(tx.date, g);
+        groups.push(g);
+      }
+      g.items.push(tx);
+      if (tx.type === 'expense') g.dayExpenseCents += tx.amountCents;
+      else if (tx.type === 'refund') g.dayExpenseCents -= tx.amountCents;
+      else if (tx.type === 'repay_out') g.dayExpenseCents += tx.interestCents ?? 0;
+      else if (tx.type === 'income') g.dayIncomeCents += tx.amountCents;
+      else if (tx.type === 'repay_in') g.dayIncomeCents += tx.interestCents ?? 0;
+    }
+
+    return groups;
+  }, [filteredTxs]);
+
+  const handleRowClick = (tx: Transaction) => {
+    if (tx.debtId) {
+      onOpenDebtDetail(tx.debtId);
+      return;
+    }
+    if (tx.type === 'adjustment') {
+      return;
+    }
+    onEditTransaction(tx);
+  };
+
+  const renderTxMeta = (tx: Transaction) => {
+    const cat = tx.categoryId ? catMap.get(tx.categoryId) : undefined;
+    const acc = tx.accountId ? accMap.get(tx.accountId) : undefined;
+    const toAcc = tx.toAccountId ? accMap.get(tx.toAccountId) : undefined;
+
+    if (tx.type === 'transfer') {
+      return {
+        title: tx.note || '账户转账',
+        subtitle: `${acc?.name ?? '账户'} → ${toAcc?.name ?? '账户'}`,
+        icon: 'ArrowRightLeft',
+        color: '#3b82f6',
+        amountText: formatMoney(tx.amountCents),
+        amountClass: 'text-blue-600 dark:text-blue-400'
+      };
+    }
+
+    if (tx.type === 'lend' || tx.type === 'borrow' || tx.type === 'repay_in' || tx.type === 'repay_out') {
+      const labelMap = {
+        lend: '借出',
+        borrow: '借入',
+        repay_in: '收回借款',
+        repay_out: '归还借款'
+      } as const;
+      const isOut = tx.type === 'lend' || tx.type === 'repay_out';
+      return {
+        title: tx.note || labelMap[tx.type],
+        subtitle: `${labelMap[tx.type]} · ${acc?.name ?? '未联动账户'}${tx.interestCents ? ` · 含息${formatMoney(tx.interestCents)}` : ''}`,
+        icon: 'Wallet',
+        color: isOut ? '#f59e0b' : '#10b981',
+        amountText: `${isOut ? '-' : '+'}${formatMoney(tx.amountCents)}`,
+        amountClass: isOut ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
+      };
+    }
+
+    if (tx.type === 'adjustment') {
+      return {
+        title: tx.note || '余额校准',
+        subtitle: `系统校准 · ${acc?.name ?? '账户'}`,
+        icon: 'SlidersHorizontal',
+        color: '#64748b',
+        amountText: formatMoney(tx.amountCents),
+        amountClass: 'text-slate-500'
+      };
+    }
+
+    const isRefund = tx.type === 'refund';
+    const isIncome = tx.type === 'income';
+    const catDisplay = formatCategoryDisplayName(tx.categoryId, catMap);
+    return {
+      title: tx.note || cat?.name || (isIncome ? '收入' : '支出'),
+      subtitle: `${catDisplay}${isRefund ? '(退款)' : ''} · ${acc?.name ?? '账户'}`,
+      icon: cat?.icon ?? 'MoreHorizontal',
+      color: cat?.color ?? '#64748b',
+      amountText: `${isIncome || isRefund ? '+' : '-'}${formatMoney(tx.amountCents)}`,
+      amountClass: isIncome
+        ? 'text-emerald-600 dark:text-emerald-400'
+        : isRefund
+          ? 'text-amber-600 dark:text-amber-400'
+          : 'text-slate-900 dark:text-slate-100'
+    };
+  };
+
+  return (
+    <div className="px-4 pt-3 pb-24 space-y-4">
+      {/* 顶部月份切换 + 搜索 */}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 rounded-2xl px-2 py-1 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+          <button
+            type="button"
+            onClick={() => onChangeMonth(shiftMonth(month, -1))}
+            className="p-1.5 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="上个月"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <span className="text-sm font-bold px-2 text-slate-900 dark:text-white">{formatMonthLabel(month)}</span>
+          <button
+            type="button"
+            onClick={() => onChangeMonth(shiftMonth(month, 1))}
+            className="p-1.5 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="下个月"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <label className="flex items-center gap-1 bg-white dark:bg-slate-900 rounded-2xl px-2.5 py-2 border border-slate-200/80 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 shadow-sm">
+            <ArrowUpDown className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as TxSortKey)}
+              className="bg-transparent outline-none"
+              aria-label="账单排序方式"
+            >
+              <option value="date_desc">时间新→旧</option>
+              <option value="date_asc">时间旧→新</option>
+              <option value="amount_desc">金额高→低</option>
+              <option value="amount_asc">金额低→高</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            className={`p-2.5 rounded-2xl border transition ${
+              showFilters || keyword || filterAccountId || filterType
+                ? 'bg-emerald-50 dark:bg-emerald-950 border-emerald-300 dark:border-emerald-800 text-emerald-600'
+                : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+            }`}
+            aria-label="搜索与筛选"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* 渐变收支总览卡片 */}
+      <div className="rounded-3xl bg-gradient-to-br from-emerald-500 via-emerald-600 to-teal-700 text-white p-5 shadow-md shadow-emerald-500/20 space-y-4">
+        <div>
+          <div className="text-xs text-emerald-100">本月净支出</div>
+          <div className="text-3xl font-extrabold tracking-tight tabular-nums mt-1">
+            {formatMoney(summary.netExpenseCents)}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/15">
+          <div>
+            <div className="text-[11px] text-emerald-100">本月收入</div>
+            <div className="text-base font-bold tabular-nums mt-0.5">{formatMoney(summary.netIncomeCents)}</div>
+          </div>
+          <div>
+            <div className="text-[11px] text-emerald-100">本月结余</div>
+            <div className="text-base font-bold tabular-nums mt-0.5">
+              {formatMoney(summary.balanceCents, { showSign: true })}
+            </div>
+          </div>
+        </div>
+
+        {/* 预算迷你进度条 */}
+        {budgetProgress.total ? (
+          <button
+            type="button"
+            onClick={onOpenBudgetSettings}
+            className="w-full text-left bg-black/15 rounded-2xl p-3 space-y-1.5 active:scale-[0.99] transition"
+          >
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-emerald-50 font-medium">
+                月总预算 {formatMoney(budgetProgress.total.budgetCents, { compact: true })}
+              </span>
+              <span className="font-bold">
+                {budgetProgress.total.status === 'exceeded'
+                  ? `超支 ${formatMoney(Math.abs(budgetProgress.total.remainingCents))}`
+                  : `剩余 ${formatMoney(budgetProgress.total.remainingCents)}`}
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-white/25 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  budgetProgress.total.status === 'exceeded'
+                    ? 'bg-rose-400'
+                    : budgetProgress.total.status === 'warning'
+                      ? 'bg-amber-300'
+                      : 'bg-white'
+                }`}
+                style={{ width: `${budgetProgress.total.barPercent}%` }}
+              />
+            </div>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenBudgetSettings}
+            className="text-xs text-emerald-100 underline underline-offset-2"
+          >
+            + 设置本月预算，实时掌控花销进度
+          </button>
+        )}
+      </div>
+
+      {/* 待报销提醒条（存在未报销账单时自动展示，点击直达待报销专页） */}
+      {pendingReimburseStats.count > 0 && (
+        <button
+          type="button"
+          onClick={onOpenReimburseTab}
+          className="w-full px-4 py-3 rounded-2xl bg-teal-50 dark:bg-teal-950/50 border border-teal-200/80 dark:border-teal-800 flex items-center justify-between text-left active:scale-[0.99] transition"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-teal-500 text-white flex items-center justify-center shrink-0">
+              <Receipt className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-teal-900 dark:text-teal-100">
+                待报销垫付（{pendingReimburseStats.count} 笔未报销）
+              </div>
+              <div className="text-[11px] text-teal-600 dark:text-teal-300">
+                合计 {formatMoney(pendingReimburseStats.totalCents)} · 点击单独查看与核销
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-teal-500 shrink-0" />
+        </button>
+      )}
+
+      {/* 常驻显眼搜索栏（支持搜索本月或一键切换搜全部月份） */}
+      <div className="space-y-2">
+        <div className="flex items-center gap-2 bg-white dark:bg-slate-900 rounded-2xl px-3.5 py-2.5 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+          <Search className="w-4 h-4 text-emerald-500 shrink-0" />
+          <input
+            type="text"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            placeholder="搜索账单备注、分类、账户（如：火锅、打车、平板）..."
+            className="flex-1 min-w-0 bg-transparent text-xs outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+          />
+          {keyword && (
+            <button
+              type="button"
+              onClick={() => setKeyword('')}
+              className="p-0.5 text-slate-400 hover:text-slate-600"
+              aria-label="清空搜索"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {keyword.trim() && (
+          <div className="flex items-center justify-between px-1 text-[11px]">
+            <span className="text-slate-500">
+              在{searchAllMonths ? '全部月份' : formatMonthLabel(month)}中找到{' '}
+              <strong className="text-slate-900 dark:text-white">{filteredTxs.length}</strong> 笔账单
+            </span>
+            <button
+              type="button"
+              onClick={() => setSearchAllMonths((v) => !v)}
+              className="font-bold text-emerald-600 dark:text-emerald-400 underline underline-offset-2"
+            >
+              {searchAllMonths ? `仅看 ${formatMonthLabel(month)}` : '搜全部月份 →'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 折叠高级筛选栏（按账户/类型） */}
+      {showFilters && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 border border-slate-200 dark:border-slate-800">
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              value={filterAccountId}
+              onChange={(e) => setFilterAccountId(e.target.value)}
+              className="text-xs px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 outline-none"
+            >
+              <option value="">全部账户</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>{a.name}</option>
+              ))}
+            </select>
+            <select
+              value={filterType}
+              onChange={(e) => setFilterType(e.target.value)}
+              className="text-xs px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 outline-none"
+            >
+              <option value="">全部类型</option>
+              <option value="expense">支出</option>
+              <option value="income">收入</option>
+              <option value="refund">退款</option>
+              <option value="transfer">转账</option>
+              <option value="lend">借出</option>
+              <option value="borrow">借入</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      {/* 账单明细：按时间排序时按日分组，按金额排序时平铺排行展示 */}
+      {filteredTxs.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-10 text-center border border-slate-100 dark:border-slate-800 space-y-2">
+          <div className="text-sm font-semibold text-slate-600 dark:text-slate-300">本月暂无账单记录</div>
+          <p className="text-xs text-slate-400">点击底部「+」手动记一笔，或点右下角用 AI 一句话/截图快速记账</p>
+        </div>
+      ) : sortBy === 'amount_desc' || sortBy === 'amount_asc' ? (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden shadow-sm">
+          <div className="px-4 py-3 bg-slate-100/85 dark:bg-slate-800/80 border-b border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-1 h-4 rounded-full bg-emerald-500 shrink-0" />
+              <span className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
+                {sortBy === 'amount_desc' ? '按金额从大到小排序' : '按金额从小到大排序'}
+              </span>
+            </div>
+            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 shrink-0 tabular-nums">
+              共 {filteredTxs.length} 笔
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {filteredTxs.map((tx) => {
+              const meta = renderTxMeta(tx);
+              const badge = SOURCE_BADGES[tx.source];
+              return (
+                <button
+                  key={tx.id}
+                  type="button"
+                  onClick={() => handleRowClick(tx)}
+                  className="w-full px-4 py-3 flex items-center gap-3 text-left active:bg-slate-50 dark:active:bg-slate-800/60 transition"
+                >
+                  <div
+                    className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: `${meta.color}18`, color: meta.color }}
+                  >
+                    <DynamicIcon name={meta.icon} className="w-5 h-5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {meta.title}
+                      </span>
+                      {badge && (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                          {badge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-400 truncate mt-0.5">
+                      {tx.date} · {meta.subtitle}
+                    </div>
+                  </div>
+                  <div className={`text-sm font-bold tabular-nums shrink-0 ${meta.amountClass}`}>
+                    {meta.amountText}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {groupedByDate.map((group) => (
+            <div
+              key={group.date}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden shadow-sm"
+            >
+              <div className="px-4 py-3 bg-slate-100/85 dark:bg-slate-800/80 border-b border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="w-1 h-4 rounded-full bg-emerald-500 shrink-0" />
+                  <span className="text-[15px] font-extrabold text-slate-900 dark:text-white tracking-tight whitespace-nowrap">
+                    {formatFriendlyDate(group.date)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 tabular-nums">
+                  {group.dayIncomeCents !== 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 leading-none">
+                        收
+                      </span>
+                      <span className="text-[15px] font-extrabold text-emerald-600 dark:text-emerald-400">
+                        {formatMoney(group.dayIncomeCents)}
+                      </span>
+                    </span>
+                  )}
+                  {group.dayExpenseCents !== 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/60 text-rose-600 dark:text-rose-300 leading-none">
+                        支
+                      </span>
+                      <span className="text-[15px] font-extrabold text-rose-600 dark:text-rose-400">
+                        {formatMoney(group.dayExpenseCents)}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {group.items.map((tx) => {
+                  const meta = renderTxMeta(tx);
+                  const badge = SOURCE_BADGES[tx.source];
+                  return (
+                    <button
+                      key={tx.id}
+                      type="button"
+                      onClick={() => handleRowClick(tx)}
+                      className="w-full px-4 py-3 flex items-center gap-3 text-left active:bg-slate-50 dark:active:bg-slate-800/60 transition"
+                    >
+                      <div
+                        className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: `${meta.color}18`, color: meta.color }}
+                      >
+                        <DynamicIcon name={meta.icon} className="w-5 h-5" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {meta.title}
+                          </span>
+                          {badge && (
+                            <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                              {badge}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-400 truncate mt-0.5">
+                          {meta.subtitle}
+                          {tx.time ? ` · ${tx.time}` : ''}
+                        </div>
+                      </div>
+                      <div className={`text-sm font-bold tabular-nums shrink-0 ${meta.amountClass}`}>
+                        {meta.amountText}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* 右下角悬浮 AI 快记按钮 */}
+      <button
+        type="button"
+        onClick={onOpenAI}
+        className="fixed right-4 bottom-24 z-30 h-12 px-4 rounded-full bg-slate-900 dark:bg-emerald-500 text-white shadow-lg shadow-slate-900/25 flex items-center gap-1.5 active:scale-95 transition"
+        aria-label="AI 识别快记"
+      >
+        <Sparkles className="w-4 h-4 text-emerald-400 dark:text-white" />
+        <span className="text-xs font-bold">AI 快记</span>
+      </button>
+    </div>
+  );
+}

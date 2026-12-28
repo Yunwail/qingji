@@ -1,0 +1,597 @@
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowRightLeft, Calendar, Sparkles, Trash2, X } from 'lucide-react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from '../../db/database';
+import type { Transaction, TransactionSnapshot } from '../../types';
+import { createTransaction, deleteTransactionWithSnapshot, updateTransaction } from '../../services/ledgerService';
+import { buildCategoryTree } from '../../services/catalogService';
+import { getLocalDateString, getLocalTimeString } from '../../utils/date';
+import { centsToYuanString, evaluateCalculatorExpression } from '../../utils/money';
+import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { DynamicIcon } from '../common/DynamicIcon';
+import { CalculatorKeypad } from './CalculatorKeypad';
+
+const DRAFT_STORAGE_KEY = 'qingji_record_draft_v1';
+
+type RecordTabType = 'expense' | 'income' | 'transfer' | 'refund';
+
+interface RecordModalProps {
+  isOpen: boolean;
+  editingTx: Transaction | null;
+  defaultTab?: RecordTabType;
+  defaultCategoryId?: string;
+  onClose: () => void;
+  onOpenAI: () => void;
+  onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
+  onDeletedWithUndo?: (snapshot: TransactionSnapshot) => void;
+}
+
+export function RecordModal({
+  isOpen,
+  editingTx,
+  defaultTab = 'expense',
+  defaultCategoryId,
+  onClose,
+  onOpenAI,
+  onToast,
+  onDeletedWithUndo
+}: RecordModalProps) {
+  useModalBackHandler(isOpen, onClose, 'record');
+
+  const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
+  const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
+
+  const [tab, setTab] = useState<RecordTabType>(defaultTab);
+  const [expression, setExpression] = useState('');
+  const [selectedParentId, setSelectedParentId] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [accountId, setAccountId] = useState('');
+  const [toAccountId, setToAccountId] = useState('');
+  const [date, setDate] = useState(getLocalDateString());
+  const [note, setNote] = useState('');
+  const [showKeypad, setShowKeypad] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+
+  const visibleAccounts = useMemo(() => {
+    return accounts.filter(
+      (a) =>
+        !a.isArchived ||
+        a.id === editingTx?.accountId ||
+        a.id === editingTx?.toAccountId
+    );
+  }, [accounts, editingTx]);
+
+  const categoryTree = useMemo(() => {
+    const targetType = tab === 'income' ? 'income' : 'expense';
+    return buildCategoryTree(categories, targetType, {
+      keepCategoryId: editingTx?.categoryId
+    });
+  }, [categories, tab, editingTx]);
+
+  const activeGroup = useMemo(() => {
+    return categoryTree.find((g) => g.parent.id === selectedParentId) ?? categoryTree[0] ?? null;
+  }, [categoryTree, selectedParentId]);
+
+  const visibleSubCategories = useMemo(() => {
+    if (!activeGroup) return [];
+    return activeGroup.children.length > 0 ? activeGroup.children : [activeGroup.parent];
+  }, [activeGroup]);
+
+  // 初始化表单或恢复草稿
+  useEffect(() => {
+    if (!isOpen) return;
+    setShowKeypad(true);
+
+    if (editingTx) {
+      const editTab: RecordTabType =
+        editingTx.type === 'income' || editingTx.type === 'transfer' || editingTx.type === 'refund'
+          ? editingTx.type
+          : 'expense';
+      setTab(editTab);
+      setExpression(centsToYuanString(editingTx.amountCents, 2).replace(/\.00$/, ''));
+      setCategoryId(editingTx.categoryId ?? '');
+      setAccountId(editingTx.accountId ?? '');
+      setToAccountId(editingTx.toAccountId ?? '');
+      setDate(editingTx.date);
+      setNote(editingTx.note);
+      return;
+    }
+
+    // 若指定了快捷分类（例如「+ 记待报销」），直接定位到该分类
+    if (defaultCategoryId) {
+      setTab(defaultTab);
+      setExpression('');
+      setCategoryId(defaultCategoryId);
+      setDate(getLocalDateString());
+      setNote('');
+      return;
+    }
+
+    // 新建模式：尝试恢复未提交草稿
+    try {
+      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+      if (raw) {
+        const draft = JSON.parse(raw) as Partial<{
+          tab: RecordTabType;
+          expression: string;
+          categoryId: string;
+          accountId: string;
+          toAccountId: string;
+          date: string;
+          note: string;
+        }>;
+        setTab(draft.tab ?? defaultTab);
+        setExpression(draft.expression ?? '');
+        setCategoryId(draft.categoryId ?? '');
+        setAccountId(draft.accountId ?? '');
+        setToAccountId(draft.toAccountId ?? '');
+        setDate(draft.date ?? getLocalDateString());
+        setNote(draft.note ?? '');
+        return;
+      }
+    } catch {
+      // ignore
+    }
+
+    setTab(defaultTab);
+    setExpression('');
+    setDate(getLocalDateString());
+    setNote('');
+  }, [isOpen, editingTx, defaultTab, defaultCategoryId]);
+
+  // 自动补全默认账户与默认分类
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!accountId && visibleAccounts.length > 0) {
+      setAccountId(visibleAccounts[0].id);
+    }
+    if (tab === 'transfer' && (!toAccountId || toAccountId === accountId) && visibleAccounts.length > 1) {
+      const alt = visibleAccounts.find((a) => a.id !== (accountId || visibleAccounts[0].id));
+      if (alt) setToAccountId(alt.id);
+    }
+  }, [isOpen, visibleAccounts, accountId, toAccountId, tab]);
+
+  useEffect(() => {
+    if (!isOpen || tab === 'transfer' || categoryTree.length === 0) return;
+    // 若当前已有合法 categoryId，自动同步其对应的一级大类
+    const ownerGroup = categoryTree.find(
+      (g) => g.parent.id === categoryId || g.children.some((ch) => ch.id === categoryId)
+    );
+    if (ownerGroup) {
+      if (selectedParentId !== ownerGroup.parent.id) {
+        setSelectedParentId(ownerGroup.parent.id);
+      }
+      return;
+    }
+    // 否则回退到当前选中的大类（或第一个大类）的第一个二级分类
+    const targetGroup = categoryTree.find((g) => g.parent.id === selectedParentId) ?? categoryTree[0];
+    setSelectedParentId(targetGroup.parent.id);
+    const firstLeaf = targetGroup.children[0] ?? targetGroup.parent;
+    setCategoryId(firstLeaf.id);
+  }, [isOpen, tab, categoryTree, categoryId, selectedParentId]);
+
+  // 新建模式下暂存未提交草稿，防刷新丢数据
+  useEffect(() => {
+    if (!isOpen || editingTx) return;
+    try {
+      if (expression || note) {
+        localStorage.setItem(
+          DRAFT_STORAGE_KEY,
+          JSON.stringify({ tab, expression, categoryId, accountId, toAccountId, date, note })
+        );
+      } else {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }, [isOpen, editingTx, tab, expression, categoryId, accountId, toAccountId, date, note]);
+
+  if (!isOpen) return null;
+
+  const handleEvaluateOnly = () => {
+    const res = evaluateCalculatorExpression(expression);
+    if (!res.ok) {
+      onToast(res.error, 'error');
+      return;
+    }
+    setExpression(centsToYuanString(res.cents, 2).replace(/\.00$/, ''));
+  };
+
+  const handleSubmit = async (keepOpen: boolean) => {
+    const evalRes = evaluateCalculatorExpression(expression);
+    if (!evalRes.ok) {
+      onToast(evalRes.error, 'error');
+      return;
+    }
+    if (!accountId) {
+      onToast('请先选择账户', 'error');
+      return;
+    }
+    if (tab === 'transfer' && (!toAccountId || toAccountId === accountId)) {
+      onToast('请选择不同的转入账户', 'error');
+      return;
+    }
+    if (tab !== 'transfer' && !categoryId) {
+      onToast('请选择分类', 'error');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      if (editingTx) {
+        await updateTransaction(editingTx.id, {
+          type: tab,
+          amountCents: evalRes.cents,
+          categoryId: tab === 'transfer' ? undefined : categoryId,
+          accountId,
+          toAccountId: tab === 'transfer' ? toAccountId : null,
+          date,
+          note
+        });
+        onToast('修改已保存', 'success');
+        onClose();
+      } else {
+        await createTransaction({
+          type: tab,
+          amountCents: evalRes.cents,
+          categoryId: tab === 'transfer' ? undefined : categoryId,
+          accountId,
+          toAccountId: tab === 'transfer' ? toAccountId : null,
+          date,
+          time: getLocalTimeString(),
+          note,
+          source: 'manual'
+        });
+        try {
+          localStorage.removeItem(DRAFT_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+        onToast(keepOpen ? '已记一笔，请继续' : '记账成功', 'success');
+        if (keepOpen) {
+          setExpression('');
+          setNote('');
+        } else {
+          onClose();
+        }
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '保存失败', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!editingTx) return;
+    setSubmitting(true);
+    try {
+      const snapshot = await deleteTransactionWithSnapshot(editingTx.id);
+      onClose();
+      onDeletedWithUndo?.(snapshot);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '删除失败', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const tabItems: Array<{ id: RecordTabType; label: string; activeColor: string }> = [
+    { id: 'expense', label: '支出', activeColor: 'bg-rose-500 text-white' },
+    { id: 'income', label: '收入', activeColor: 'bg-emerald-500 text-white' },
+    { id: 'transfer', label: '转账', activeColor: 'bg-blue-500 text-white' },
+    { id: 'refund', label: '退款', activeColor: 'bg-amber-500 text-white' }
+  ];
+
+  const amountColor =
+    tab === 'expense'
+      ? 'text-rose-500'
+      : tab === 'income'
+        ? 'text-emerald-500'
+        : tab === 'refund'
+          ? 'text-amber-500'
+          : 'text-blue-500';
+
+  return (
+    <div className="fixed inset-0 z-[60] flex flex-col bg-slate-50 dark:bg-slate-950 app-viewport">
+      {/* 顶部栏 */}
+      <div className="safe-pt bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-1.5">
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          aria-label="关闭"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
+        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl gap-0.5 shrink-0">
+          {tabItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition ${
+                tab === item.id
+                  ? item.activeColor
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        {editingTx ? (
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={handleDelete}
+            className="w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50"
+            aria-label="删除"
+          >
+            <Trash2 className="w-5 h-5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenAI();
+            }}
+            className="shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1"
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            AI快记
+          </button>
+        )}
+      </div>
+
+      {/* 金额显示区（禁用 input，点击自动展开自研键盘并失焦系统键盘） */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => {
+          (document.activeElement as HTMLElement | null)?.blur();
+          setShowKeypad(true);
+        }}
+        className="bg-white dark:bg-slate-900 px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 cursor-pointer"
+      >
+        <div className="min-w-0">
+          <div className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+            {tab === 'transfer'
+              ? '账户划转（不计日常收支）'
+              : activeGroup
+                ? `${activeGroup.parent.name} · ${visibleSubCategories.find((c) => c.id === categoryId)?.name ?? ''}`
+                : '请选择分类'}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            {tab === 'refund' ? '退款将冲减该支出分类净支出' : '支持在底部键盘直接加减计算'}
+          </div>
+        </div>
+        <div className={`text-3xl font-extrabold tracking-tight tabular-nums shrink-0 ${amountColor}`}>
+          <span className="text-lg mr-0.5 font-bold">¥</span>
+          {expression || '0.00'}
+        </div>
+      </div>
+
+      {/* 中间滚动区：规整卡片式布局（彻底消除横向隐藏和留白割裂感） */}
+      <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
+        {tab === 'transfer' ? (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-sm border border-slate-100 dark:border-slate-800 space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-2">转出账户</label>
+              <div className="flex flex-wrap gap-2">
+                {visibleAccounts.map((acc) => (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() => setAccountId(acc.id)}
+                    className={`px-3 py-2 rounded-xl text-sm font-medium border transition flex items-center gap-1.5 ${
+                      accountId === acc.id
+                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <DynamicIcon name={acc.icon} className="w-4 h-4" style={{ color: acc.color }} />
+                    {acc.name}
+                    {acc.isArchived && <span className="text-[10px] text-slate-400">(已归档)</span>}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  const tmp = accountId;
+                  setAccountId(toAccountId);
+                  setToAccountId(tmp);
+                }}
+                className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 active:scale-95"
+                title="交换转入转出账户"
+              >
+                <ArrowRightLeft className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-2">转入账户（还信用卡请选信用卡账户）</label>
+              <div className="flex flex-wrap gap-2">
+                {visibleAccounts.map((acc) => (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    disabled={acc.id === accountId}
+                    onClick={() => setToAccountId(acc.id)}
+                    className={`px-3 py-2 rounded-xl text-sm font-medium border transition flex items-center gap-1.5 disabled:opacity-40 ${
+                      toAccountId === acc.id
+                        ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <DynamicIcon name={acc.icon} className="w-4 h-4" style={{ color: acc.color }} />
+                    {acc.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 border border-slate-200/70 dark:border-slate-800 shadow-sm space-y-3">
+            {/* 一级大类规整全显网格（支出 3×2、收入 4×1，永不把选中项藏在滚动条外） */}
+            <div className={`grid gap-1.5 ${categoryTree.length <= 4 ? 'grid-cols-4' : 'grid-cols-3'}`}>
+              {categoryTree.map((group) => {
+                const isParentActive = activeGroup?.parent.id === group.parent.id;
+                return (
+                  <button
+                    key={group.parent.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedParentId(group.parent.id);
+                      const firstSub = group.children[0] ?? group.parent;
+                      setCategoryId(firstSub.id);
+                      (document.activeElement as HTMLElement | null)?.blur();
+                      setShowKeypad(true);
+                    }}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition border ${
+                      isParentActive
+                        ? 'text-white border-transparent shadow-sm'
+                        : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200/60 dark:border-slate-700/70 text-slate-600 dark:text-slate-300'
+                    }`}
+                    style={isParentActive ? { backgroundColor: group.parent.color } : undefined}
+                  >
+                    <DynamicIcon
+                      name={group.parent.icon}
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={isParentActive ? { color: '#fff' } : { color: group.parent.color }}
+                    />
+                    <span className="truncate">{group.parent.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 分隔细线 + 二级分类对称 4 列网格 */}
+            <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-4 gap-2">
+              {visibleSubCategories.map((cat) => {
+                const active = categoryId === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => {
+                      setCategoryId(cat.id);
+                      (document.activeElement as HTMLElement | null)?.blur();
+                      setShowKeypad(true);
+                    }}
+                    className={`flex flex-col items-center gap-1.5 py-2 px-1 rounded-xl active:scale-95 transition ${
+                      active ? 'bg-slate-50 dark:bg-slate-800/80' : ''
+                    }`}
+                  >
+                    <div
+                      className={`w-10 h-10 rounded-2xl flex items-center justify-center transition ${
+                        active
+                          ? 'ring-2 ring-offset-2 ring-emerald-500 dark:ring-offset-slate-900 shadow-sm'
+                          : 'bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60'
+                      }`}
+                      style={active ? { backgroundColor: cat.color, color: '#fff' } : { color: cat.color }}
+                    >
+                      <DynamicIcon name={cat.icon} className="w-5 h-5" />
+                    </div>
+                    <span
+                      className={`text-[11px] truncate max-w-full ${
+                        active ? 'font-bold text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {cat.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 账户、日期与备注统一收口卡片 */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 border border-slate-200/70 dark:border-slate-800 shadow-sm space-y-2.5">
+          {tab !== 'transfer' && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-400 px-0.5">
+                {tab === 'income' || tab === 'refund' ? '收款账户' : '付款账户'}
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {visibleAccounts.map((acc) => {
+                  const active = accountId === acc.id;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => setAccountId(acc.id)}
+                      className={`shrink-0 px-2.5 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition ${
+                        active
+                          ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                          : 'border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <DynamicIcon name={acc.icon} className="w-3.5 h-3.5" style={{ color: acc.color }} />
+                      {acc.name}
+                      {acc.isArchived ? ' (归档)' : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 日期与备注行（备注聚焦自动收起自研键盘防双键盘打架） */}
+          <div className={`flex items-center gap-2 ${tab !== 'transfer' ? 'pt-2 border-t border-slate-100 dark:border-slate-800' : ''}`}>
+            <label className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200">
+              <Calendar className="w-3.5 h-3.5 text-emerald-500" />
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="bg-transparent outline-none text-xs w-[106px]"
+              />
+            </label>
+            <input
+              type="text"
+              value={note}
+              onFocus={() => setShowKeypad(false)}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="写点备注（商户、事由）..."
+              className="flex-1 min-w-0 bg-slate-50 dark:bg-slate-800/70 px-3 py-1.5 rounded-xl text-xs outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+            />
+            {!showKeypad && (
+              <button
+                type="button"
+                onClick={() => {
+                  (document.activeElement as HTMLElement | null)?.blur();
+                  setShowKeypad(true);
+                }}
+                className="shrink-0 px-2.5 py-1.5 rounded-xl bg-emerald-500 text-white text-xs font-semibold"
+              >
+                键盘
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 底部自研计算器键盘 */}
+      {showKeypad && (
+        <CalculatorKeypad
+          expression={expression}
+          onChange={setExpression}
+          onEvaluate={handleEvaluateOnly}
+          onSubmit={handleSubmit}
+          isEditing={Boolean(editingTx)}
+          disabled={submitting}
+        />
+      )}
+    </div>
+  );
+}

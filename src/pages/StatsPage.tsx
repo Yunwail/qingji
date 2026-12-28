@@ -1,0 +1,886 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowUpDown, CalendarClock, ChevronLeft, ChevronRight, Sparkles, X } from 'lucide-react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from '../db/database';
+import type { Transaction } from '../types';
+import {
+  computeMonthlyDailyTrend,
+  computePeriodSummary,
+  computeYearlyMonthlyTrend,
+  getEffectiveExpenseCents,
+  getEffectiveIncomeCents,
+  type CategoryStatItem
+} from '../services/statsService';
+import { formatMonthLabel, getMonthPrefix, getYearPrefix, shiftMonth } from '../utils/date';
+import { centsToYuanString, formatMoney } from '../utils/money';
+import { DynamicIcon } from '../components/common/DynamicIcon';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
+
+type DrillSortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+interface StatsPageProps {
+  month: string;
+  onChangeMonth: (next: string) => void;
+  isDark: boolean;
+  onEditTransaction: (tx: Transaction) => void;
+  onOpenDebtDetail: (debtId: string) => void;
+  onOpenAIAnalysis: (scope: 'month' | 'year', month: string) => void;
+  onOpenFixedPlans: () => void;
+}
+
+export function StatsPage({
+  month,
+  onChangeMonth,
+  isDark,
+  onEditTransaction,
+  onOpenDebtDetail,
+  onOpenAIAnalysis,
+  onOpenFixedPlans
+}: StatsPageProps) {
+  const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
+  const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
+  const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
+  const accMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+  const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+
+  const [scope, setScope] = useState<'month' | 'year'>('month');
+  const [metric, setMetric] = useState<'expense' | 'income'>('expense');
+  const [levelMode, setLevelMode] = useState<'parent' | 'leaf'>('parent');
+
+  // 三级下钻状态（按 ID 保存，编辑账单后自动从最新 summary 实时刷新金额与列表）
+  const [drillParentId, setDrillParentId] = useState<string | null>(null);
+  const [drillLeafId, setDrillLeafId] = useState<string | null>(null);
+  const [drillLeafIsParentAll, setDrillLeafIsParentAll] = useState(false);
+  const [drillSortBy, setDrillSortBy] = useState<DrillSortKey>('date_desc');
+
+  const isDrillOpen = Boolean(drillParentId || drillLeafId);
+  const closeDrill = () => {
+    if (drillLeafId && drillParentId) {
+      setDrillLeafId(null);
+      setDrillLeafIsParentAll(false);
+    } else {
+      setDrillLeafId(null);
+      setDrillParentId(null);
+      setDrillLeafIsParentAll(false);
+    }
+  };
+  useModalBackHandler(isDrillOpen, closeDrill, 'stats_drill');
+
+  const yearStr = month.slice(0, 4);
+
+  const periodTxs = useMemo(() => {
+    return transactions.filter((tx) =>
+      scope === 'month' ? getMonthPrefix(tx.date) === month : getYearPrefix(tx.date) === yearStr
+    );
+  }, [transactions, scope, month, yearStr]);
+
+  const summary = useMemo(() => computePeriodSummary(periodTxs, categories), [periodTxs, categories]);
+
+  const trendPoints = useMemo(
+    () =>
+      scope === 'month'
+        ? computeMonthlyDailyTrend(month, periodTxs)
+        : computeYearlyMonthlyTrend(yearStr, periodTxs),
+    [scope, month, yearStr, periodTxs]
+  );
+
+  const listItems =
+    metric === 'expense'
+      ? levelMode === 'parent'
+        ? summary.expenseParentCategories
+        : summary.expenseCategories
+      : levelMode === 'parent'
+        ? summary.incomeParentCategories
+        : summary.incomeCategories;
+  const pieItems =
+    metric === 'expense'
+      ? levelMode === 'parent'
+        ? summary.expenseParentPieCategories
+        : summary.expensePieCategories
+      : levelMode === 'parent'
+        ? summary.incomeParentPieCategories
+        : summary.incomePieCategories;
+  const totalMetricCents = metric === 'expense' ? summary.netExpenseCents : summary.netIncomeCents;
+
+  // 从最新 summary 实时派生下钻对象，确保编辑分类/金额后抽屉数据瞬间更新
+  const drillParent = useMemo(() => {
+    if (!drillParentId) return null;
+    const pool = metric === 'expense' ? summary.expenseParentCategories : summary.incomeParentCategories;
+    const found = pool.find((p) => p.categoryId === drillParentId);
+    if (found) return found;
+    const c = catMap.get(drillParentId);
+    return {
+      categoryId: drillParentId,
+      name: c?.name ?? '未分类',
+      icon: c?.icon ?? 'MoreHorizontal',
+      color: c?.color ?? '#64748b',
+      netCents: 0,
+      count: 0,
+      piePercent: 0,
+      children: []
+    };
+  }, [drillParentId, metric, summary, catMap]);
+
+  const drillLeaf = useMemo(() => {
+    if (!drillLeafId) return null;
+    if (drillLeafIsParentAll && drillParent) return drillParent;
+    const pool = metric === 'expense' ? summary.expenseCategories : summary.incomeCategories;
+    const found = pool.find((c) => c.categoryId === drillLeafId);
+    if (found) return found;
+    const c = catMap.get(drillLeafId);
+    const p = c?.parentId ? catMap.get(c.parentId) : undefined;
+    return {
+      categoryId: drillLeafId,
+      name: c?.name ?? '未分类',
+      parentName: p?.name,
+      icon: c?.icon ?? 'MoreHorizontal',
+      color: c?.color ?? '#64748b',
+      netCents: 0,
+      count: 0,
+      piePercent: 0
+    };
+  }, [drillLeafId, drillLeafIsParentAll, drillParent, metric, summary, catMap]);
+
+  // 当前一级大类下钻时的二级分类列表与正值饼图数据（重新计算二级在当前大类内的占比！）
+  const subBreakdown = useMemo(() => {
+    if (!drillParent) return { all: [] as CategoryStatItem[], pie: [] as CategoryStatItem[] };
+    const children = drillParent.children && drillParent.children.length > 0 ? drillParent.children : [drillParent];
+    const positiveTotal = children.reduce((s, c) => (c.netCents > 0 ? s + c.netCents : s), 0);
+    const enriched = children.map((c) => ({
+      ...c,
+      piePercent:
+        c.netCents > 0 && positiveTotal > 0 ? Number(((c.netCents / positiveTotal) * 100).toFixed(1)) : 0
+    }));
+    return {
+      all: enriched,
+      pie: enriched.filter((c) => c.netCents > 0)
+    };
+  }, [drillParent]);
+
+  const pieRef = useRef<HTMLDivElement | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const subPieRef = useRef<HTMLDivElement | null>(null);
+
+  // 主页面：一级/二级饼图 + 趋势柱状图
+  useEffect(() => {
+    let disposed = false;
+    let pieChart: { dispose: () => void; resize: () => void } | null = null;
+    let barChart: { dispose: () => void; resize: () => void } | null = null;
+
+    const renderCharts = async () => {
+      const [echarts, { PieChart, BarChart }, { TooltipComponent, GridComponent }, { CanvasRenderer }] =
+        await Promise.all([
+          import('echarts/core'),
+          import('echarts/charts'),
+          import('echarts/components'),
+          import('echarts/renderers')
+        ]);
+
+      if (disposed) return;
+      echarts.use([PieChart, BarChart, TooltipComponent, GridComponent, CanvasRenderer]);
+
+      const textColor = isDark ? '#cbd5e1' : '#475569';
+      const splitColor = isDark ? '#1e293b' : '#f1f5f9';
+
+      if (pieRef.current && pieItems.length > 0) {
+        const instance = echarts.init(pieRef.current);
+        pieChart = instance;
+        instance.setOption({
+          tooltip: {
+            trigger: 'item',
+            confine: true,
+            formatter: (params: { name: string; value: number; percent: number }) =>
+              `${escapeHtml(params.name)}<br/>¥${params.value.toFixed(2)} (${params.percent}%)`
+          },
+          series: [
+            {
+              type: 'pie',
+              radius: ['52%', '82%'],
+              center: ['50%', '50%'],
+              avoidLabelOverlap: true,
+              itemStyle: { borderRadius: 6, borderColor: isDark ? '#0f172a' : '#ffffff', borderWidth: 2 },
+              // 隐藏外部易被窄屏截断的折线小字，改用下方完整双列图例 + 环形中心汇总
+              label: { show: false },
+              labelLine: { show: false },
+              emphasis: {
+                scale: true,
+                scaleSize: 6
+              },
+              data: pieItems.slice(0, 10).map((item) => ({
+                name: item.name,
+                value: Number(centsToYuanString(item.netCents)),
+                itemStyle: { color: item.color }
+              }))
+            }
+          ]
+        });
+      }
+
+      if (barRef.current) {
+        const instance = echarts.init(barRef.current);
+        barChart = instance;
+        instance.setOption({
+          tooltip: {
+            trigger: 'axis',
+            formatter: (params: Array<{ name: string; value: number }>) => {
+              const p = params[0];
+              return p ? `${escapeHtml(p.name)}<br/>¥${Number(p.value).toFixed(2)}` : '';
+            }
+          },
+          grid: { left: 42, right: 12, top: 16, bottom: 26 },
+          xAxis: {
+            type: 'category',
+            data: trendPoints.map((p) => p.label),
+            axisLabel: { color: textColor, fontSize: 10 },
+            axisLine: { lineStyle: { color: splitColor } }
+          },
+          yAxis: {
+            type: 'value',
+            axisLabel: { color: textColor, fontSize: 10 },
+            splitLine: { lineStyle: { color: splitColor } }
+          },
+          series: [
+            {
+              type: 'bar',
+              barMaxWidth: 18,
+              itemStyle: {
+                borderRadius: [4, 4, 0, 0],
+                color: metric === 'expense' ? '#f43f5e' : '#10b981'
+              },
+              data: trendPoints.map((p) => {
+                const raw = metric === 'expense' ? p.expenseCents : p.incomeCents;
+                return Number(centsToYuanString(Math.max(0, raw)));
+              })
+            }
+          ]
+        });
+      }
+    };
+
+    void renderCharts();
+
+    const handleResize = () => {
+      pieChart?.resize();
+      barChart?.resize();
+    };
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('resize', handleResize);
+      pieChart?.dispose();
+      barChart?.dispose();
+    };
+  }, [pieItems, trendPoints, metric, isDark]);
+
+  // 下钻抽屉内：一级分类下的「二级分类占比饼状图」
+  useEffect(() => {
+    if (!drillParent || drillLeaf || subBreakdown.pie.length === 0) return;
+    let disposed = false;
+    let chart: { dispose: () => void; resize: () => void } | null = null;
+
+    const renderSubPie = async () => {
+      const [echarts, { PieChart }, { TooltipComponent }, { CanvasRenderer }] = await Promise.all([
+        import('echarts/core'),
+        import('echarts/charts'),
+        import('echarts/components'),
+        import('echarts/renderers')
+      ]);
+      if (disposed || !subPieRef.current) return;
+      echarts.use([PieChart, TooltipComponent, CanvasRenderer]);
+
+      const instance = echarts.init(subPieRef.current);
+      chart = instance;
+      instance.setOption({
+        tooltip: {
+          trigger: 'item',
+          confine: true,
+          formatter: (params: { name: string; value: number; percent: number }) =>
+            `${escapeHtml(params.name)}<br/>¥${params.value.toFixed(2)} (${params.percent}%)`
+        },
+        series: [
+          {
+            type: 'pie',
+            radius: ['52%', '82%'],
+            center: ['50%', '50%'],
+            itemStyle: { borderRadius: 6, borderColor: isDark ? '#0f172a' : '#ffffff', borderWidth: 2 },
+            label: { show: false },
+            labelLine: { show: false },
+            emphasis: { scale: true, scaleSize: 5 },
+            data: subBreakdown.pie.map((item) => ({
+              name: item.name,
+              value: Number(centsToYuanString(item.netCents)),
+              itemStyle: { color: item.color }
+            }))
+          }
+        ]
+      });
+    };
+
+    void renderSubPie();
+    const handleResize = () => chart?.resize();
+    window.addEventListener('resize', handleResize);
+    return () => {
+      disposed = true;
+      window.removeEventListener('resize', handleResize);
+      chart?.dispose();
+    };
+  }, [drillParent, drillLeaf, subBreakdown.pie, isDark]);
+
+  // 第三级详细账单（支持按时间/按金额排序）
+  const drillTransactions = useMemo(() => {
+    if (!drillLeaf) return [];
+    const targetIds =
+      drillLeaf.children && drillLeaf.children.length > 0
+        ? new Set([drillLeaf.categoryId, ...drillLeaf.children.map((c) => c.categoryId)])
+        : new Set([drillLeaf.categoryId]);
+
+    const matched = periodTxs.filter((tx) => {
+      const val = metric === 'expense' ? getEffectiveExpenseCents(tx) : getEffectiveIncomeCents(tx);
+      if (val === 0) return false;
+      const cid = tx.categoryId ?? (metric === 'expense' ? 'cat_s_other_misc' : 'cat_s_inc_other');
+      return targetIds.has(cid);
+    });
+
+    return [...matched].sort((a, b) => {
+      const effA = Math.abs(metric === 'expense' ? getEffectiveExpenseCents(a) : getEffectiveIncomeCents(a));
+      const effB = Math.abs(metric === 'expense' ? getEffectiveExpenseCents(b) : getEffectiveIncomeCents(b));
+      if (drillSortBy === 'amount_desc') return effB - effA || b.date.localeCompare(a.date);
+      if (drillSortBy === 'amount_asc') return effA - effB || b.date.localeCompare(a.date);
+      if (drillSortBy === 'date_asc') return a.date.localeCompare(b.date) || a.createdAt - b.createdAt;
+      return b.date.localeCompare(a.date) || b.createdAt - a.createdAt;
+    });
+  }, [drillLeaf, periodTxs, metric, drillSortBy]);
+
+  const shiftPeriod = (delta: number) => {
+    onChangeMonth(shiftMonth(month, scope === 'month' ? delta : delta * 12));
+  };
+
+  const handleClickRankItem = (item: CategoryStatItem) => {
+    setDrillSortBy('date_desc');
+    setDrillLeafIsParentAll(false);
+    if (levelMode === 'parent') {
+      setDrillParentId(item.categoryId);
+      setDrillLeafId(null);
+    } else {
+      setDrillParentId(null);
+      setDrillLeafId(item.categoryId);
+    }
+  };
+
+  const handleClickDrillTx = (tx: Transaction) => {
+    if (tx.debtId) {
+      onOpenDebtDetail(tx.debtId);
+      return;
+    }
+    if (tx.type === 'adjustment') return;
+    onEditTransaction(tx);
+  };
+
+  return (
+    <div className="px-4 pt-3 pb-24 space-y-4">
+      {/* 顶部控制栏 */}
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-xl text-xs font-bold shrink-0">
+          <button
+            type="button"
+            onClick={() => setScope('month')}
+            className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
+              scope === 'month' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
+            }`}
+          >
+            月报
+          </button>
+          <button
+            type="button"
+            onClick={() => setScope('year')}
+            className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
+              scope === 'year' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
+            }`}
+          >
+            年报
+          </button>
+        </div>
+
+        <div className="flex items-center gap-0.5 bg-white dark:bg-slate-900 rounded-xl px-1 py-1 border border-slate-200 dark:border-slate-800 shrink-0">
+          <button type="button" onClick={() => shiftPeriod(-1)} className="p-1 text-slate-500">
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <span className="text-xs font-bold px-1 whitespace-nowrap">
+            {scope === 'month' ? formatMonthLabel(month) : `${yearStr}年`}
+          </span>
+          <button type="button" onClick={() => shiftPeriod(1)} className="p-1 text-slate-500">
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-xl text-xs font-bold shrink-0">
+          <button
+            type="button"
+            onClick={() => setMetric('expense')}
+            className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
+              metric === 'expense' ? 'bg-rose-500 text-white' : 'text-slate-500'
+            }`}
+          >
+            支出
+          </button>
+          <button
+            type="button"
+            onClick={() => setMetric('income')}
+            className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
+              metric === 'income' ? 'bg-emerald-500 text-white' : 'text-slate-500'
+            }`}
+          >
+            收入
+          </button>
+        </div>
+      </div>
+
+      {/* 总览数字卡 + AI 财务分析对话入口 */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-xs text-slate-400">
+              {scope === 'month' ? '本月' : '本年'}净{metric === 'expense' ? '支出' : '收入'}
+            </div>
+            <div className={`text-2xl font-extrabold tabular-nums mt-0.5 ${metric === 'expense' ? 'text-rose-500' : 'text-emerald-500'}`}>
+              {formatMoney(totalMetricCents)}
+            </div>
+          </div>
+          <div className="text-right text-xs text-slate-400 space-y-0.5">
+            <div>净结余 {formatMoney(summary.balanceCents, { showSign: true })}</div>
+            <div>共 {listItems.reduce((s, c) => s + c.count, 0)} 笔有效记录</div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-5 gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenAIAnalysis(scope, month)}
+            className="col-span-3 py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.99] transition"
+          >
+            <Sparkles className="w-4 h-4 shrink-0" />
+            AI 财务分析对话
+          </button>
+          <button
+            type="button"
+            onClick={onOpenFixedPlans}
+            className="col-span-2 py-2.5 px-2.5 rounded-xl bg-violet-50 dark:bg-violet-950/60 border border-violet-200/80 dark:border-violet-800 text-violet-700 dark:text-violet-300 text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.99] transition"
+          >
+            <CalendarClock className="w-4 h-4 shrink-0" />
+            固定支出规划
+          </button>
+        </div>
+      </div>
+
+      {/* 分类占比环形图 */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm">
+        <div className="flex items-center justify-between mb-2.5">
+          <div className="flex items-center gap-2">
+            <span className={`w-1 h-4 rounded-full shrink-0 ${metric === 'expense' ? 'bg-rose-500' : 'bg-emerald-500'}`} />
+            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white">分类构成占比</div>
+          </div>
+          <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => setLevelMode('parent')}
+              className={`px-2 py-1 rounded-md transition ${
+                levelMode === 'parent'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-500'
+              }`}
+            >
+              一级大类
+            </button>
+            <button
+              type="button"
+              onClick={() => setLevelMode('leaf')}
+              className={`px-2 py-1 rounded-md transition ${
+                levelMode === 'leaf'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-500'
+              }`}
+            >
+              二级细项
+            </button>
+          </div>
+        </div>
+        {pieItems.length === 0 ? (
+          <div className="h-44 flex items-center justify-center text-xs text-slate-400">
+            当前周期暂无正向{metric === 'expense' ? '支出' : '收入'}数据
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="relative flex items-center justify-center">
+              <div ref={pieRef} className="w-full h-48" />
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-16">
+                <span className="text-[11px] text-slate-400">
+                  {levelMode === 'parent' ? '一级大类' : '二级细项'}
+                </span>
+                <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">
+                  {formatMoney(totalMetricCents)}
+                </span>
+              </div>
+            </div>
+            {/* 完整不截断的双列自定义图例 */}
+            <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              {pieItems.slice(0, 10).map((item) => (
+                <button
+                  key={item.categoryId}
+                  type="button"
+                  onClick={() => handleClickRankItem(item)}
+                  className="flex items-center justify-between gap-1.5 text-left text-xs py-0.5 active:opacity-75"
+                >
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: item.color }}
+                    />
+                    <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
+                      {item.name}
+                    </span>
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400 font-semibold tabular-nums shrink-0">
+                    {item.piePercent}%
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 趋势柱状图 */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm">
+        <div className="flex items-center gap-2 mb-2.5">
+          <span className={`w-1 h-4 rounded-full shrink-0 ${metric === 'expense' ? 'bg-rose-500' : 'bg-emerald-500'}`} />
+          <div className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+            {scope === 'month' ? '每日' : '每月'}{metric === 'expense' ? '支出' : '收入'}趋势
+          </div>
+        </div>
+        <div ref={barRef} className="w-full h-52" />
+      </div>
+
+      {/* 分类排行榜 */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className={`w-1 h-4 rounded-full shrink-0 ${metric === 'expense' ? 'bg-rose-500' : 'bg-emerald-500'}`} />
+            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
+              {levelMode === 'parent' ? '一级分类排行（点击看二级饼图）' : '二级分类排行（点击看明细）'}
+            </div>
+          </div>
+          <span className="text-[11px] font-semibold text-slate-400 shrink-0">已扣退款</span>
+        </div>
+
+        {listItems.length === 0 ? (
+          <div className="text-xs text-slate-400 py-6 text-center">暂无分类记录</div>
+        ) : (
+          <div className="space-y-3">
+            {listItems.map((item) => (
+              <button
+                key={item.categoryId}
+                type="button"
+                onClick={() => handleClickRankItem(item)}
+                className="w-full text-left space-y-1.5 active:opacity-80"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                      style={{ backgroundColor: `${item.color}18`, color: item.color }}
+                    >
+                      <DynamicIcon name={item.icon} className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {item.parentName ? `${item.parentName} · ${item.name}` : item.name}
+                        {item.netCents < 0 && (
+                          <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
+                            净退款
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {item.count} 笔{item.netCents > 0 ? ` · ${item.piePercent}%` : ''}
+                        {levelMode === 'parent' && item.children && item.children.length > 0
+                          ? ` · 含 ${item.children.slice(0, 3).map((c) => c.name).join('、')}${item.children.length > 3 ? '等' : ''}`
+                          : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                      {formatMoney(item.netCents)}
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-slate-300" />
+                  </div>
+                </div>
+                <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full rounded-full"
+                    style={{
+                      width: `${item.netCents > 0 ? Math.max(3, item.piePercent) : 0}%`,
+                      backgroundColor: item.color
+                    }}
+                  />
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* ---------- 二级占比饼图 & 三级详细账单下钻抽屉 ---------- */}
+      {isDrillOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-12">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[82dvh] flex flex-col shadow-2xl">
+            {/* 抽屉头部 */}
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {drillLeaf && drillParent && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrillLeafId(null);
+                      setDrillLeafIsParentAll(false);
+                    }}
+                    className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0"
+                    aria-label="返回二级占比"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                )}
+                <div className="min-w-0">
+                  <div className="font-bold text-base truncate">
+                    {drillLeaf
+                      ? drillLeaf.parentName
+                        ? `${drillLeaf.parentName} · ${drillLeaf.name}`
+                        : drillLeaf.name
+                      : drillParent?.name}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    净额 {formatMoney((drillLeaf ?? drillParent)!.netCents)} · {(drillLeaf ?? drillParent)!.count} 笔
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrillLeafId(null);
+                  setDrillParentId(null);
+                  setDrillLeafIsParentAll(false);
+                }}
+                className="p-1.5 text-slate-400 shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* 视图 A：一级分类下的「二级分类占比饼状图 + 二级总金额列表」 */}
+            {drillParent && !drillLeaf && (
+              <div className="flex-1 overflow-y-auto pt-3 space-y-4">
+                {subBreakdown.pie.length > 0 && (
+                  <div className="bg-slate-50/70 dark:bg-slate-800/50 rounded-2xl p-3 space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="w-1 h-3.5 rounded-full bg-emerald-500 shrink-0" />
+                      <div className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+                        「{drillParent.name}」二级分类占比
+                      </div>
+                    </div>
+                    <div className="relative flex items-center justify-center">
+                      <div ref={subPieRef} className="w-full h-44" />
+                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-16">
+                        <span className="text-[11px] text-slate-400">{drillParent.name}</span>
+                        <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">
+                          {formatMoney(drillParent.netCents)}
+                        </span>
+                      </div>
+                    </div>
+                    {/* 完整双列图例，零截断 */}
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                      {subBreakdown.pie.map((sub) => (
+                        <button
+                          key={sub.categoryId}
+                          type="button"
+                          onClick={() => {
+                            setDrillSortBy('date_desc');
+                            setDrillLeafIsParentAll(false);
+                            setDrillLeafId(sub.categoryId);
+                          }}
+                          className="flex items-center justify-between gap-1.5 text-left text-xs py-0.5 active:opacity-75"
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: sub.color }}
+                            />
+                            <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
+                              {sub.name}
+                            </span>
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400 font-semibold tabular-nums shrink-0">
+                            {sub.piePercent}%
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between px-1 gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="w-1 h-3.5 rounded-full bg-emerald-500 shrink-0" />
+                      <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                        二级分类总金额
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrillLeafIsParentAll(true);
+                        setDrillLeafId(drillParent.categoryId);
+                      }}
+                      className="text-xs font-bold text-emerald-600 dark:text-emerald-400 shrink-0"
+                    >
+                      查看大类全部明细 →
+                    </button>
+                  </div>
+
+                  {subBreakdown.all.map((sub) => (
+                    <button
+                      key={sub.categoryId}
+                      type="button"
+                      onClick={() => {
+                        setDrillSortBy('date_desc');
+                        setDrillLeafIsParentAll(false);
+                        setDrillLeafId(sub.categoryId);
+                      }}
+                      className="w-full text-left p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 active:scale-[0.99] transition space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div
+                            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: `${sub.color}20`, color: sub.color }}
+                          >
+                            <DynamicIcon name={sub.icon} className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                              {sub.name}
+                              {sub.netCents < 0 && (
+                                <span className="ml-1 text-[10px] text-amber-600">(净退款)</span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {sub.count} 笔{sub.netCents > 0 ? ` · 占大类 ${sub.piePercent}%` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                            {formatMoney(sub.netCents)}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-slate-400" />
+                        </div>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-700 overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${sub.netCents > 0 ? Math.max(4, sub.piePercent) : 0}%`,
+                            backgroundColor: sub.color
+                          }}
+                        />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 视图 B：二级分类（或大类全部）详细账单列表，带时间/金额排序 */}
+            {drillLeaf && (
+              <>
+                <div className="flex items-center justify-between py-2.5 border-b border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-1 h-3.5 rounded-full bg-emerald-500 shrink-0" />
+                    <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                      共 {drillTransactions.length} 笔详细账单
+                    </span>
+                  </div>
+                  <label className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 rounded-xl px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    <ArrowUpDown className="w-3 h-3 text-emerald-500" />
+                    <select
+                      value={drillSortBy}
+                      onChange={(e) => setDrillSortBy(e.target.value as DrillSortKey)}
+                      className="bg-transparent outline-none"
+                    >
+                      <option value="date_desc">按时间（最新优先）</option>
+                      <option value="date_asc">按时间（最早优先）</option>
+                      <option value="amount_desc">按金额（从大到小）</option>
+                      <option value="amount_asc">按金额（从小到大）</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                  {drillTransactions.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-slate-400">该分类下暂无账单</div>
+                  ) : (
+                    drillTransactions.map((tx) => {
+                      const eff = metric === 'expense' ? getEffectiveExpenseCents(tx) : getEffectiveIncomeCents(tx);
+                      const subName = tx.categoryId ? catMap.get(tx.categoryId)?.name : undefined;
+                      return (
+                        <button
+                          key={tx.id}
+                          type="button"
+                          onClick={() => handleClickDrillTx(tx)}
+                          className="w-full py-3 flex items-center justify-between gap-2 text-left active:bg-slate-50 dark:active:bg-slate-800/60 transition"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                              {tx.note || subName || drillLeaf.name}
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5">
+                              {tx.date}
+                              {subName && subName !== drillLeaf.name ? ` · ${subName}` : ''}
+                              {' · '}
+                              {tx.accountId ? (accMap.get(tx.accountId)?.name ?? '账户') : '未联动账户'}
+                              {tx.type === 'refund'
+                                ? ' · 退款冲减'
+                                : tx.type === 'repay_out' || tx.type === 'repay_in'
+                                  ? ' · 借贷利息'
+                                  : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className={`text-sm font-bold tabular-nums ${eff < 0 ? 'text-amber-600' : 'text-slate-900 dark:text-white'}`}>
+                              {formatMoney(eff)}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-slate-300" />
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

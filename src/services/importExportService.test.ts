@@ -1,0 +1,215 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { ensureDatabaseInitialized, getAIConfig, QingJiDB, saveAIConfig } from '../db/database';
+import {
+  commitImportPreview,
+  escapeCsvFormulaText,
+  exportBackupJson,
+  exportTransactionsCsv,
+  parseBillFile,
+  restoreBackupJson,
+  rollbackImportBatch,
+  validateBackupPayload
+} from './importExportService';
+import { calibrateAccountBalance, createTransaction, getAccountCurrentBalance } from './ledgerService';
+import { createDebt } from './debtService';
+
+let testDb: QingJiDB;
+let seq = 0;
+
+function stringToArrayBuffer(str: string): ArrayBuffer {
+  const encoded = new TextEncoder().encode(str);
+  return encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
+}
+
+describe('Bill import/export, deduplication, batch rollback & two-stage backup', () => {
+  beforeEach(async () => {
+    seq += 1;
+    testDb = new QingJiDB(`QingJiImportTest_${Date.now()}_${seq}`);
+    await ensureDatabaseInitialized(testDb);
+  });
+
+  it('parses WeChat CSV with preamble lines, thousands commas, multiple payment methods, same-day distinct tradeNo, and batch rollback', async () => {
+    const wechatCsv = [
+      '微信支付账单明细,,,,,,,,',
+      '昵称：[测试用户],,,,,,,,',
+      '起始时间：[2026-12-01 00:00:00] 终止时间：[2026-12-31 23:59:59],,,,,,,,',
+      '----------------------微信支付账单明细列表--------------------,,,,,,,,',
+      '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注',
+      '2026-12-10 08:10:00,商户消费,上海地铁,乘车码,支出,¥5.00,零钱,支付成功,WX0001,M1,/',
+      '2026-12-10 08:10:00,商户消费,上海地铁,乘车码,支出,¥5.00,零钱,支付成功,WX0002,M2,/',
+      '2026-12-11 19:20:00,商户消费,海底捞火锅,堂食,支出,"¥1,234.50",招商银行储蓄卡(1234),支付成功,WX0003,M3,聚餐',
+      '2026-12-12 10:00:00,零钱提现,银行卡,提现,/,¥500.00,零钱,已到账,WX0004,M4,/'
+    ].join('\n');
+
+    const preview = await parseBillFile('微信支付账单.csv', stringToArrayBuffer('\uFEFF' + wechatCsv), 'wechat', testDb);
+    expect(preview.platform).toBe('wechat');
+    expect(preview.rows).toHaveLength(4);
+    expect(preview.paymentMethods).toContain('零钱');
+    expect(preview.paymentMethods).toContain('招商银行储蓄卡(1234)');
+
+    // 同一时间同一商户同金额但交易单号不同（WX0001 vs WX0002）均应选中导入，不可误去重
+    const selected = preview.rows.filter((r) => r.selected);
+    expect(selected).toHaveLength(3); // 2笔地铁 + 1笔火锅；零钱提现中性默认跳过
+    expect(selected[2].amountCents).toBe(123450);
+    expect(selected[2].categoryId).toBe('cat_s_fun_dining');
+    expect(preview.suggestedAccountMap['招商银行储蓄卡(1234)']).toBe('acc_bank');
+
+    // 提交导入：零钱 -> acc_wechat，招行储蓄卡 -> acc_bank
+    const { batch } = await commitImportPreview(
+      preview.platform,
+      preview.fileName,
+      preview.rows,
+      preview.suggestedAccountMap,
+      testDb
+    );
+    expect(batch.importedCount).toBe(3);
+    expect(await getAccountCurrentBalance('acc_wechat', testDb)).toBe(-1000);
+    expect(await getAccountCurrentBalance('acc_bank', testDb)).toBe(-123450);
+
+    // 再次导入同一文件：已存在单号全部标记重复且默认取消勾选
+    const preview2 = await parseBillFile('微信支付账单.csv', stringToArrayBuffer(wechatCsv), 'wechat', testDb);
+    const dupCount = preview2.rows.filter((r) => r.isDuplicate).length;
+    expect(dupCount).toBe(3);
+
+    // 整批撤销回滚：余额归零
+    const removed = await rollbackImportBatch(batch.id, testDb);
+    expect(removed).toBe(3);
+    expect(await getAccountCurrentBalance('acc_wechat', testDb)).toBe(0);
+    expect(await getAccountCurrentBalance('acc_bank', testDb)).toBe(0);
+  });
+
+  it('recognizes Alipay refund marked as 不计收支 + 退款成功 as refund type', async () => {
+    const alipayCsv = [
+      '支付宝交易记录明细查询',
+      '账号:[test@example.com]',
+      '交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注',
+      '2026-12-15 12:00:00,服饰装扮,优衣库旗舰店,uniqlo,羽绒服,支出,399.00,花呗,交易成功,ALI001,S1,',
+      '2026-12-16 09:30:00,退款,优衣库旗舰店,uniqlo,羽绒服退款,不计收支,399.00,花呗,退款成功,ALI002,S2,',
+      '2026-12-16 10:00:00,其他,某商户,x,未支付订单,支出,99.00,支付宝,交易关闭,ALI003,S3,'
+    ].join('\n');
+
+    const preview = await parseBillFile('alipay_record.csv', stringToArrayBuffer(alipayCsv), 'alipay', testDb);
+    // 交易关闭应被过滤，仅剩消费 + 退款
+    expect(preview.rows).toHaveLength(2);
+    expect(preview.rows[0].type).toBe('expense');
+    expect(preview.rows[1].type).toBe('refund');
+    expect(preview.rows[1].selected).toBe(true);
+    expect(preview.suggestedAccountMap['花呗']).toBe('acc_credit');
+  });
+
+  it('adds UTF-8 BOM to CSV export and escapes formulas only in text columns without breaking numeric amounts', async () => {
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 3550,
+        categoryId: 'cat_s_daily_meals',
+        accountId: 'acc_wechat',
+        date: '2026-12-18',
+        note: '=SUM(A1:A10)'
+      },
+      testDb
+    );
+
+    expect(escapeCsvFormulaText('=1+1')).toBe("'=1+1");
+    expect(escapeCsvFormulaText('+cmd')).toBe("'+cmd");
+    expect(escapeCsvFormulaText('普通备注')).toBe('普通备注');
+
+    const csv = await exportTransactionsCsv({}, testDb);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain("'=SUM(A1:A10)");
+    expect(csv).toContain(',35.5,');
+  });
+
+  it('strips AI apiKey on backup export, rejects tampered backups without harming DB, and restores cleanly', async () => {
+    await saveAIConfig(
+      {
+        presetId: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-chat',
+        supportsVision: false,
+        keyStorageMode: 'local',
+        apiKey: 'sk-secret-do-not-export'
+      },
+      testDb
+    );
+    await calibrateAccountBalance('acc_wechat', 88800, '2026-12-01', '期初', testDb);
+    await createDebt(
+      {
+        direction: 'lend',
+        person: '王五',
+        principalCents: 20000,
+        date: '2026-12-05',
+        syncAccount: true,
+        accountId: 'acc_wechat'
+      },
+      testDb
+    );
+
+    const backupJson = await exportBackupJson(testDb);
+    expect(backupJson).not.toContain('sk-secret-do-not-export');
+
+    // 篡改 checksum 应被第一阶段预检拒绝，且原库完好无损
+    const tampered = backupJson.replace('王五', '赵六');
+    expect(() => validateBackupPayload(tampered)).toThrow(/校验和/);
+    await expect(restoreBackupJson(tampered, testDb)).rejects.toThrow();
+    expect(await getAccountCurrentBalance('acc_wechat', testDb)).toBe(68800);
+
+    // 清空后再恢复应完全还原账目，并保留本机 AI Key
+    await testDb.transactions.clear();
+    await testDb.ledgerEntries.clear();
+    await testDb.debts.clear();
+    expect(await getAccountCurrentBalance('acc_wechat', testDb)).toBe(0);
+
+    const restored = await restoreBackupJson(backupJson, testDb);
+    expect(restored.debts).toBe(1);
+    expect(await getAccountCurrentBalance('acc_wechat', testDb)).toBe(68800);
+    const aiAfter = await getAIConfig(testDb);
+    expect(aiAfter.apiKey).toBe('sk-secret-do-not-export');
+  });
+
+  it('parses Jinsha CSV with sub-category priority, preserves same-day duplicate entries on first import, and deduplicates all on re-import', async () => {
+    const jinshaCsv = [
+      '收支类型,账单类型,金额,分类,子分类,记账日期,备注,记账用户',
+      '支出,AI记账,5.00,日常开销,公共交通,2026-12-20,地铁,',
+      '支出,AI记账,5.00,日常开销,公共交通,2026-12-20,地铁,',
+      '支出,AI记账,85.60,日常开销,三餐,2026-12-26,午饭,',
+      '支出,AI记账,15.00,软件消费,软件会员,2026-12-26,加速器,',
+      '收入,AI记账,600.00,职业收入,津贴补助,2026-12-09,研究生补助,',
+      '收入,AI记账,18.10,资金往来,退款返现,2026-12-16,退款收入,'
+    ].join('\n');
+
+    const preview = await parseBillFile('鲸鲨记账账单.csv', stringToArrayBuffer(jinshaCsv), undefined, testDb);
+    expect(preview.platform).toBe('jinsha');
+    expect(preview.rows).toHaveLength(6);
+    expect(preview.rows.every((r) => r.selected)).toBe(true);
+
+    // 子分类优先精准落位到新二级分类体系
+    expect(preview.rows[0].categoryId).toBe('cat_s_daily_transit');
+    expect(preview.rows[2].categoryId).toBe('cat_s_daily_meals');
+    expect(preview.rows[3].categoryId).toBe('cat_s_fixed_software');
+    expect(preview.rows[4].categoryId).toBe('cat_s_inc_stipend');
+    expect(preview.rows[5].type).toBe('refund');
+
+    // 两笔同日相同地铁 hash 必须不同（带序号），首次导入全部写入
+    expect(preview.rows[0].importHash).not.toBe(preview.rows[1].importHash);
+
+    const { batch } = await commitImportPreview(
+      preview.platform,
+      preview.fileName,
+      preview.rows,
+      { [preview.paymentMethods[0]]: 'acc_wechat' },
+      testDb
+    );
+    expect(batch.importedCount).toBe(6);
+
+    // 再次导入同一文件：6 条全部精准判重跳过
+    const preview2 = await parseBillFile('鲸鲨记账账单.csv', stringToArrayBuffer(jinshaCsv), undefined, testDb);
+    expect(preview2.rows.filter((r) => r.isDuplicate)).toHaveLength(6);
+    expect(preview2.rows.filter((r) => r.selected)).toHaveLength(0);
+
+    // 验证含 jinsha 来源的 JSON 备份与恢复通过 Zod 校验
+    const backup = await exportBackupJson(testDb);
+    const restored = await restoreBackupJson(backup, testDb);
+    expect(restored.transactions).toBe(6);
+  });
+});

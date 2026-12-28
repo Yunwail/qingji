@@ -1,0 +1,474 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BarChart3, ListOrdered, Plus, RefreshCw, RotateCcw, Settings, Wallet } from 'lucide-react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { useRegisterSW } from 'virtual:pwa-register/react';
+import { db, ensureDatabaseInitialized, getCloudSyncConfig, getPreferences } from './db/database';
+import type { ThemeMode, Transaction, TransactionSnapshot } from './types';
+import { restoreTransactionSnapshot } from './services/ledgerService';
+import { pushBackupToGitHubGist } from './services/cloudSyncService';
+import { getLocalMonthString } from './utils/date';
+import { TransactionsPage } from './pages/TransactionsPage';
+import { StatsPage } from './pages/StatsPage';
+import { AssetsPage, type AssetsSubTab } from './pages/AssetsPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { RecordModal } from './components/record/RecordModal';
+import { AIRecordModal } from './components/ai/AIRecordModal';
+import { AIAnalysisModal } from './components/ai/AIAnalysisModal';
+import { InvoiceCenterModal } from './components/invoice/InvoiceCenterModal';
+import { FixedExpensePlanModal } from './components/plan/FixedExpensePlanModal';
+import { REIMBURSE_CATEGORY_ID } from './services/reimburseService';
+
+type NavTab = 'transactions' | 'stats' | 'assets' | 'settings';
+
+interface ToastState {
+  message: string;
+  variant: 'success' | 'error' | 'info';
+  undoSnapshot?: TransactionSnapshot;
+}
+
+export default function App() {
+  const [ready, setReady] = useState(false);
+  const [activeTab, setActiveTab] = useState<NavTab>('transactions');
+  const [assetsSubTab, setAssetsSubTab] = useState<AssetsSubTab>('accounts');
+  const [selectedDebtIdExternal, setSelectedDebtIdExternal] = useState<string | null>(null);
+  const [settingsExternalDrawer, setSettingsExternalDrawer] = useState<'budget' | 'ai' | null>(null);
+  const [month, setMonth] = useState(getLocalMonthString());
+
+  const [recordOpen, setRecordOpen] = useState(false);
+  const [recordDefaultTab, setRecordDefaultTab] = useState<'expense' | 'income' | 'transfer' | 'refund'>('expense');
+  const [recordDefaultCategoryId, setRecordDefaultCategoryId] = useState<string | undefined>(undefined);
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiAnalysisState, setAiAnalysisState] = useState<{ open: boolean; scope: 'month' | 'year'; month: string }>({
+    open: false,
+    scope: 'month',
+    month: getLocalMonthString()
+  });
+  const [highlightedReimburseTxId, setHighlightedReimburseTxId] = useState<string | null>(null);
+  const [fixedPlansOpen, setFixedPlansOpen] = useState(false);
+  const [invoiceCenterState, setInvoiceCenterState] = useState<{
+    open: boolean;
+    tab: 'invoices' | 'headers';
+    prefillTx: Transaction | null;
+    filterTxId: string | null;
+  }>({
+    open: false,
+    tab: 'invoices',
+    prefillTx: null,
+    filterTxId: null
+  });
+
+  const [themeMode, setThemeMode] = useState<ThemeMode>('system');
+  const [isDark, setIsDark] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  // 监听账本变更指纹，用于记账/导入/消耗品/装备更新后的防抖自动静默云备份
+  const dataFingerprint = useLiveQuery(async () => {
+    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems] = await Promise.all([
+      db.transactions.toArray(),
+      db.debts.toArray(),
+      db.debtRepayments.toArray(),
+      db.accounts.toArray(),
+      db.budgets.toArray(),
+      db.fixedPlans.toArray(),
+      db.consumables.toArray(),
+      db.gearItems.toArray()
+    ]);
+    const maxTxUpdated = txs.reduce((m, t) => Math.max(m, t.updatedAt), 0);
+    const maxDebtUpdated = debts.reduce((m, d) => Math.max(m, d.updatedAt), 0);
+    const maxPlanUpdated = plans.reduce((m, p) => Math.max(m, p.updatedAt), 0);
+    const maxConsUpdated = consumables.reduce((m, c) => Math.max(m, c.updatedAt), 0);
+    const maxGearUpdated = gearItems.reduce((m, g) => Math.max(m, g.updatedAt), 0);
+    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}`;
+  }, []);
+
+  const prevFingerprintRef = useRef<string | null>(null);
+  const autoBackupTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!ready || !dataFingerprint) return;
+    if (prevFingerprintRef.current === null) {
+      prevFingerprintRef.current = dataFingerprint;
+      return;
+    }
+    if (prevFingerprintRef.current === dataFingerprint) return;
+    prevFingerprintRef.current = dataFingerprint;
+
+    if (autoBackupTimerRef.current) {
+      window.clearTimeout(autoBackupTimerRef.current);
+    }
+
+    autoBackupTimerRef.current = window.setTimeout(() => {
+      void (async () => {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+        const conf = await getCloudSyncConfig();
+        if (!conf.enabled || !conf.autoBackup || !conf.token.trim()) return;
+        try {
+          await pushBackupToGitHubGist({ isAuto: true });
+        } catch {
+          // 自动静默备份失败不弹窗打断记账，错误信息已写入 cloudSyncConfig 供设置页查看
+        }
+      })();
+    }, 6000);
+
+    return () => {
+      if (autoBackupTimerRef.current) {
+        window.clearTimeout(autoBackupTimerRef.current);
+      }
+    };
+  }, [ready, dataFingerprint]);
+
+  // PWA prompt 模式：发现新版本时柔和提示，绝不在记账途中静默刷新
+  const {
+    needRefresh: [needRefresh, setNeedRefresh],
+    updateServiceWorker
+  } = useRegisterSW();
+
+  const showToast = useCallback(
+    (message: string, variant: 'success' | 'error' | 'info' = 'info', undoSnapshot?: TransactionSnapshot) => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      setToast({ message, variant, undoSnapshot });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, undoSnapshot ? 5200 : 2800);
+    },
+    []
+  );
+
+  // 初始化数据库与偏好
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      await ensureDatabaseInitialized();
+      const prefs = await getPreferences();
+      if (mounted) {
+        setThemeMode(prefs.theme);
+        setReady(true);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // 应用深色/浅色主题并更新浏览器状态栏 theme-color
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const dark = themeMode === 'dark' || (themeMode === 'system' && media.matches);
+      setIsDark(dark);
+      document.documentElement.classList.toggle('dark', dark);
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', dark ? '#020617' : '#10b981');
+      }
+    };
+    apply();
+    media.addEventListener('change', apply);
+    return () => media.removeEventListener('change', apply);
+  }, [themeMode]);
+
+  const handleOpenNewRecord = (
+    defaultTab: 'expense' | 'income' | 'transfer' | 'refund' = 'expense',
+    defaultCategoryId?: string
+  ) => {
+    setEditingTx(null);
+    setRecordDefaultTab(defaultTab);
+    setRecordDefaultCategoryId(defaultCategoryId);
+    setRecordOpen(true);
+  };
+
+  const handleEditTransaction = (tx: Transaction) => {
+    setRecordDefaultCategoryId(undefined);
+    setEditingTx(tx);
+    setRecordOpen(true);
+  };
+
+  const handleDeletedWithUndo = (snapshot: TransactionSnapshot) => {
+    showToast('已删除该笔记录', 'info', snapshot);
+  };
+
+  const handleUndoDelete = async () => {
+    if (!toast?.undoSnapshot) return;
+    try {
+      await restoreTransactionSnapshot(toast.undoSnapshot);
+      showToast('已恢复删除的记录', 'success');
+    } catch {
+      showToast('恢复失败', 'error');
+    }
+  };
+
+  const handleOpenDebtFromTx = (debtId: string) => {
+    setActiveTab('assets');
+    setAssetsSubTab('debts');
+    setSelectedDebtIdExternal(debtId);
+  };
+
+  if (!ready) {
+    return (
+      <div className="app-viewport flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-950 gap-3">
+        <div className="w-12 h-12 rounded-2xl bg-emerald-500 text-white font-extrabold text-xl flex items-center justify-center shadow-lg">
+          轻
+        </div>
+        <div className="text-xs text-slate-400">正在加载本地账本...</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <div className="max-w-lg mx-auto min-h-screen relative">
+        {/* 顶部安全区占位 */}
+        <div className="safe-pt" />
+
+        {/* PWA 新版本手动更新提示条 */}
+        {needRefresh && (
+          <div className="mx-4 mt-2 px-3.5 py-2.5 rounded-2xl bg-slate-900 dark:bg-emerald-600 text-white text-xs flex items-center justify-between gap-2 shadow-md">
+            <span className="flex items-center gap-1.5">
+              <RefreshCw className="w-3.5 h-3.5" />
+              发现新版本，建议刷新以获得最新体验
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setNeedRefresh(false)}
+                className="text-slate-300 dark:text-emerald-100"
+              >
+                稍后
+              </button>
+              <button
+                type="button"
+                onClick={() => void updateServiceWorker(true)}
+                className="px-2.5 py-1 rounded-lg bg-emerald-500 dark:bg-white text-white dark:text-emerald-700 font-bold"
+              >
+                立即更新
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 主内容区 */}
+        <main>
+          {activeTab === 'transactions' && (
+            <TransactionsPage
+              month={month}
+              onChangeMonth={setMonth}
+              onEditTransaction={handleEditTransaction}
+              onOpenDebtDetail={handleOpenDebtFromTx}
+              onOpenReimburseTab={() => {
+                setActiveTab('assets');
+                setAssetsSubTab('reimburse');
+              }}
+              onOpenAI={() => setAiOpen(true)}
+              onOpenBudgetSettings={() => {
+                setActiveTab('settings');
+                setSettingsExternalDrawer('budget');
+              }}
+            />
+          )}
+
+          {activeTab === 'stats' && (
+            <StatsPage
+              month={month}
+              onChangeMonth={setMonth}
+              isDark={isDark}
+              onEditTransaction={handleEditTransaction}
+              onOpenDebtDetail={handleOpenDebtFromTx}
+              onOpenAIAnalysis={(scope, m) => setAiAnalysisState({ open: true, scope, month: m })}
+              onOpenFixedPlans={() => setFixedPlansOpen(true)}
+            />
+          )}
+
+          {activeTab === 'assets' && (
+            <AssetsPage
+              activeSubTab={assetsSubTab}
+              onChangeSubTab={setAssetsSubTab}
+              selectedDebtIdExternal={selectedDebtIdExternal}
+              onClearExternalDebt={() => setSelectedDebtIdExternal(null)}
+              highlightedReimburseTxId={highlightedReimburseTxId}
+              onClearHighlightedReimburseTx={() => setHighlightedReimburseTxId(null)}
+              onOpenTransfer={() => handleOpenNewRecord('transfer')}
+              onQuickAddReimburse={() => handleOpenNewRecord('expense', REIMBURSE_CATEGORY_ID)}
+              onOpenInvoiceCenter={(opts) =>
+                setInvoiceCenterState({
+                  open: true,
+                  tab: opts?.tab ?? 'invoices',
+                  prefillTx: opts?.prefillTx ?? null,
+                  filterTxId: opts?.filterTxId ?? null
+                })
+              }
+              onEditTransaction={handleEditTransaction}
+              onToast={(m, v) => showToast(m, v)}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsPage
+              month={month}
+              externalDrawer={settingsExternalDrawer}
+              onClearExternalDrawer={() => setSettingsExternalDrawer(null)}
+              onOpenInvoiceCenter={(tab = 'invoices') =>
+                setInvoiceCenterState({ open: true, tab, prefillTx: null, filterTxId: null })
+              }
+              onOpenFixedPlans={() => setFixedPlansOpen(true)}
+              onOpenConsumables={() => {
+                setActiveTab('assets');
+                setAssetsSubTab('items');
+              }}
+              onThemeChange={setThemeMode}
+              onToast={(m, v) => showToast(m, v)}
+            />
+          )}
+        </main>
+
+        {/* 底部 5-Tab 导航栏（居中突出 + 记一笔按钮） */}
+        <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200/80 dark:border-slate-800 safe-pb">
+          <div className="max-w-lg mx-auto grid grid-cols-5 items-center h-16 px-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('transactions')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 ${
+                activeTab === 'transactions' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+              }`}
+            >
+              <ListOrdered className="w-5 h-5" />
+              <span className="text-[11px] font-semibold">明细</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('stats')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 ${
+                activeTab === 'stats' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+              }`}
+            >
+              <BarChart3 className="w-5 h-5" />
+              <span className="text-[11px] font-semibold">统计</span>
+            </button>
+
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => handleOpenNewRecord('expense')}
+                aria-label="记一笔"
+                className="-mt-5 w-14 h-14 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg shadow-emerald-500/35 flex items-center justify-center active:scale-95 transition border-4 border-slate-50 dark:border-slate-950"
+              >
+                <Plus className="w-7 h-7 stroke-[2.5]" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('assets')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 ${
+                activeTab === 'assets' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+              }`}
+            >
+              <Wallet className="w-5 h-5" />
+              <span className="text-[11px] font-semibold">资产</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 ${
+                activeTab === 'settings' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+              }`}
+            >
+              <Settings className="w-5 h-5" />
+              <span className="text-[11px] font-semibold">我的</span>
+            </button>
+          </div>
+        </nav>
+
+        {/* 全局 Toast + 5 秒撤销删除恢复条 */}
+        {toast && (
+          <div className="fixed left-4 right-4 bottom-24 z-50 max-w-md mx-auto pointer-events-none flex justify-center">
+            <div
+              className={`pointer-events-auto px-4 py-2.5 rounded-2xl shadow-lg text-xs font-semibold flex items-center gap-3 ${
+                toast.variant === 'error'
+                  ? 'bg-rose-600 text-white'
+                  : toast.variant === 'success'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-900 dark:bg-slate-800 text-white'
+              }`}
+            >
+              <span>{toast.message}</span>
+              {toast.undoSnapshot && (
+                <button
+                  type="button"
+                  onClick={() => void handleUndoDelete()}
+                  className="px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white font-bold flex items-center gap-1 shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  撤销
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 记一笔全屏弹窗 */}
+        <RecordModal
+          isOpen={recordOpen}
+          editingTx={editingTx}
+          defaultTab={recordDefaultTab}
+          defaultCategoryId={recordDefaultCategoryId}
+          onClose={() => setRecordOpen(false)}
+          onOpenAI={() => setAiOpen(true)}
+          onToast={(m, v) => showToast(m, v)}
+          onDeletedWithUndo={handleDeletedWithUndo}
+        />
+
+        {/* AI 识别快记全屏弹窗 */}
+        <AIRecordModal
+          isOpen={aiOpen}
+          onClose={() => setAiOpen(false)}
+          onOpenAISettings={() => {
+            setActiveTab('settings');
+            setSettingsExternalDrawer('ai');
+          }}
+          onToast={(m, v) => showToast(m, v)}
+        />
+
+        {/* AI 财务分析多轮对话全屏弹窗 */}
+        <AIAnalysisModal
+          isOpen={aiAnalysisState.open}
+          scope={aiAnalysisState.scope}
+          month={aiAnalysisState.month}
+          onClose={() => setAiAnalysisState((prev) => ({ ...prev, open: false }))}
+          onOpenAISettings={() => {
+            setActiveTab('settings');
+            setSettingsExternalDrawer('ai');
+          }}
+          onToast={(m, v) => showToast(m, v)}
+        />
+
+        {/* 发票管理与发票抬头全屏弹窗 */}
+        <InvoiceCenterModal
+          isOpen={invoiceCenterState.open}
+          initialTab={invoiceCenterState.tab}
+          prefillTx={invoiceCenterState.prefillTx}
+          filterTxId={invoiceCenterState.filterTxId}
+          onClose={() =>
+            setInvoiceCenterState({ open: false, tab: 'invoices', prefillTx: null, filterTxId: null })
+          }
+          onLocateReimburseTx={(txId) => {
+            setActiveTab('assets');
+            setAssetsSubTab('reimburse');
+            setHighlightedReimburseTxId(txId);
+          }}
+          onToast={(m, v) => showToast(m, v)}
+        />
+
+        {/* 固定支出前置规划全屏弹窗 */}
+        <FixedExpensePlanModal
+          isOpen={fixedPlansOpen}
+          onClose={() => setFixedPlansOpen(false)}
+          onToast={(m, v) => showToast(m, v)}
+        />
+      </div>
+    </div>
+  );
+}

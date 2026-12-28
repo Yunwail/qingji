@@ -1,0 +1,483 @@
+import { db, type QingJiDB } from '../db/database';
+import type {
+  ConsumableItem,
+  ConsumableStatus,
+  ConsumableTrackingMode,
+  ConsumableUsageLog
+} from '../types';
+import { addDaysToDateString, daysBetween, getLocalDateString, getLocalTimeString, isValidDateString } from '../utils/date';
+import { MAX_AMOUNT_CENTS } from '../utils/money';
+import { createTransaction, generateId } from './ledgerService';
+
+export const CONSUMABLE_TAGS = [
+  '护肤美妆',
+  '洗护清洁',
+  '食品饮品',
+  '生活日用',
+  '隐形/护理',
+  '运动次卡',
+  '数码装备',
+  '其他'
+] as const;
+
+export const REMAINING_PERCENT_STEPS = [100, 75, 50, 25, 10] as const;
+
+export const HABIT_FREQUENCY_OPTIONS: Array<{ label: string; perWeek: number }> = [
+  { label: '不设习惯频率（按实际打卡或按天算）', perWeek: 0 },
+  { label: '每天 2 次（如早晚洁面/牙膏）', perWeek: 14 },
+  { label: '每天 1 次（如护肤/咖啡）', perWeek: 7 },
+  { label: '每周 3 次（如洗发水/运动）', perWeek: 3 },
+  { label: '每周 2 次（如洗衣液/面膜）', perWeek: 2 },
+  { label: '每周 1 次', perWeek: 1 }
+];
+
+export interface ConsumableMetrics {
+  usedDays: number;
+  costPerDayCents: number | null;
+  costPerUseCents: number | null;
+  plannedUnitCostCents: number | null;
+  remainingUnits: number | null;
+  unitProgressPercent: number;
+  /** 目测余量反推：预计总天数 / 剩余天数 / 预计空瓶日 / 预计最终日均 */
+  estimatedTotalDays: number | null;
+  estimatedRemainingDays: number | null;
+  estimatedFinishDate: string | null;
+  estimatedFinalCostPerDayCents: number | null;
+  /** 打卡次数 + 目测余量反推：预计总次数 / 剩余次数 / 预计最终单次成本 */
+  estimatedTotalUses: number | null;
+  estimatedRemainingUses: number | null;
+  estimatedFinalCostPerUseCents: number | null;
+  /** 未手动打卡时，按习惯频率估算的累计次数与单次成本 */
+  habitEstimatedUses: number | null;
+  habitCostPerUseCents: number | null;
+  /** 距离过期日期的剩余天数（负数表示已过期），已耗尽或未填效期为 null */
+  daysUntilExpiry: number | null;
+  expiryStatus: 'none' | 'normal' | 'expiring_soon' | 'expired';
+  /** 是否触发快见底/补货提醒 */
+  needsRestock: boolean;
+}
+
+/**
+ * 纯函数计算单件消耗品的日均成本、单次成本、已用天数、份数进度，
+ * 以及「打卡次数 + 目测余量百分比」双维度反推预测与补货预警。
+ */
+export function computeConsumableMetrics(
+  item: ConsumableItem,
+  todayStr: string = getLocalDateString()
+): ConsumableMetrics {
+  let usedDays = 0;
+  if (item.status === 'in_use' && item.openedDate && isValidDateString(item.openedDate)) {
+    usedDays = Math.max(1, daysBetween(item.openedDate, todayStr) + 1);
+  } else if (item.status === 'finished' && item.openedDate && isValidDateString(item.openedDate)) {
+    const endDate = item.finishedDate && isValidDateString(item.finishedDate) ? item.finishedDate : todayStr;
+    usedDays = Math.max(1, daysBetween(item.openedDate, endDate) + 1);
+  }
+
+  const costPerDayCents = usedDays > 0 ? Math.round(item.totalAmountCents / usedDays) : null;
+  const costPerUseCents = item.usedCount > 0 ? Math.round(item.totalAmountCents / item.usedCount) : null;
+  const plannedUnitCostCents =
+    item.totalUnits && item.totalUnits > 0 ? Math.round(item.totalAmountCents / item.totalUnits) : null;
+  const remainingUnits =
+    item.totalUnits && item.totalUnits > 0 ? Math.max(0, item.totalUnits - item.usedCount) : null;
+  const unitProgressPercent =
+    item.totalUnits && item.totalUnits > 0
+      ? Math.max(0, Math.min(100, Math.round((item.usedCount / item.totalUnits) * 100)))
+      : 0;
+
+  let estimatedTotalDays: number | null = null;
+  let estimatedRemainingDays: number | null = null;
+  let estimatedFinishDate: string | null = null;
+  let estimatedFinalCostPerDayCents: number | null = null;
+  let estimatedTotalUses: number | null = null;
+  let estimatedRemainingUses: number | null = null;
+  let estimatedFinalCostPerUseCents: number | null = null;
+
+  const remPct = item.remainingPercent;
+  if (item.status === 'in_use' && typeof remPct === 'number' && remPct > 0 && remPct < 100) {
+    const consumedRatio = (100 - remPct) / 100;
+    if (usedDays > 0) {
+      estimatedTotalDays = Math.max(usedDays + 1, Math.round(usedDays / consumedRatio));
+      estimatedRemainingDays = Math.max(1, estimatedTotalDays - usedDays);
+      estimatedFinishDate = addDaysToDateString(todayStr, estimatedRemainingDays);
+      estimatedFinalCostPerDayCents = Math.round(item.totalAmountCents / estimatedTotalDays);
+    }
+    if (item.usedCount > 0) {
+      estimatedTotalUses = Math.max(item.usedCount + 1, Math.round(item.usedCount / consumedRatio));
+      estimatedRemainingUses = Math.max(1, estimatedTotalUses - item.usedCount);
+      estimatedFinalCostPerUseCents = Math.round(item.totalAmountCents / estimatedTotalUses);
+    }
+  }
+
+  let habitEstimatedUses: number | null = null;
+  let habitCostPerUseCents: number | null = null;
+  if (usedDays > 0 && item.habitUsesPerWeek && item.habitUsesPerWeek > 0) {
+    habitEstimatedUses = Math.max(1, Math.round((usedDays * item.habitUsesPerWeek) / 7));
+    habitCostPerUseCents = Math.round(item.totalAmountCents / habitEstimatedUses);
+  }
+
+  let daysUntilExpiry: number | null = null;
+  let expiryStatus: ConsumableMetrics['expiryStatus'] = 'none';
+  if (item.status !== 'finished' && item.expiryDate && isValidDateString(item.expiryDate)) {
+    daysUntilExpiry = daysBetween(todayStr, item.expiryDate);
+    if (daysUntilExpiry < 0) expiryStatus = 'expired';
+    else if (daysUntilExpiry <= 30) expiryStatus = 'expiring_soon';
+    else expiryStatus = 'normal';
+  }
+
+  const needsRestock =
+    item.status === 'in_use' &&
+    ((typeof remPct === 'number' && remPct <= 25) ||
+      (estimatedRemainingDays !== null && estimatedRemainingDays <= 10) ||
+      (remainingUnits !== null &&
+        item.totalUnits !== undefined &&
+        remainingUnits <= Math.max(2, Math.ceil(item.totalUnits * 0.2))));
+
+  return {
+    usedDays,
+    costPerDayCents,
+    costPerUseCents,
+    plannedUnitCostCents,
+    remainingUnits,
+    unitProgressPercent,
+    estimatedTotalDays,
+    estimatedRemainingDays,
+    estimatedFinishDate,
+    estimatedFinalCostPerDayCents,
+    estimatedTotalUses,
+    estimatedRemainingUses,
+    estimatedFinalCostPerUseCents,
+    habitEstimatedUses,
+    habitCostPerUseCents,
+    daysUntilExpiry,
+    expiryStatus,
+    needsRestock
+  };
+}
+
+export interface ConsumablesOverview {
+  inUseCount: number;
+  unopenedCount: number;
+  finishedCount: number;
+  inUseTotalValueCents: number;
+  /** 所有「使用中」物品当前日均成本之和 */
+  activeDailyBurnCents: number;
+  /** 未耗尽物品中已过期或 30 天内临期的总件数 */
+  expiringOrExpiredCount: number;
+}
+
+export function computeConsumablesOverview(
+  items: ConsumableItem[],
+  todayStr: string = getLocalDateString()
+): ConsumablesOverview {
+  let inUseCount = 0;
+  let unopenedCount = 0;
+  let finishedCount = 0;
+  let inUseTotalValueCents = 0;
+  let activeDailyBurnCents = 0;
+  let expiringOrExpiredCount = 0;
+
+  for (const item of items) {
+    const m = computeConsumableMetrics(item, todayStr);
+    if (m.expiryStatus === 'expired' || m.expiryStatus === 'expiring_soon') {
+      expiringOrExpiredCount += 1;
+    }
+    if (item.status === 'in_use') {
+      inUseCount += 1;
+      inUseTotalValueCents += item.totalAmountCents;
+      if (m.costPerDayCents) activeDailyBurnCents += m.costPerDayCents;
+    } else if (item.status === 'unopened') {
+      unopenedCount += 1;
+    } else {
+      finishedCount += 1;
+    }
+  }
+
+  return {
+    inUseCount,
+    unopenedCount,
+    finishedCount,
+    inUseTotalValueCents,
+    activeDailyBurnCents,
+    expiringOrExpiredCount
+  };
+}
+
+export interface CreateConsumableInput {
+  name: string;
+  categoryLabel: string;
+  totalAmountCents: number;
+  trackingMode: ConsumableTrackingMode;
+  startImmediately: boolean;
+  purchaseDate: string;
+  openedDate?: string;
+  expiryDate?: string;
+  totalUnits?: number;
+  habitUsesPerWeek?: number;
+  note?: string;
+  /** 可选：同时记一笔真实消费流水 */
+  syncTransaction?: boolean;
+  accountId?: string;
+  expenseCategoryId?: string;
+}
+
+export async function createConsumable(
+  input: CreateConsumableInput,
+  targetDb: QingJiDB = db
+): Promise<ConsumableItem> {
+  const name = input.name.trim();
+  if (!name) throw new Error('请填写消耗品名称');
+  if (!Number.isSafeInteger(input.totalAmountCents) || input.totalAmountCents <= 0 || input.totalAmountCents > MAX_AMOUNT_CENTS) {
+    throw new Error('总金额必须大于 0');
+  }
+  if (!isValidDateString(input.purchaseDate)) {
+    throw new Error(`购买日期格式无效: ${input.purchaseDate}`);
+  }
+  if (input.expiryDate && !isValidDateString(input.expiryDate)) {
+    throw new Error(`过期日期格式无效: ${input.expiryDate}`);
+  }
+
+  const status: ConsumableStatus = input.startImmediately ? 'in_use' : 'unopened';
+  const openedDate = input.startImmediately
+    ? (input.openedDate && isValidDateString(input.openedDate) ? input.openedDate : input.purchaseDate)
+    : undefined;
+
+  let transactionId: string | undefined = undefined;
+  if (input.syncTransaction) {
+    if (!input.accountId || !input.expenseCategoryId) {
+      throw new Error('勾选同步记账时请选择付款账户与支出分类');
+    }
+    const tx = await createTransaction(
+      {
+        type: 'expense',
+        amountCents: input.totalAmountCents,
+        categoryId: input.expenseCategoryId,
+        accountId: input.accountId,
+        date: input.purchaseDate,
+        time: getLocalTimeString(),
+        note: `消耗品 · ${name}`,
+        source: 'manual'
+      },
+      targetDb
+    );
+    transactionId = tx.id;
+  }
+
+  const now = Date.now();
+  const item: ConsumableItem = {
+    id: generateId('cons'),
+    name,
+    categoryLabel: input.categoryLabel.trim() || '生活日用',
+    totalAmountCents: input.totalAmountCents,
+    trackingMode: input.trackingMode,
+    status,
+    purchaseDate: input.purchaseDate,
+    openedDate,
+    expiryDate: input.expiryDate || undefined,
+    totalUnits: input.totalUnits && input.totalUnits > 0 ? Math.floor(input.totalUnits) : undefined,
+    remainingPercent: 100,
+    habitUsesPerWeek: input.habitUsesPerWeek && input.habitUsesPerWeek > 0 ? input.habitUsesPerWeek : undefined,
+    usedCount: 0,
+    usageLogs: [],
+    transactionId,
+    note: (input.note ?? '').trim(),
+    createdAt: now,
+    updatedAt: now
+  };
+
+  await targetDb.consumables.add(item);
+  return item;
+}
+
+export async function updateConsumable(
+  id: string,
+  patch: Partial<
+    Pick<
+      ConsumableItem,
+      'name' | 'categoryLabel' | 'totalAmountCents' | 'trackingMode' | 'purchaseDate' | 'openedDate' | 'finishedDate' | 'expiryDate' | 'totalUnits' | 'remainingPercent' | 'habitUsesPerWeek' | 'note'
+    >
+  >,
+  targetDb: QingJiDB = db
+): Promise<ConsumableItem> {
+  const existing = await targetDb.consumables.get(id);
+  if (!existing) throw new Error('消耗品记录不存在');
+
+  if (patch.expiryDate && !isValidDateString(patch.expiryDate)) {
+    throw new Error(`过期日期格式无效: ${patch.expiryDate}`);
+  }
+
+  const next: ConsumableItem = {
+    ...existing,
+    ...patch,
+    name: patch.name !== undefined ? patch.name.trim() : existing.name,
+    expiryDate: patch.expiryDate !== undefined ? (patch.expiryDate || undefined) : existing.expiryDate,
+    totalUnits:
+      patch.totalUnits !== undefined
+        ? (patch.totalUnits && patch.totalUnits > 0 ? Math.floor(patch.totalUnits) : undefined)
+        : existing.totalUnits,
+    habitUsesPerWeek:
+      patch.habitUsesPerWeek !== undefined
+        ? (patch.habitUsesPerWeek && patch.habitUsesPerWeek > 0 ? patch.habitUsesPerWeek : undefined)
+        : existing.habitUsesPerWeek,
+    note: patch.note !== undefined ? patch.note.trim() : existing.note,
+    updatedAt: Date.now()
+  };
+
+  if (!next.name) throw new Error('物品名称不能为空');
+  if (!Number.isSafeInteger(next.totalAmountCents) || next.totalAmountCents <= 0) {
+    throw new Error('总金额必须大于 0');
+  }
+  await targetDb.consumables.put(next);
+  return next;
+}
+
+/** 开启使用（未开封 -> 使用中） */
+export async function openConsumable(
+  id: string,
+  openedDate: string = getLocalDateString(),
+  targetDb: QingJiDB = db
+): Promise<ConsumableItem> {
+  if (!isValidDateString(openedDate)) throw new Error('开启日期无效');
+  const existing = await targetDb.consumables.get(id);
+  if (!existing) throw new Error('消耗品记录不存在');
+
+  const next: ConsumableItem = {
+    ...existing,
+    status: 'in_use',
+    openedDate,
+    finishedDate: undefined,
+    updatedAt: Date.now()
+  };
+  await targetDb.consumables.put(next);
+  return next;
+}
+
+/** 打卡使用 +N 次（默认 +1） */
+export async function logConsumableUsage(
+  id: string,
+  options: { date?: string; count?: number; note?: string } = {},
+  targetDb: QingJiDB = db
+): Promise<{ item: ConsumableItem; reachedTotalUnits: boolean }> {
+  const date = options.date ?? getLocalDateString();
+  const count = options.count ?? 1;
+  if (!isValidDateString(date)) throw new Error('打卡日期无效');
+  if (!Number.isInteger(count) || count <= 0) throw new Error('使用次数必须为正整数');
+
+  const existing = await targetDb.consumables.get(id);
+  if (!existing) throw new Error('消耗品记录不存在');
+
+  const log: ConsumableUsageLog = {
+    id: generateId('ulog'),
+    date,
+    count,
+    note: options.note?.trim() || undefined,
+    createdAt: Date.now()
+  };
+
+  const nextLogs = [log, ...existing.usageLogs];
+  const nextCount = existing.usedCount + count;
+  const next: ConsumableItem = {
+    ...existing,
+    status: existing.status === 'unopened' ? 'in_use' : existing.status,
+    openedDate: existing.openedDate ?? date,
+    usedCount: nextCount,
+    usageLogs: nextLogs,
+    updatedAt: Date.now()
+  };
+  await targetDb.consumables.put(next);
+
+  const reachedTotalUnits = Boolean(next.totalUnits && next.usedCount >= next.totalUnits);
+  return { item: next, reachedTotalUnits };
+}
+
+/** 撤回最近一次打卡记录 */
+export async function undoLastConsumableUsage(
+  id: string,
+  targetDb: QingJiDB = db
+): Promise<ConsumableItem> {
+  const existing = await targetDb.consumables.get(id);
+  if (!existing) throw new Error('消耗品记录不存在');
+  if (existing.usageLogs.length === 0) throw new Error('暂无可撤回的使用记录');
+
+  const [latest, ...rest] = existing.usageLogs;
+  const nextCount = Math.max(0, existing.usedCount - latest.count);
+  const next: ConsumableItem = {
+    ...existing,
+    usedCount: nextCount,
+    usageLogs: rest,
+    updatedAt: Date.now()
+  };
+  await targetDb.consumables.put(next);
+  return next;
+}
+
+/** 更新目测余量百分比（如 100 / 75 / 50 / 25 / 10）用于实时校准剩余天数、总次数与空瓶预测 */
+export async function updateConsumableRemainingPercent(
+  id: string,
+  remainingPercent: number,
+  date: string = getLocalDateString(),
+  targetDb: QingJiDB = db
+): Promise<ConsumableItem> {
+  const clamped = Math.max(0, Math.min(100, Math.round(remainingPercent)));
+  const existing = await targetDb.consumables.get(id);
+  if (!existing) throw new Error('消耗品记录不存在');
+
+  const next: ConsumableItem = {
+    ...existing,
+    remainingPercent: clamped,
+    remainingUpdatedDate: date,
+    updatedAt: Date.now()
+  };
+  await targetDb.consumables.put(next);
+  return next;
+}
+
+/** 标记耗尽（使用中 -> 已耗尽，定格日均与单次成本） */
+export async function finishConsumable(
+  id: string,
+  finishedDate: string = getLocalDateString(),
+  targetDb: QingJiDB = db
+): Promise<ConsumableItem> {
+  if (!isValidDateString(finishedDate)) throw new Error('耗尽日期无效');
+  const existing = await targetDb.consumables.get(id);
+  if (!existing) throw new Error('消耗品记录不存在');
+
+  const openedDate = existing.openedDate ?? existing.purchaseDate;
+  if (finishedDate < openedDate) {
+    throw new Error(`耗尽日期（${finishedDate}）不能早于开启日期（${openedDate}）`);
+  }
+
+  const next: ConsumableItem = {
+    ...existing,
+    status: 'finished',
+    openedDate,
+    finishedDate,
+    remainingPercent: 0,
+    updatedAt: Date.now()
+  };
+  await targetDb.consumables.put(next);
+  return next;
+}
+
+/** 误点耗尽时恢复为使用中 */
+export async function reopenConsumable(
+  id: string,
+  targetDb: QingJiDB = db
+): Promise<ConsumableItem> {
+  const existing = await targetDb.consumables.get(id);
+  if (!existing) throw new Error('消耗品记录不存在');
+
+  const next: ConsumableItem = {
+    ...existing,
+    status: 'in_use',
+    openedDate: existing.openedDate ?? existing.purchaseDate,
+    finishedDate: undefined,
+    remainingPercent: existing.remainingPercent === 0 ? 10 : existing.remainingPercent,
+    updatedAt: Date.now()
+  };
+  await targetDb.consumables.put(next);
+  return next;
+}
+
+export async function deleteConsumable(id: string, targetDb: QingJiDB = db): Promise<void> {
+  await targetDb.consumables.delete(id);
+}

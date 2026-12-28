@@ -1,0 +1,635 @@
+import { useMemo, useState } from 'react';
+import { Archive, ArrowRightLeft, ChevronDown, ChevronUp, Plus, Sliders, X } from 'lucide-react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db, getPreferences } from '../db/database';
+import type { Account, AccountSubType, AccountType, Transaction } from '../types';
+import { computeNetWorthSummary } from '../services/statsService';
+import { calibrateAccountBalance } from '../services/ledgerService';
+import { createAccount, updateAccount } from '../services/catalogService';
+import { isPendingReimbursement } from '../services/reimburseService';
+import { getLocalDateString } from '../utils/date';
+import { centsToYuanString, formatMoney, parseAmountToCents } from '../utils/money';
+import { DynamicIcon } from '../components/common/DynamicIcon';
+import { DebtSection } from '../components/debt/DebtSection';
+import { ReimburseSection } from '../components/reimburse/ReimburseSection';
+import { ConsumableSection } from '../components/consumable/ConsumableSection';
+import { GearSection } from '../components/gear/GearSection';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
+
+export type AssetsSubTab = 'accounts' | 'debts' | 'reimburse' | 'items';
+
+interface AssetsPageProps {
+  activeSubTab: AssetsSubTab;
+  onChangeSubTab: (tab: AssetsSubTab) => void;
+  selectedDebtIdExternal?: string | null;
+  onClearExternalDebt?: () => void;
+  highlightedReimburseTxId?: string | null;
+  onClearHighlightedReimburseTx?: () => void;
+  onOpenTransfer: () => void;
+  onQuickAddReimburse: () => void;
+  onOpenInvoiceCenter: (options?: {
+    tab?: 'invoices' | 'headers';
+    prefillTx?: Transaction | null;
+    filterTxId?: string | null;
+  }) => void;
+  onEditTransaction: (tx: Transaction) => void;
+  onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
+}
+
+const SUBTYPE_DEFAULTS: Record<AccountSubType, { label: string; icon: string; color: string; type: AccountType }> = {
+  wechat: { label: '微信', icon: 'MessageCircle', color: '#07c160', type: 'asset' },
+  alipay: { label: '支付宝', icon: 'Smartphone', color: '#1677ff', type: 'asset' },
+  bank: { label: '银行卡', icon: 'Landmark', color: '#f59e0b', type: 'asset' },
+  cash: { label: '现金', icon: 'Wallet', color: '#10b981', type: 'asset' },
+  credit: { label: '信用卡/花呗', icon: 'CreditCard', color: '#ef4444', type: 'liability' },
+  other: { label: '其他账户', icon: 'Briefcase', color: '#6366f1', type: 'asset' }
+};
+
+export function AssetsPage({
+  activeSubTab,
+  onChangeSubTab,
+  selectedDebtIdExternal,
+  onClearExternalDebt,
+  highlightedReimburseTxId,
+  onClearHighlightedReimburseTx,
+  onOpenTransfer,
+  onQuickAddReimburse,
+  onOpenInvoiceCenter,
+  onEditTransaction,
+  onToast
+}: AssetsPageProps) {
+  const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
+  const ledgerEntries = useLiveQuery(() => db.ledgerEntries.toArray(), []) ?? [];
+  const debts = useLiveQuery(() => db.debts.toArray(), []) ?? [];
+  const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
+  const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
+  const gearItems = useLiveQuery(() => db.gearItems.toArray(), []) ?? [];
+  const prefs = useLiveQuery(() => getPreferences(), []);
+
+  const [itemsSubView, setItemsSubView] = useState<'gear' | 'consumables'>('gear');
+
+  const includeDebts = prefs?.includeDebtsInNetWorth ?? true;
+  const activeDebtCount = debts.filter((d) => d.status === 'active').length;
+  const pendingReimburseCount = transactions.filter(isPendingReimbursement).length;
+  const activeGearCount = gearItems.filter((g) => g.status === 'active').length;
+  const inUseConsumableCount = consumables.filter((c) => c.status === 'in_use').length;
+  const totalActiveItemsCount = activeGearCount + inUseConsumableCount;
+
+  const netWorth = useMemo(
+    () => computeNetWorthSummary(accounts, ledgerEntries, debts, includeDebts),
+    [accounts, ledgerEntries, debts, includeDebts]
+  );
+
+  const activeAccounts = accounts.filter((a) => !a.isArchived);
+  const archivedAccounts = accounts.filter((a) => a.isArchived);
+
+  const [showArchived, setShowArchived] = useState(false);
+  const [showCreateAcc, setShowCreateAcc] = useState(false);
+  const [calibratingAcc, setCalibratingAcc] = useState<Account | null>(null);
+
+  useModalBackHandler(showCreateAcc, () => setShowCreateAcc(false), 'acc_create');
+  useModalBackHandler(Boolean(calibratingAcc), () => setCalibratingAcc(null), 'acc_calibrate');
+
+  // 新建账户表单
+  const [accName, setAccName] = useState('');
+  const [accSubType, setAccSubType] = useState<AccountSubType>('bank');
+  const [accInitStr, setAccInitStr] = useState('');
+  const [accIsOverpay, setAccIsOverpay] = useState(false);
+  const [accIncludeNetWorth, setAccIncludeNetWorth] = useState(true);
+
+  // 校准余额表单
+  const [calibValueStr, setCalibValueStr] = useState('');
+  const [calibIsOverpay, setCalibIsOverpay] = useState(false);
+  const [calibNote, setCalibNote] = useState('余额校准');
+
+  const openCalibrate = (acc: Account) => {
+    const bal = netWorth.accountBalances.get(acc.id) ?? acc.initialBalanceCents;
+    if (acc.type === 'liability') {
+      setCalibIsOverpay(bal > 0);
+      setCalibValueStr(centsToYuanString(Math.abs(bal)));
+    } else {
+      setCalibIsOverpay(false);
+      setCalibValueStr(centsToYuanString(bal));
+    }
+    setCalibNote('余额校准');
+    setCalibratingAcc(acc);
+  };
+
+  const handleCreateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const spec = SUBTYPE_DEFAULTS[accSubType];
+    try {
+      let initCents = accInitStr.trim() ? parseAmountToCents(accInitStr) : 0;
+      if (spec.type === 'liability') {
+        initCents = accIsOverpay ? Math.abs(initCents) : -Math.abs(initCents);
+      }
+      await createAccount({
+        name: accName,
+        type: spec.type,
+        subType: accSubType,
+        initialBalanceCents: initCents,
+        icon: spec.icon,
+        color: spec.color,
+        includeInNetWorth: accIncludeNetWorth
+      });
+      onToast('账户已创建', 'success');
+      setAccName('');
+      setAccInitStr('');
+      setAccIsOverpay(false);
+      setShowCreateAcc(false);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '创建失败', 'error');
+    }
+  };
+
+  const handleCalibrateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!calibratingAcc) return;
+    try {
+      let targetCents = parseAmountToCents(calibValueStr);
+      if (calibratingAcc.type === 'liability') {
+        targetCents = calibIsOverpay ? Math.abs(targetCents) : -Math.abs(targetCents);
+      }
+      const tx = await calibrateAccountBalance(
+        calibratingAcc.id,
+        targetCents,
+        getLocalDateString(),
+        calibNote
+      );
+      onToast(tx ? '余额已校准并生成调整流水' : '当前余额已一致，无需调整', 'success');
+      setCalibratingAcc(null);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '校准失败', 'error');
+    }
+  };
+
+  const toggleArchiveAccount = async (acc: Account) => {
+    const next = !acc.isArchived;
+    if (next && activeAccounts.length <= 1) {
+      onToast('至少需要保留一个启用账户', 'error');
+      return;
+    }
+    await updateAccount(acc.id, { isArchived: next });
+    onToast(next ? `已归档「${acc.name}」（历史流水完好保留）` : `已恢复「${acc.name}」`, 'info');
+  };
+
+  return (
+    <div className="px-4 pt-3 pb-24 space-y-4">
+      {/* 顶部四页签切换：账户 / 借贷 / 报销 / 消耗品 */}
+      <div className="grid grid-cols-4 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold gap-1">
+        <button
+          type="button"
+          onClick={() => onChangeSubTab('accounts')}
+          className={`py-2 rounded-xl transition whitespace-nowrap ${
+            activeSubTab === 'accounts'
+              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+              : 'text-slate-500'
+          }`}
+        >
+          账户
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeSubTab('debts')}
+          className={`py-2 rounded-xl transition flex items-center justify-center gap-0.5 whitespace-nowrap ${
+            activeSubTab === 'debts'
+              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+              : 'text-slate-500'
+          }`}
+        >
+          借贷
+          {activeDebtCount > 0 && (
+            <span className="px-1 py-0.2 rounded-full text-[9px] bg-emerald-500 text-white">
+              {activeDebtCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeSubTab('reimburse')}
+          className={`py-2 rounded-xl transition flex items-center justify-center gap-0.5 whitespace-nowrap ${
+            activeSubTab === 'reimburse'
+              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+              : 'text-slate-500'
+          }`}
+        >
+          报销
+          {pendingReimburseCount > 0 && (
+            <span className="px-1 py-0.2 rounded-full text-[9px] bg-teal-500 text-white">
+              {pendingReimburseCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeSubTab('items')}
+          className={`py-2 rounded-xl transition flex items-center justify-center gap-0.5 whitespace-nowrap ${
+            activeSubTab === 'items'
+              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+              : 'text-slate-500'
+          }`}
+        >
+          物品
+          {totalActiveItemsCount > 0 && (
+            <span className="px-1 py-0.2 rounded-full text-[9px] bg-indigo-500 text-white">
+              {totalActiveItemsCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {activeSubTab === 'debts' ? (
+        <DebtSection
+          selectedDebtIdExternal={selectedDebtIdExternal}
+          onClearExternalDebt={onClearExternalDebt}
+          onToast={onToast}
+        />
+      ) : activeSubTab === 'reimburse' ? (
+        <ReimburseSection
+          highlightedTxId={highlightedReimburseTxId}
+          onClearHighlightedTx={onClearHighlightedReimburseTx}
+          onQuickAddReimburse={onQuickAddReimburse}
+          onEditTransaction={onEditTransaction}
+          onOpenInvoiceCenter={onOpenInvoiceCenter}
+          onToast={onToast}
+        />
+      ) : activeSubTab === 'items' ? (
+        <div className="space-y-3.5">
+          {/* 二级双胶囊切换：装备资产（耐用品） vs 消耗品 */}
+          <div className="grid grid-cols-2 bg-white dark:bg-slate-900 p-1 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm gap-1">
+            <button
+              type="button"
+              onClick={() => setItemsSubView('gear')}
+              className={`py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 ${
+                itemsSubView === 'gear'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              装备资产
+              {activeGearCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                    itemsSubView === 'gear' ? 'bg-white/25 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                  }`}
+                >
+                  {activeGearCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setItemsSubView('consumables')}
+              className={`py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 ${
+                itemsSubView === 'consumables'
+                  ? 'bg-orange-500 text-white shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              消耗品
+              {inUseConsumableCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                    itemsSubView === 'consumables' ? 'bg-white/25 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                  }`}
+                >
+                  {inUseConsumableCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {itemsSubView === 'gear' ? (
+            <GearSection onToast={onToast} />
+          ) : (
+            <ConsumableSection onToast={onToast} />
+          )}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* 净资产恒等看板：净资产 === 总资产 - 总负债 */}
+          <div className="rounded-3xl bg-gradient-to-br from-slate-800 via-slate-900 to-slate-950 text-white p-5 shadow-md space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <div className="text-xs text-slate-300">
+                  净资产{includeDebts ? '（含借贷应收应付）' : '（仅账户）'}
+                </div>
+                <div className="text-3xl font-extrabold tabular-nums mt-1">
+                  {formatMoney(netWorth.netWorthCents)}
+                </div>
+              </div>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={onOpenTransfer}
+                  className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-semibold flex items-center gap-1"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  转账
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateAcc(true)}
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-xs font-semibold flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  账户
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/10">
+              <div>
+                <div className="text-[11px] text-slate-300">总资产</div>
+                <div className="text-base font-bold text-emerald-300 tabular-nums mt-0.5">
+                  {formatMoney(netWorth.totalAssetsCents)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-300">总负债</div>
+                <div className="text-base font-bold text-rose-300 tabular-nums mt-0.5">
+                  {formatMoney(netWorth.totalLiabilitiesCents)}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 账户列表 */}
+          <div className="space-y-2.5">
+            {activeAccounts.map((acc) => {
+              const bal = netWorth.accountBalances.get(acc.id) ?? acc.initialBalanceCents;
+              return (
+                <div
+                  key={acc.id}
+                  className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0"
+                      style={{ backgroundColor: `${acc.color}18`, color: acc.color }}
+                    >
+                      <DynamicIcon name={acc.icon} className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <span className="truncate">{acc.name}</span>
+                        {acc.type === 'liability' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950 text-rose-500">
+                            负债
+                          </span>
+                        )}
+                        {!acc.includeInNetWorth && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-400">
+                            不计净资产
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 mt-1">
+                        <button
+                          type="button"
+                          onClick={() => openCalibrate(acc)}
+                          className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-0.5"
+                        >
+                          <Sliders className="w-3 h-3" />
+                          校准余额
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void toggleArchiveAccount(acc)}
+                          className="text-[11px] text-slate-400 hover:text-slate-600 flex items-center gap-0.5"
+                        >
+                          <Archive className="w-3 h-3" />
+                          归档
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    {acc.type === 'liability' && bal < 0 && (
+                      <div className="text-[10px] text-rose-400">待还欠款</div>
+                    )}
+                    <div
+                      className={`text-base font-bold tabular-nums ${
+                        bal < 0 ? 'text-rose-500' : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {formatMoney(bal)}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* 可折叠的已归档账户分组 */}
+          {archivedAccounts.length > 0 && (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowArchived((v) => !v)}
+                className="w-full px-4 py-3 bg-slate-100/80 dark:bg-slate-800/80 flex items-center justify-between text-sm font-extrabold text-slate-800 dark:text-slate-100"
+              >
+                <span className="flex items-center gap-2">
+                  <span className="w-1 h-4 rounded-full bg-slate-400 shrink-0" />
+                  已归档账户（{archivedAccounts.length}）
+                </span>
+                {showArchived ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+              </button>
+              {showArchived && (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+                  {archivedAccounts.map((acc) => {
+                    const bal = netWorth.accountBalances.get(acc.id) ?? acc.initialBalanceCents;
+                    return (
+                      <div key={acc.id} className="px-4 py-3 flex items-center justify-between text-xs">
+                        <div>
+                          <span className="font-semibold text-slate-600 dark:text-slate-300">{acc.name}</span>
+                          <span className="ml-2 text-slate-400 tabular-nums">{formatMoney(bal)}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void toggleArchiveAccount(acc)}
+                          className="text-emerald-600 font-semibold"
+                        >
+                          恢复启用
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 新建账户弹窗 */}
+      {showCreateAcc && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+          <form
+            onSubmit={(e) => void handleCreateAccount(e)}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">新增账户</h3>
+              <button type="button" onClick={() => setShowCreateAcc(false)} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs text-slate-500">账户类型</label>
+                <div className="grid grid-cols-3 gap-2 mt-1.5">
+                  {(Object.keys(SUBTYPE_DEFAULTS) as AccountSubType[]).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => {
+                        setAccSubType(st);
+                        setAccIsOverpay(false);
+                      }}
+                      className={`py-2 rounded-xl text-xs font-semibold border transition ${
+                        accSubType === st
+                          ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {SUBTYPE_DEFAULTS[st].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs text-slate-500">账户名称</label>
+                <input
+                  required
+                  type="text"
+                  value={accName}
+                  onChange={(e) => setAccName(e.target.value)}
+                  placeholder="例如：招商银行储蓄卡"
+                  className="mt-1 w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs text-slate-500">
+                  {SUBTYPE_DEFAULTS[accSubType].type === 'liability'
+                    ? accIsOverpay
+                      ? '当前溢缴款金额（元）'
+                      : '当前待还欠款（元，输入正数即可）'
+                    : '期初余额（元）'}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={accInitStr}
+                  onChange={(e) => setAccInitStr(e.target.value)}
+                  placeholder="0.00"
+                  className="mt-1 w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold outline-none"
+                />
+                {SUBTYPE_DEFAULTS[accSubType].type === 'liability' && (
+                  <label className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={accIsOverpay}
+                      onChange={(e) => setAccIsOverpay(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    当前为溢缴款（多存了钱）
+                  </label>
+                )}
+              </div>
+
+              <label className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs cursor-pointer">
+                <span>计入总净资产统计</span>
+                <input
+                  type="checkbox"
+                  checked={accIncludeNetWorth}
+                  onChange={(e) => setAccIncludeNetWorth(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-bold"
+            >
+              创建账户
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* 余额校准弹窗 */}
+      {calibratingAcc && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+          <form
+            onSubmit={(e) => void handleCalibrateSubmit(e)}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">校准「{calibratingAcc.name}」</h3>
+              <button type="button" onClick={() => setCalibratingAcc(null)} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-xs text-slate-500">
+              当前账面余额：{formatMoney(netWorth.accountBalances.get(calibratingAcc.id) ?? 0)}
+              （校准将生成独立调整流水，不改写历史交易、不计入日常消费）
+            </div>
+
+            <div>
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                {calibratingAcc.type === 'liability'
+                  ? calibIsOverpay
+                    ? '当前实际溢缴款（元）'
+                    : '当前实际待还欠款（元，输入正数）'
+                  : '当前实际余额（元）'}
+              </label>
+              <input
+                required
+                type="number"
+                step="0.01"
+                value={calibValueStr}
+                onChange={(e) => setCalibValueStr(e.target.value)}
+                className="mt-1 w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-lg font-bold outline-none"
+              />
+              {calibratingAcc.type === 'liability' && (
+                <label className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={calibIsOverpay}
+                    onChange={(e) => setCalibIsOverpay(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  当前为溢缴款（余额为正）
+                </label>
+              )}
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-500">校准原因备注</label>
+              <input
+                type="text"
+                value={calibNote}
+                onChange={(e) => setCalibNote(e.target.value)}
+                className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-bold"
+            >
+              确认校准
+            </button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

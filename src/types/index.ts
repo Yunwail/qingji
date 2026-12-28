@@ -1,0 +1,358 @@
+export type AccountType = 'asset' | 'liability';
+
+export type AccountSubType = 'cash' | 'wechat' | 'alipay' | 'bank' | 'credit' | 'other';
+
+export type CategoryType = 'expense' | 'income';
+
+export type TransactionType =
+  | 'expense'
+  | 'income'
+  | 'transfer'
+  | 'refund'
+  | 'lend'
+  | 'borrow'
+  | 'repay_in'
+  | 'repay_out'
+  | 'adjustment';
+
+export type TransactionSource = 'manual' | 'ai' | 'wechat' | 'alipay' | 'jinsha' | 'csv' | 'debt' | 'system';
+
+export type DebtDirection = 'lend' | 'borrow';
+export type DebtStatus = 'active' | 'settled';
+
+export const TOTAL_BUDGET_CATEGORY_ID = '__TOTAL__';
+
+export const SYSTEM_CATEGORY_IDS = {
+  DEBT_INTEREST_EXPENSE: 'sys_debt_interest_expense',
+  DEBT_INTEREST_INCOME: 'sys_debt_interest_income'
+} as const;
+
+export interface Account {
+  id: string;
+  name: string;
+  type: AccountType;
+  subType: AccountSubType;
+  /** 初始余额（单位：分）。负债账户欠款存负数，例如欠 3000 元存 -300000 */
+  initialBalanceCents: number;
+  icon: string;
+  color: string;
+  includeInNetWorth: boolean;
+  isArchived: boolean;
+  sortOrder: number;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  type: CategoryType;
+  /** 一级分类为空/undefined；二级分类指向对应一级分类的 id */
+  parentId?: string;
+  icon: string;
+  color: string;
+  isSystem?: boolean;
+  isArchived: boolean;
+  sortOrder: number;
+}
+
+export interface Transaction {
+  id: string;
+  type: TransactionType;
+  /** 全局恒为非负整数（单位：分）；adjustment 正负方向由 LedgerEntry.deltaCents 决定 */
+  amountCents: number;
+  /** 仅 repay_in / repay_out 使用：本次还款本金（分） */
+  principalCents?: number;
+  /** 仅 repay_in / repay_out 使用：本次还款利息（分） */
+  interestCents?: number;
+  categoryId?: string;
+  /** 不联动真实账户的借贷/还款可为 null */
+  accountId: string | null;
+  toAccountId?: string | null;
+  /** 记账归属日期，纯字符串 YYYY-MM-DD，杜绝时区偏移 */
+  date: string;
+  /** 可选时间 HH:mm */
+  time?: string;
+  note: string;
+  source: TransactionSource;
+  debtId?: string;
+  importBatchId?: string;
+  /** 待报销垫付单状态（仅用于 cat_s_other_reimburse 支出单） */
+  reimburseStatus?: 'pending' | 'reimbursed';
+  /** 已报销时关联的报销到账退款流水 ID */
+  reimburseTxId?: string;
+  /** 稀疏索引：无外部单号时必须为 undefined，有单号时存 "${platform}:${tradeNo}" */
+  externalTradeNo?: string;
+  importHash?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface LedgerEntry {
+  id: string;
+  transactionId: string;
+  accountId: string;
+  /** 有符号整数（单位：分）：正数为转入/增加，负数为转出/减少 */
+  deltaCents: number;
+  date: string;
+}
+
+export interface Debt {
+  id: string;
+  direction: DebtDirection;
+  person: string;
+  principalCents: number;
+  /** 由 debtRepayments 聚合重算得出，禁止增量加减 */
+  settledPrincipalCents: number;
+  /** 由 debtRepayments 聚合重算得出 */
+  settledInterestCents: number;
+  date: string;
+  dueDate?: string;
+  status: DebtStatus;
+  accountId: string | null;
+  transactionId: string | null;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DebtRepayment {
+  id: string;
+  debtId: string;
+  principalCents: number;
+  interestCents: number;
+  date: string;
+  accountId: string | null;
+  transactionId: string;
+  note: string;
+  createdAt: number;
+}
+
+export interface Budget {
+  /** 确定性主键 "${month}:${categoryId}" */
+  id: string;
+  /** "YYYY-MM" 或 "default" */
+  month: string;
+  /** 分类 ID，总预算使用 TOTAL_BUDGET_CATEGORY_ID ('__TOTAL__') */
+  categoryId: string;
+  amountCents: number;
+}
+
+export interface ImportBatch {
+  id: string;
+  platform: 'wechat' | 'alipay' | 'jinsha' | 'csv';
+  fileName: string;
+  importedCount: number;
+  skippedCount: number;
+  totalAmountCents: number;
+  createdAt: number;
+}
+
+export interface SettingRecord {
+  key: string;
+  value: unknown;
+}
+
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export interface AppPreferences {
+  theme: ThemeMode;
+  includeDebtsInNetWorth: boolean;
+  lastBackupAt: number | null;
+  lastBackupTxCount: number;
+}
+
+export type AIKeyStorageMode = 'local' | 'session';
+
+export interface AIConfig {
+  presetId: string;
+  baseUrl: string;
+  model: string;
+  supportsVision: boolean;
+  keyStorageMode: AIKeyStorageMode;
+  /** 仅在 keyStorageMode === 'local' 时持久化到 IndexedDB；备份导出时强制剔除 */
+  apiKey: string;
+}
+
+export interface CloudSyncConfig {
+  enabled: boolean;
+  autoBackup: boolean;
+  /** GitHub Personal Access Token（仅需 gist 权限），仅保存在本机 IndexedDB，绝不上传至云端备份文件 */
+  token: string;
+  gistId: string;
+  lastSyncAt: number | null;
+  lastSyncStatus: 'idle' | 'success' | 'error';
+  lastSyncMessage: string;
+}
+
+export type InvoiceStatus = 'unused' | 'submitted' | 'reimbursed';
+
+export interface Invoice {
+  id: string;
+  /** 关联的待报销或普通消费账单 ID，支持订单 <-> 发票双向定位 */
+  transactionId?: string;
+  title: string;
+  invoiceNo?: string;
+  amountCents: number;
+  issueDate: string;
+  sellerName?: string;
+  headerId?: string;
+  status: InvoiceStatus;
+  fileName: string;
+  mimeType: string;
+  /** 本地 DataURL（图片自动高清压缩，PDF 直接存储供离线预览/下载） */
+  fileDataUrl: string;
+  fileSizeBytes: number;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface InvoiceHeader {
+  id: string;
+  name: string;
+  type: 'company' | 'personal';
+  taxId?: string;
+  bankName?: string;
+  bankAccount?: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  isDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type FixedPlanCycle = 'monthly' | 'quarterly' | 'yearly';
+
+export interface FixedExpensePlan {
+  id: string;
+  name: string;
+  /** 单期金额（单位：分） */
+  amountCents: number;
+  cycle: FixedPlanCycle;
+  categoryId: string;
+  accountId?: string;
+  /** 年付/季付时的预期月份 1~12（选填） */
+  dueMonth?: number;
+  /** 每期扣款/缴费日 1~31（选填） */
+  dueDay?: number;
+  isActive: boolean;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ConsumableTrackingMode = 'daily' | 'usage';
+export type ConsumableStatus = 'unopened' | 'in_use' | 'finished';
+
+export interface ConsumableUsageLog {
+  id: string;
+  date: string;
+  count: number;
+  note?: string;
+  createdAt: number;
+}
+
+export interface ConsumableItem {
+  id: string;
+  name: string;
+  categoryLabel: string;
+  /** 总花费金额（整数分） */
+  totalAmountCents: number;
+  /** daily: 按天计日均；usage: 按次计单次成本（同时展示日均） */
+  trackingMode: ConsumableTrackingMode;
+  status: ConsumableStatus;
+  purchaseDate: string;
+  openedDate?: string;
+  finishedDate?: string;
+  /** 可选：保质期/过期日期 YYYY-MM-DD（30天内自动临期提醒） */
+  expiryDate?: string;
+  /** 可选：总份数/总次数（如 30 片日抛、20 次私教课） */
+  totalUnits?: number;
+  /** 可选：当前目测余量百分比 0~100（如 100 / 75 / 50 / 25 / 10），用于反推预计总次数与空瓶日期 */
+  remainingPercent?: number;
+  remainingUpdatedDate?: string;
+  /** 可选：每周习惯使用次数（如每天2次=14、每周3次=3），不手动打卡时自动估算每次成本 */
+  habitUsesPerWeek?: number;
+  usedCount: number;
+  usageLogs: ConsumableUsageLog[];
+  /** 可选：关联消费账单 ID */
+  transactionId?: string;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type GearStatus = 'active' | 'idle' | 'sold' | 'retired';
+
+export interface GearExtraCost {
+  id: string;
+  title: string;
+  /** 追加配件/保养/维修金额（整数分） */
+  amountCents: number;
+  date: string;
+  transactionId?: string;
+  createdAt: number;
+}
+
+export interface GearUsageLog {
+  id: string;
+  date: string;
+  count: number;
+  note?: string;
+  createdAt: number;
+}
+
+export interface GearItem {
+  id: string;
+  name: string;
+  categoryLabel: string;
+  /** 初始购入金额（整数分） */
+  purchasePriceCents: number;
+  /** 购买/启用日期 YYYY-MM-DD */
+  purchaseDate: string;
+  /** active: 服役中；idle: 闲置吃灰；sold: 已出二手；retired: 已退役报废 */
+  status: GearStatus;
+  /** 退役 / 售出 / 停用日期 YYYY-MM-DD（非服役中时以此日定格持有天数） */
+  retiredDate?: string;
+  /** 二手出掉回血金额（整数分） */
+  resalePriceCents?: number;
+  /** 可选：出二手回血同步记账的收入交易 ID */
+  resaleTransactionId?: string;
+  /** 可选：质保截止日期 YYYY-MM-DD（30天内临近过保提醒） */
+  warrantyEndDate?: string;
+  /** 可选：目标日均成本（整数分，例如 ¥5/天 = 500） */
+  targetDailyCents?: number;
+  /** 可选：目标服役天数（例如 3年 = 1095） */
+  targetDays?: number;
+  /** 后续追加配件 / 保养 / 维修费用列表 */
+  extraCosts: GearExtraCost[];
+  /** 可选：按次使用计数（如自行车骑行次数、相机出勤次数） */
+  usedCount: number;
+  usageLogs: GearUsageLog[];
+  /** 可选：购入时同步记账的消费交易 ID */
+  transactionId?: string;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TransactionSnapshot {
+  transaction: Transaction;
+  ledgerEntries: LedgerEntry[];
+}
+
+export interface AIDraftItem {
+  id: string;
+  kind: 'expense' | 'income' | 'transfer' | 'refund' | 'lend' | 'borrow';
+  amountCents: number;
+  date: string;
+  time?: string;
+  categoryId?: string;
+  accountId: string | null;
+  toAccountId?: string | null;
+  person?: string;
+  dueDate?: string;
+  note: string;
+  confidence: 'high' | 'medium' | 'low';
+  warning?: string;
+}

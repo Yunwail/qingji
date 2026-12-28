@@ -1,0 +1,1006 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Flame,
+  Package,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  X
+} from 'lucide-react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from '../../db/database';
+import type { ConsumableItem, ConsumableStatus, ConsumableTrackingMode } from '../../types';
+import {
+  computeConsumableMetrics,
+  computeConsumablesOverview,
+  CONSUMABLE_TAGS,
+  createConsumable,
+  deleteConsumable,
+  finishConsumable,
+  HABIT_FREQUENCY_OPTIONS,
+  logConsumableUsage,
+  openConsumable,
+  REMAINING_PERCENT_STEPS,
+  reopenConsumable,
+  undoLastConsumableUsage,
+  updateConsumable,
+  updateConsumableRemainingPercent
+} from '../../services/consumableService';
+import { buildCategoryTree } from '../../services/catalogService';
+import { getLocalDateString } from '../../utils/date';
+import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
+import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+
+interface ConsumableSectionProps {
+  onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
+}
+
+export function ConsumableSection({ onToast }: ConsumableSectionProps) {
+  const items =
+    useLiveQuery(
+      () => db.consumables.toArray().then((l) => l.sort((a, b) => b.updatedAt - a.updatedAt)),
+      []
+    ) ?? [];
+  const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
+  const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
+
+  const activeAccounts = accounts.filter((a) => !a.isArchived);
+  const expenseCatTree = useMemo(() => buildCategoryTree(categories, 'expense'), [categories]);
+
+  const todayStr = getLocalDateString();
+  const overview = useMemo(() => computeConsumablesOverview(items, todayStr), [items, todayStr]);
+
+  const [statusTab, setStatusTab] = useState<ConsumableStatus>('in_use');
+  const [tagFilter, setTagFilter] = useState<string>('');
+
+  // 新建 / 编辑 / 回购 表单状态
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [categoryLabel, setCategoryLabel] = useState<string>(CONSUMABLE_TAGS[0]);
+  const [amountStr, setAmountStr] = useState('');
+  const [trackingMode, setTrackingMode] = useState<ConsumableTrackingMode>('daily');
+  const [startImmediately, setStartImmediately] = useState(true);
+  const [purchaseDate, setPurchaseDate] = useState(todayStr);
+  const [openedDate, setOpenedDate] = useState(todayStr);
+  const [expiryDate, setExpiryDate] = useState('');
+  const [totalUnitsStr, setTotalUnitsStr] = useState('');
+  const [habitUsesPerWeek, setHabitUsesPerWeek] = useState<number>(0);
+  const [note, setNote] = useState('');
+  const [syncTransaction, setSyncTransaction] = useState(false);
+  const [accountId, setAccountId] = useState('');
+  const [expenseCategoryId, setExpenseCategoryId] = useState('cat_s_daily_goods');
+
+  // 详情 / 耗尽日期确认弹窗
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [finishingItem, setFinishingItem] = useState<ConsumableItem | null>(null);
+  const [finishDateStr, setFinishDateStr] = useState(todayStr);
+
+  useEffect(() => {
+    if (!accountId && activeAccounts.length > 0) {
+      setAccountId(activeAccounts[0].id);
+    }
+  }, [activeAccounts, accountId]);
+
+  useModalBackHandler(showForm, () => setShowForm(false), 'cons_form');
+  useModalBackHandler(Boolean(detailId), () => setDetailId(null), 'cons_detail');
+  useModalBackHandler(Boolean(finishingItem), () => setFinishingItem(null), 'cons_finish');
+
+  const detailItem = useMemo(() => items.find((i) => i.id === detailId) ?? null, [items, detailId]);
+
+  const filteredItems = useMemo(() => {
+    const list = items.filter((item) => {
+      if (item.status !== statusTab) return false;
+      if (tagFilter && item.categoryLabel !== tagFilter) return false;
+      return true;
+    });
+    // 未耗尽列表：已过期 / 临期自动置顶提醒，避免放到过期忘记用
+    if (statusTab !== 'finished') {
+      const rank = (it: ConsumableItem) => {
+        const s = computeConsumableMetrics(it, todayStr).expiryStatus;
+        if (s === 'expired') return 0;
+        if (s === 'expiring_soon') return 1;
+        return 2;
+      };
+      return [...list].sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
+    }
+    return list;
+  }, [items, statusTab, tagFilter, todayStr]);
+
+  const openCreateForm = (repurchaseFrom?: ConsumableItem) => {
+    setEditingId(null);
+    if (repurchaseFrom) {
+      setName(repurchaseFrom.name);
+      setCategoryLabel(repurchaseFrom.categoryLabel);
+      setAmountStr(centsToYuanString(repurchaseFrom.totalAmountCents));
+      setTrackingMode(repurchaseFrom.trackingMode);
+      setTotalUnitsStr(repurchaseFrom.totalUnits ? String(repurchaseFrom.totalUnits) : '');
+      setHabitUsesPerWeek(repurchaseFrom.habitUsesPerWeek ?? 0);
+      setStartImmediately(true);
+      setPurchaseDate(todayStr);
+      setOpenedDate(todayStr);
+      setExpiryDate('');
+      setNote(repurchaseFrom.note);
+      setSyncTransaction(false);
+    } else {
+      setName('');
+      setCategoryLabel(CONSUMABLE_TAGS[0]);
+      setAmountStr('');
+      setTrackingMode('daily');
+      setTotalUnitsStr('');
+      setHabitUsesPerWeek(0);
+      setStartImmediately(true);
+      setPurchaseDate(todayStr);
+      setOpenedDate(todayStr);
+      setExpiryDate('');
+      setNote('');
+      setSyncTransaction(false);
+    }
+    setShowForm(true);
+  };
+
+  const openEditForm = (item: ConsumableItem) => {
+    setEditingId(item.id);
+    setName(item.name);
+    setCategoryLabel(item.categoryLabel);
+    setAmountStr(centsToYuanString(item.totalAmountCents));
+    setTrackingMode(item.trackingMode);
+    setTotalUnitsStr(item.totalUnits ? String(item.totalUnits) : '');
+    setHabitUsesPerWeek(item.habitUsesPerWeek ?? 0);
+    setStartImmediately(item.status !== 'unopened');
+    setPurchaseDate(item.purchaseDate);
+    setOpenedDate(item.openedDate ?? item.purchaseDate);
+    setExpiryDate(item.expiryDate ?? '');
+    setNote(item.note);
+    setSyncTransaction(false);
+    setShowForm(true);
+  };
+
+  const handleSubmitForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const totalAmountCents = parseAmountToCents(amountStr);
+      const totalUnits = totalUnitsStr.trim() ? Number(totalUnitsStr) : undefined;
+      if (editingId) {
+        await updateConsumable(editingId, {
+          name,
+          categoryLabel,
+          totalAmountCents,
+          trackingMode,
+          purchaseDate,
+          openedDate: startImmediately ? openedDate : undefined,
+          expiryDate: expiryDate || undefined,
+          totalUnits,
+          habitUsesPerWeek: habitUsesPerWeek > 0 ? habitUsesPerWeek : undefined,
+          note
+        });
+        onToast('消耗品信息已更新', 'success');
+      } else {
+        await createConsumable({
+          name,
+          categoryLabel,
+          totalAmountCents,
+          trackingMode,
+          startImmediately,
+          purchaseDate,
+          openedDate: startImmediately ? openedDate : undefined,
+          expiryDate: expiryDate || undefined,
+          totalUnits,
+          habitUsesPerWeek: habitUsesPerWeek > 0 ? habitUsesPerWeek : undefined,
+          note,
+          syncTransaction,
+          accountId: syncTransaction ? accountId : undefined,
+          expenseCategoryId: syncTransaction ? expenseCategoryId : undefined
+        });
+        setStatusTab(startImmediately ? 'in_use' : 'unopened');
+        onToast(
+          syncTransaction
+            ? '已登记消耗品并同步记入消费明细'
+            : startImmediately
+              ? '已开启使用，开始追踪日均/单次成本'
+              : '已存入未开封囤货清单',
+          'success'
+        );
+      }
+      setShowForm(false);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '保存失败', 'error');
+    }
+  };
+
+  const handleQuickCheckIn = async (item: ConsumableItem) => {
+    try {
+      const { item: updated, reachedTotalUnits } = await logConsumableUsage(item.id, { count: 1 });
+      const m = computeConsumableMetrics(updated, todayStr);
+      onToast(
+        `已打卡第 ${updated.usedCount} 次${m.costPerUseCents ? ` · 当前 ${formatMoney(m.costPerUseCents)}/次` : ''}`,
+        'success'
+      );
+      if (reachedTotalUnits && updated.status === 'in_use') {
+        if (window.confirm(`「${updated.name}」已用满设定的 ${updated.totalUnits} 次，是否立即标记为「已耗尽」？`)) {
+          await finishConsumable(updated.id, todayStr);
+          onToast('已标记耗尽并定格最终成本', 'info');
+        }
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '打卡失败', 'error');
+    }
+  };
+
+  const handleConfirmFinish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!finishingItem) return;
+    try {
+      const done = await finishConsumable(finishingItem.id, finishDateStr);
+      const m = computeConsumableMetrics(done, todayStr);
+      onToast(
+        `已耗尽！历时 ${m.usedDays} 天，最终日均 ${m.costPerDayCents ? formatMoney(m.costPerDayCents) : '-'}/天`,
+        'success'
+      );
+      setFinishingItem(null);
+      setDetailId(null);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '操作失败', 'error');
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* 顶部总览看板 */}
+      <div className="rounded-2xl bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 text-white p-4 shadow-sm space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-xs text-amber-100">使用中消耗品日均总摊销</div>
+            <div className="text-2xl font-extrabold tabular-nums mt-0.5">
+              {formatMoney(overview.activeDailyBurnCents)}
+              <span className="text-xs font-medium text-amber-100 ml-1">/ 天</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => openCreateForm()}
+            className="px-3 py-2 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold flex items-center gap-1 shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            记消耗品
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-white/20 text-center text-xs">
+          <div>
+            <div className="text-[10px] text-amber-100">使用中总价</div>
+            <div className="font-bold tabular-nums mt-0.5">
+              {formatMoney(overview.inUseTotalValueCents, { compact: true })}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] text-amber-100">未开封囤货</div>
+            <div className="font-bold mt-0.5">{overview.unopenedCount} 件</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-amber-100">已耗尽复盘</div>
+            <div className="font-bold mt-0.5">{overview.finishedCount} 件</div>
+          </div>
+        </div>
+      </div>
+
+      {/* 临期/已过期预警条 */}
+      {overview.expiringOrExpiredCount > 0 && (
+        <div className="px-3.5 py-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 flex items-center gap-2 text-xs text-rose-700 dark:text-rose-200 font-semibold">
+          <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+          <span>有 {overview.expiringOrExpiredCount} 件未耗尽消耗品已过期或 30 天内临期，已自动置顶提醒！</span>
+        </div>
+      )}
+
+      {/* 状态分段 + 标签过滤 */}
+      <div className="space-y-2">
+        <div className="grid grid-cols-3 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => setStatusTab('in_use')}
+            className={`py-1.5 rounded-lg transition ${
+              statusTab === 'in_use' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
+            }`}
+          >
+            使用中 ({overview.inUseCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusTab('unopened')}
+            className={`py-1.5 rounded-lg transition ${
+              statusTab === 'unopened' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
+            }`}
+          >
+            未开封 ({overview.unopenedCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusTab('finished')}
+            className={`py-1.5 rounded-lg transition ${
+              statusTab === 'finished' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
+            }`}
+          >
+            已耗尽 ({overview.finishedCount})
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <button
+            type="button"
+            onClick={() => setTagFilter('')}
+            className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+              tagFilter === ''
+                ? 'bg-slate-900 dark:bg-orange-500 text-white'
+                : 'bg-white dark:bg-slate-900 text-slate-500 border border-slate-200 dark:border-slate-800'
+            }`}
+          >
+            全部
+          </button>
+          {CONSUMABLE_TAGS.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              onClick={() => setTagFilter(tag)}
+              className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                tagFilter === tag
+                  ? 'bg-slate-900 dark:bg-orange-500 text-white'
+                  : 'bg-white dark:bg-slate-900 text-slate-500 border border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              {tag}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 消耗品卡片列表 */}
+      {filteredItems.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 text-center border border-slate-100 dark:border-slate-800 space-y-2">
+          <Package className="w-10 h-10 text-slate-300 dark:text-slate-700 mx-auto" />
+          <div className="text-sm font-medium text-slate-500">
+            暂无{statusTab === 'in_use' ? '使用中' : statusTab === 'unopened' ? '未开封' : '已耗尽'}消耗品
+          </div>
+          <p className="text-xs text-slate-400">
+            记录护肤品、咖啡豆、洗护、日抛或次卡的开启与耗尽，自动算清每天/每次真实花销
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filteredItems.map((item) => {
+            const m = computeConsumableMetrics(item, todayStr);
+            return (
+              <div
+                key={item.id}
+                className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3"
+              >
+                <button
+                  type="button"
+                  onClick={() => setDetailId(item.id)}
+                  className="w-full text-left flex items-start justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-orange-50 dark:bg-orange-950 text-orange-600 dark:text-orange-300">
+                        {item.categoryLabel}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500">
+                        {item.trackingMode === 'usage' ? '按次+按天' : '按天'}
+                      </span>
+                      <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {item.name}
+                      </span>
+                      {m.expiryStatus === 'expired' && m.daysUntilExpiry !== null && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500 text-white">
+                          已过期 {Math.abs(m.daysUntilExpiry)} 天
+                        </span>
+                      )}
+                      {m.expiryStatus === 'expiring_soon' && m.daysUntilExpiry !== null && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+                          {m.daysUntilExpiry === 0 ? '今日过期' : `临期 · 剩 ${m.daysUntilExpiry} 天`}
+                        </span>
+                      )}
+                      {m.needsRestock && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-600 dark:bg-rose-950 dark:text-rose-300">
+                          快见底 · 建议补货
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1">
+                      {item.status === 'unopened'
+                        ? `购于 ${item.purchaseDate} · 囤货待开封`
+                        : item.status === 'in_use'
+                          ? `开启于 ${item.openedDate} · 已用 ${m.usedDays} 天`
+                          : `${item.openedDate} ~ ${item.finishedDate} · 共用 ${m.usedDays} 天`}
+                      {item.expiryDate ? ` · 效期至 ${item.expiryDate}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-[10px] text-slate-400">总金额</div>
+                    <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                      {formatMoney(item.totalAmountCents)}
+                    </div>
+                  </div>
+                </button>
+
+                {/* 成本核心数据格 */}
+                {item.status === 'unopened' ? (
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="text-xs text-slate-500">
+                      {m.plannedUnitCostCents
+                        ? `共 ${item.totalUnits} 份 · 预计 ${formatMoney(m.plannedUnitCostCents)}/次`
+                        : '拆封时点右侧按钮开始计时'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await openConsumable(item.id, todayStr);
+                        setStatusTab('in_use');
+                        onToast(`已开启「${item.name}」并开始计日均`, 'success');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 active:scale-95"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      开启使用
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className={`grid gap-2 ${item.trackingMode === 'usage' || item.usedCount > 0 ? 'grid-cols-2' : 'grid-cols-2'}`}>
+                      <div className="rounded-xl bg-orange-50/70 dark:bg-orange-950/30 px-3 py-2">
+                        <div className="text-[10px] text-orange-600 dark:text-orange-300">
+                          {item.status === 'finished' ? '最终日均成本' : '当前日均成本'}
+                        </div>
+                        <div className="text-sm font-extrabold text-orange-700 dark:text-orange-200 tabular-nums mt-0.5">
+                          {m.costPerDayCents !== null ? `${formatMoney(m.costPerDayCents)} / 天` : '-'}
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2">
+                        <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                          {item.usedCount > 0
+                            ? `${item.status === 'finished' ? '最终' : '当前'}每次成本（${item.usedCount}${item.totalUnits ? `/${item.totalUnits}` : ''}次）`
+                            : m.habitCostPerUseCents !== null
+                              ? `按习惯频率估（约 ${m.habitEstimatedUses} 次）`
+                              : m.plannedUnitCostCents
+                                ? `预估每次（共 ${item.totalUnits} 份）`
+                                : '按次打卡'}
+                        </div>
+                        <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-200 tabular-nums mt-0.5">
+                          {m.costPerUseCents !== null
+                            ? `${formatMoney(m.costPerUseCents)} / 次`
+                            : m.habitCostPerUseCents !== null
+                              ? `约 ${formatMoney(m.habitCostPerUseCents)} / 次`
+                              : m.plannedUnitCostCents !== null
+                                ? `${formatMoney(m.plannedUnitCostCents)} / 次`
+                                : '未打卡'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 使用中：目测余量快捷点选条（记几次再点 75%/50%/25%，自动双推算总次数与空瓶日） */}
+                    {item.status === 'in_use' && (
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            目测余量校准
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {REMAINING_PERCENT_STEPS.map((pct) => {
+                              const currentPct = item.remainingPercent ?? 100;
+                              const active = currentPct === pct;
+                              return (
+                                <button
+                                  key={pct}
+                                  type="button"
+                                  onClick={async () => {
+                                    await updateConsumableRemainingPercent(item.id, pct, todayStr);
+                                    onToast(`已校准余量为 ${pct}%`, 'info');
+                                  }}
+                                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
+                                    active
+                                      ? pct <= 25
+                                        ? 'bg-rose-500 text-white shadow-sm'
+                                        : 'bg-orange-500 text-white shadow-sm'
+                                      : 'bg-white dark:bg-slate-900 text-slate-500 border border-slate-200/80 dark:border-slate-700'
+                                  }`}
+                                >
+                                  {pct === 100 ? '满' : pct === 10 ? '快空' : `${pct}%`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {(m.estimatedFinalCostPerUseCents !== null || m.estimatedRemainingDays !== null) && (
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed bg-white/80 dark:bg-slate-900/70 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                            {m.estimatedFinalCostPerUseCents !== null && m.estimatedTotalUses !== null && (
+                              <div>
+                                🔢 按已用 {item.usedCount} 次 + 余量 {item.remainingPercent}% 推算：整件约{' '}
+                                <strong className="text-emerald-600 dark:text-emerald-400">{m.estimatedTotalUses} 次</strong>
+                                （剩约 {m.estimatedRemainingUses} 次）· 预计{' '}
+                                <strong className="text-emerald-600 dark:text-emerald-400">
+                                  {formatMoney(m.estimatedFinalCostPerUseCents)}/次
+                                </strong>
+                              </div>
+                            )}
+                            {m.estimatedRemainingDays !== null && m.estimatedFinishDate && (
+                              <div>
+                                📅 按时间推算：预计还能用{' '}
+                                <strong className="text-orange-600 dark:text-orange-400">{m.estimatedRemainingDays} 天</strong>
+                                （约 {m.estimatedFinishDate.slice(5)} 空瓶）
+                                {m.estimatedFinalCostPerDayCents !== null
+                                  ? ` · 预计最终日均 ${formatMoney(m.estimatedFinalCostPerDayCents)}/天`
+                                  : ''}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 份数进度条（若填了总份数） */}
+                    {item.totalUnits && item.totalUnits > 0 && (
+                      <div className="space-y-1">
+                        <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-orange-500 transition-all"
+                            style={{ width: `${m.unitProgressPercent}%` }}
+                          />
+                        </div>
+                        <div className="flex justify-between text-[10px] text-slate-400">
+                          <span>已用 {item.usedCount} / {item.totalUnits} 次</span>
+                          <span>剩余 {m.remainingUnits} 次</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 底部快捷动作 */}
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                      {item.status === 'in_use' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickCheckIn(item)}
+                            className="flex-1 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold flex items-center justify-center gap-1 active:scale-95 transition"
+                          >
+                            <Flame className="w-3.5 h-3.5" />
+                            用一次 (+1)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFinishDateStr(todayStr);
+                              setFinishingItem(item);
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold flex items-center gap-1 active:scale-95"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-orange-500" />
+                            标记耗尽
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openCreateForm(item)}
+                            className="flex-1 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold flex items-center justify-center gap-1 active:scale-95"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            一键回购 / 再开一件
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDetailId(item.id)}
+                            className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold"
+                          >
+                            详情
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ---------- 新建 / 编辑消耗品抽屉 ---------- */}
+      {showForm && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10">
+          <form
+            onSubmit={(e) => void handleSubmitForm(e)}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[85dvh] overflow-y-auto space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">{editingId ? '编辑消耗品' : '新增消耗品记录'}</h3>
+              <button type="button" onClick={() => setShowForm(false)} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setTrackingMode('daily')}
+                className={`py-2 rounded-lg transition ${
+                  trackingMode === 'daily' ? 'bg-orange-500 text-white shadow-sm' : 'text-slate-500'
+                }`}
+              >
+                按天算日均（如洗护）
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrackingMode('usage')}
+                className={`py-2 rounded-lg transition ${
+                  trackingMode === 'usage' ? 'bg-orange-500 text-white shadow-sm' : 'text-slate-500'
+                }`}
+              >
+                按次+按天（如面膜/次卡）
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-xs text-slate-500">物品名称 *</label>
+                  <input
+                    required
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="如 适乐肤洁面、挂耳咖啡"
+                    className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-500">总花费金额（元）*</label>
+                  <input
+                    required
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={amountStr}
+                    onChange={(e) => setAmountStr(e.target.value)}
+                    placeholder="0.00"
+                    className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-xs text-slate-500">分组标签</label>
+                  <select
+                    value={categoryLabel}
+                    onChange={(e) => setCategoryLabel(e.target.value)}
+                    className="mt-1 w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  >
+                    {CONSUMABLE_TAGS.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs text-slate-500">
+                    总份数/总次数{trackingMode === 'usage' ? '（选填）' : '（选填）'}
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={totalUnitsStr}
+                    onChange={(e) => setTotalUnitsStr(e.target.value)}
+                    placeholder="如 30 片 / 20 次"
+                    className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  />
+                </div>
+              </div>
+
+              {!editingId && (
+                <label className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs cursor-pointer">
+                  <div>
+                    <div className="font-bold">立即开启使用</div>
+                    <div className="text-[11px] text-slate-400">关闭则先存入「未开封囤货」，拆封时再开始计日均</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={startImmediately}
+                    onChange={(e) => setStartImmediately(e.target.checked)}
+                    className="w-4 h-4 accent-orange-500"
+                  />
+                </label>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-xs text-slate-500">购买日期</label>
+                  <input
+                    required
+                    type="date"
+                    value={purchaseDate}
+                    onChange={(e) => setPurchaseDate(e.target.value)}
+                    className="mt-1 w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  />
+                </div>
+                {startImmediately && (
+                  <div>
+                    <label className="text-xs text-slate-500">开启日期</label>
+                    <input
+                      required
+                      type="date"
+                      value={openedDate}
+                      onChange={(e) => setOpenedDate(e.target.value)}
+                      className="mt-1 w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="text-xs text-slate-500">过期日期 / 保质期至（选填，30天内自动临期提醒）</label>
+                <div className="mt-1 flex items-center gap-2">
+                  <input
+                    type="date"
+                    value={expiryDate}
+                    onChange={(e) => setExpiryDate(e.target.value)}
+                    className="flex-1 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  />
+                  {expiryDate && (
+                    <button
+                      type="button"
+                      onClick={() => setExpiryDate('')}
+                      className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-500"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs text-slate-500">习惯使用频率（选填，不打卡也能自动估算单次成本）</label>
+                <select
+                  value={habitUsesPerWeek}
+                  onChange={(e) => setHabitUsesPerWeek(Number(e.target.value))}
+                  className="mt-1 w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                >
+                  {HABIT_FREQUENCY_OPTIONS.map((opt) => (
+                    <option key={opt.perWeek} value={opt.perWeek}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              {!editingId && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2.5">
+                  <label className="flex items-center justify-between text-xs cursor-pointer">
+                    <div>
+                      <div className="font-bold">同步记一笔消费账单</div>
+                      <div className="text-[11px] text-slate-400">已记过账的旧物品请保持关闭，防止重复扣款</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={syncTransaction}
+                      onChange={(e) => setSyncTransaction(e.target.checked)}
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                  </label>
+                  {syncTransaction && (
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <select
+                        value={accountId}
+                        onChange={(e) => setAccountId(e.target.value)}
+                        className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                      >
+                        {activeAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>{a.name}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={expenseCategoryId}
+                        onChange={(e) => setExpenseCategoryId(e.target.value)}
+                        className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                      >
+                        {expenseCatTree.map((g) => (
+                          <optgroup key={g.parent.id} label={g.parent.name}>
+                            {(g.children.length > 0 ? g.children : [g.parent]).map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {g.parent.name} · {c.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <input
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="备注（如规格 500ml、购买渠道、使用感受）"
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-bold"
+            >
+              保存消耗品
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* ---------- 标记耗尽确认弹窗 ---------- */}
+      {finishingItem && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10">
+          <form
+            onSubmit={(e) => void handleConfirmFinish(e)}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">标记「{finishingItem.name}」已耗尽</h3>
+              <button type="button" onClick={() => setFinishingItem(null)} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="text-xs text-slate-500">
+              开启日期：{finishingItem.openedDate ?? finishingItem.purchaseDate} · 总金额：{formatMoney(finishingItem.totalAmountCents)}
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">耗尽日期</label>
+              <input
+                required
+                type="date"
+                value={finishDateStr}
+                onChange={(e) => setFinishDateStr(e.target.value)}
+                className="mt-1 w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-bold"
+            >
+              确认耗尽并定格最终成本
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* ---------- 消耗品详情与使用打卡历史抽屉 ---------- */}
+      {detailItem && (() => {
+        const m = computeConsumableMetrics(detailItem, todayStr);
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[85dvh] overflow-y-auto space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="font-bold text-base truncate">{detailItem.name}</h3>
+                  <div className="text-[11px] text-slate-400">
+                    {detailItem.categoryLabel} · 购于 {detailItem.purchaseDate}
+                    {detailItem.expiryDate ? ` · 效期至 ${detailItem.expiryDate}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailItem;
+                      setDetailId(null);
+                      openEditForm(target);
+                    }}
+                    className="text-xs font-semibold text-emerald-600 px-2 py-1"
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.confirm(`确认删除消耗品「${detailItem.name}」？（不影响已产生的历史消费账单）`)) return;
+                      await deleteConsumable(detailItem.id);
+                      setDetailId(null);
+                      onToast('已删除消耗品记录', 'info');
+                    }}
+                    className="p-1.5 text-rose-500"
+                    aria-label="删除"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                  <button type="button" onClick={() => setDetailId(null)} className="p-1.5 text-slate-400">
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 dark:bg-slate-800/70 rounded-2xl p-3">
+                <div>
+                  <div className="text-[10px] text-slate-400">总金额</div>
+                  <div className="text-sm font-bold tabular-nums mt-0.5">{formatMoney(detailItem.totalAmountCents)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">日均（{m.usedDays}天）</div>
+                  <div className="text-sm font-bold text-orange-600 tabular-nums mt-0.5">
+                    {m.costPerDayCents !== null ? formatMoney(m.costPerDayCents) : '-'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">单次（{detailItem.usedCount}次）</div>
+                  <div className="text-sm font-bold text-emerald-600 tabular-nums mt-0.5">
+                    {m.costPerUseCents !== null ? formatMoney(m.costPerUseCents) : '-'}
+                  </div>
+                </div>
+              </div>
+
+              {detailItem.note && (
+                <div className="text-xs text-slate-500 bg-slate-50 dark:bg-slate-800/50 px-3 py-2 rounded-xl">
+                  备注：{detailItem.note}
+                </div>
+              )}
+
+              {detailItem.status === 'finished' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await reopenConsumable(detailItem.id);
+                    setStatusTab('in_use');
+                    onToast('已恢复为「使用中」', 'info');
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  误点耗尽？恢复为「使用中」
+                </button>
+              )}
+
+              {/* 打卡记录与撤回 */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-1 h-4 rounded-full bg-orange-500 shrink-0" />
+                    <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                      使用打卡记录（共 {detailItem.usedCount} 次）
+                    </span>
+                  </div>
+                  {detailItem.usageLogs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await undoLastConsumableUsage(detailItem.id);
+                        onToast('已撤回最近一次打卡', 'info');
+                      }}
+                      className="text-[11px] font-semibold text-rose-500 flex items-center gap-0.5"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      撤回最近一次
+                    </button>
+                  )}
+                </div>
+
+                {detailItem.usageLogs.length === 0 ? (
+                  <div className="text-xs text-slate-400 py-4 text-center">暂无按次打卡记录</div>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-48 overflow-y-auto">
+                    {detailItem.usageLogs.map((log) => (
+                      <div key={log.id} className="py-2 flex items-center justify-between text-xs">
+                        <span className="text-slate-600 dark:text-slate-300">{log.date}</span>
+                        <span className="font-bold text-emerald-600">+{log.count} 次</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+}

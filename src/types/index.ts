@@ -72,6 +72,8 @@ export interface Transaction {
   /** 可选时间 HH:mm */
   time?: string;
   note: string;
+  /** 可选：自定义专项事件标签，例如 ["云南旅行", "618"]（不含前导 #） */
+  tags?: string[];
   source: TransactionSource;
   debtId?: string;
   importBatchId?: string;

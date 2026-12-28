@@ -1,9 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRightLeft, Calendar, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowRightLeft, Calendar, Hash, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db/database';
 import type { Transaction, TransactionSnapshot } from '../../types';
-import { createTransaction, deleteTransactionWithSnapshot, updateTransaction } from '../../services/ledgerService';
+import {
+  createTransaction,
+  deleteTransactionWithSnapshot,
+  normalizeTransactionTags,
+  updateTransaction
+} from '../../services/ledgerService';
 import { buildCategoryTree } from '../../services/catalogService';
 import { getLocalDateString, getLocalTimeString } from '../../utils/date';
 import { centsToYuanString, evaluateCalculatorExpression } from '../../utils/money';
@@ -12,6 +17,7 @@ import { DynamicIcon } from '../common/DynamicIcon';
 import { CalculatorKeypad } from './CalculatorKeypad';
 
 const DRAFT_STORAGE_KEY = 'qingji_record_draft_v1';
+const DEFAULT_TAG_SUGGESTIONS = ['旅行', '大促', '聚餐', '搬家', '送礼', '工作'];
 
 type RecordTabType = 'expense' | 'income' | 'transfer' | 'refund';
 
@@ -40,6 +46,7 @@ export function RecordModal({
 
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
+  const allTxs = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
 
   const [tab, setTab] = useState<RecordTabType>(defaultTab);
   const [expression, setExpression] = useState('');
@@ -49,8 +56,28 @@ export function RecordModal({
   const [toAccountId, setToAccountId] = useState('');
   const [date, setDate] = useState(getLocalDateString());
   const [note, setNote] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState('');
   const [showKeypad, setShowKeypad] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+
+  const suggestedTags = useMemo(() => {
+    const freq = new Map<string, number>();
+    for (const tx of allTxs) {
+      for (const t of tx.tags ?? []) {
+        freq.set(t, (freq.get(t) ?? 0) + 1);
+      }
+    }
+    const recent = Array.from(freq.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([t]) => t);
+    const merged: string[] = [];
+    for (const t of [...recent, ...DEFAULT_TAG_SUGGESTIONS]) {
+      if (!merged.includes(t)) merged.push(t);
+      if (merged.length >= 10) break;
+    }
+    return merged;
+  }, [allTxs]);
 
   const visibleAccounts = useMemo(() => {
     return accounts.filter(
@@ -94,6 +121,8 @@ export function RecordModal({
       setToAccountId(editingTx.toAccountId ?? '');
       setDate(editingTx.date);
       setNote(editingTx.note);
+      setTags(editingTx.tags ?? []);
+      setTagInput('');
       return;
     }
 
@@ -104,6 +133,8 @@ export function RecordModal({
       setCategoryId(defaultCategoryId);
       setDate(getLocalDateString());
       setNote('');
+      setTags([]);
+      setTagInput('');
       return;
     }
 
@@ -119,6 +150,7 @@ export function RecordModal({
           toAccountId: string;
           date: string;
           note: string;
+          tags: string[];
         }>;
         setTab(draft.tab ?? defaultTab);
         setExpression(draft.expression ?? '');
@@ -127,6 +159,8 @@ export function RecordModal({
         setToAccountId(draft.toAccountId ?? '');
         setDate(draft.date ?? getLocalDateString());
         setNote(draft.note ?? '');
+        setTags(draft.tags ?? []);
+        setTagInput('');
         return;
       }
     } catch {
@@ -137,6 +171,8 @@ export function RecordModal({
     setExpression('');
     setDate(getLocalDateString());
     setNote('');
+    setTags([]);
+    setTagInput('');
   }, [isOpen, editingTx, defaultTab, defaultCategoryId]);
 
   // 自动补全默认账户与默认分类
@@ -174,10 +210,10 @@ export function RecordModal({
   useEffect(() => {
     if (!isOpen || editingTx) return;
     try {
-      if (expression || note) {
+      if (expression || note || tags.length > 0) {
         localStorage.setItem(
           DRAFT_STORAGE_KEY,
-          JSON.stringify({ tab, expression, categoryId, accountId, toAccountId, date, note })
+          JSON.stringify({ tab, expression, categoryId, accountId, toAccountId, date, note, tags })
         );
       } else {
         localStorage.removeItem(DRAFT_STORAGE_KEY);
@@ -185,9 +221,35 @@ export function RecordModal({
     } catch {
       // ignore
     }
-  }, [isOpen, editingTx, tab, expression, categoryId, accountId, toAccountId, date, note]);
+  }, [isOpen, editingTx, tab, expression, categoryId, accountId, toAccountId, date, note, tags]);
 
   if (!isOpen) return null;
+
+  const toggleTag = (raw: string) => {
+    const cleaned = raw.trim().replace(/^#+/, '').trim().slice(0, 16);
+    if (!cleaned) return;
+    setTags((prev) => {
+      if (prev.includes(cleaned)) return prev.filter((t) => t !== cleaned);
+      if (prev.length >= 6) {
+        onToast('单笔账单最多添加 6 个标签', 'info');
+        return prev;
+      }
+      return [...prev, cleaned];
+    });
+  };
+
+  const commitTagInput = () => {
+    const cleaned = tagInput.trim().replace(/^#+/, '').trim().slice(0, 16);
+    if (!cleaned) return;
+    if (!tags.includes(cleaned)) {
+      if (tags.length >= 6) {
+        onToast('单笔账单最多添加 6 个标签', 'info');
+        return;
+      }
+      setTags((prev) => [...prev, cleaned]);
+    }
+    setTagInput('');
+  };
 
   const handleEvaluateOnly = () => {
     const res = evaluateCalculatorExpression(expression);
@@ -218,6 +280,7 @@ export function RecordModal({
     }
 
     setSubmitting(true);
+    const finalTags = normalizeTransactionTags(tagInput.trim() ? [...tags, tagInput] : tags);
     try {
       if (editingTx) {
         await updateTransaction(editingTx.id, {
@@ -227,7 +290,8 @@ export function RecordModal({
           accountId,
           toAccountId: tab === 'transfer' ? toAccountId : null,
           date,
-          note
+          note,
+          tags: finalTags ?? []
         });
         onToast('修改已保存', 'success');
         onClose();
@@ -241,6 +305,7 @@ export function RecordModal({
           date,
           time: getLocalTimeString(),
           note,
+          tags: finalTags,
           source: 'manual'
         });
         try {
@@ -252,6 +317,7 @@ export function RecordModal({
         if (keepOpen) {
           setExpression('');
           setNote('');
+          setTagInput('');
         } else {
           onClose();
         }
@@ -577,6 +643,67 @@ export function RecordModal({
                 键盘
               </button>
             )}
+          </div>
+
+          {/* 专项事件 #标签（旅行、618、搬家等跨分类汇总） */}
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-slate-400">
+                <Hash className="w-3 h-3 text-indigo-500" />
+                标签
+              </span>
+              {tags.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => toggleTag(t)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500 text-white text-[11px] font-bold"
+                >
+                  #{t}
+                  <X className="w-3 h-3" />
+                </button>
+              ))}
+              <div className="flex items-center gap-1 flex-1 min-w-[110px]">
+                <input
+                  type="text"
+                  value={tagInput}
+                  onFocus={() => setShowKeypad(false)}
+                  onChange={(e) => setTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitTagInput();
+                    }
+                  }}
+                  placeholder="输新标签如 云南旅行"
+                  className="flex-1 min-w-0 bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1 rounded-lg text-[11px] outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+                />
+                {tagInput.trim() && (
+                  <button
+                    type="button"
+                    onClick={commitTagInput}
+                    className="shrink-0 p-1 rounded-lg bg-indigo-500 text-white"
+                    aria-label="添加标签"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {suggestedTags
+                .filter((s) => !tags.includes(s))
+                .map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => toggleTag(s)}
+                    className="shrink-0 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-medium hover:bg-indigo-50 dark:hover:bg-indigo-950 hover:text-indigo-600 transition"
+                  >
+                    + #{s}
+                  </button>
+                ))}
+            </div>
           </div>
         </div>
       </div>

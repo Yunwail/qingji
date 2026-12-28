@@ -15,6 +15,7 @@ import { formatMonthLabel, getMonthPrefix, getYearPrefix, shiftMonth } from '../
 import { centsToYuanString, formatMoney } from '../utils/money';
 import { DynamicIcon } from '../components/common/DynamicIcon';
 import { maskAmount, PrivacyEyeButton } from '../components/common/PrivacyEyeButton';
+import { StatsInsightsSection } from '../components/stats/StatsInsightsSection';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
 
 type DrillSortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
@@ -54,6 +55,7 @@ export function StatsPage({
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
+  const ledgerEntries = useLiveQuery(() => db.ledgerEntries.toArray(), []) ?? [];
   const accMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
   const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
@@ -647,6 +649,21 @@ export function StatsPage({
           </div>
         )}
       </div>
+
+      {/* 月度消费日历 + 长期收支/净资产趋势 + 专项 #标签 汇总 */}
+      <StatsInsightsSection
+        scope={scope}
+        month={month}
+        isDark={isDark}
+        hideAmounts={hideAmounts}
+        allTransactions={transactions}
+        periodTransactions={periodTxs}
+        categories={categories}
+        accounts={accounts}
+        ledgerEntries={ledgerEntries}
+        onEditTransaction={onEditTransaction}
+        onOpenDebtDetail={onOpenDebtDetail}
+      />
 
       {/* ---------- 二级占比饼图 & 三级详细账单下钻抽屉 ---------- */}
       {isDrillOpen && (

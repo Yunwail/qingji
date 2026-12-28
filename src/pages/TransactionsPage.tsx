@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
-import { ArrowUpDown, ChevronLeft, ChevronRight, Receipt, Search, Sparkles, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowUpDown, ChevronLeft, ChevronRight, Hash, Receipt, Search, Sparkles, SlidersHorizontal, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/database';
 import type { Transaction } from '../types';
-import { computeBudgetProgress, computePeriodSummary } from '../services/statsService';
+import { computeBudgetProgress, computePeriodSummary, computeTagSummaries } from '../services/statsService';
 import { formatCategoryDisplayName } from '../services/catalogService';
 import { isPendingReimbursement } from '../services/reimburseService';
 import { formatFriendlyDate, formatMonthLabel, getMonthPrefix, shiftMonth } from '../utils/date';
@@ -53,10 +53,17 @@ export function TransactionsPage({
 
   const [keyword, setKeyword] = useState('');
   const [searchAllMonths, setSearchAllMonths] = useState(false);
+  const [filterTag, setFilterTag] = useState('');
   const [filterAccountId, setFilterAccountId] = useState('');
   const [filterType, setFilterType] = useState('');
   const [sortBy, setSortBy] = useState<TxSortKey>('date_desc');
   const [showFilters, setShowFilters] = useState(false);
+
+  const allTagSummaries = useMemo(() => computeTagSummaries(transactions), [transactions]);
+  const activeTagStat = useMemo(
+    () => (filterTag ? allTagSummaries.find((s) => s.tag === filterTag) ?? null : null),
+    [filterTag, allTagSummaries]
+  );
 
   const pendingReimburseStats = useMemo(() => {
     const list = transactions.filter(isPendingReimbursement);
@@ -86,9 +93,14 @@ export function TransactionsPage({
   );
 
   const filteredTxs = useMemo(() => {
-    const kw = keyword.trim().toLowerCase();
-    const basePool = kw && searchAllMonths ? transactions : monthTxs;
+    const rawKw = keyword.trim().toLowerCase();
+    const kw = rawKw.startsWith('#') ? rawKw.slice(1) : rawKw;
+    // 选中专项 #标签 时默认跨月展示该事件完整账单
+    const basePool = filterTag || (kw && searchAllMonths) ? transactions : monthTxs;
     const list = basePool.filter((tx) => {
+      if (filterTag && !(tx.tags ?? []).includes(filterTag)) {
+        return false;
+      }
       if (filterAccountId && tx.accountId !== filterAccountId && tx.toAccountId !== filterAccountId) {
         return false;
       }
@@ -98,7 +110,8 @@ export function TransactionsPage({
       if (kw) {
         const catName = formatCategoryDisplayName(tx.categoryId, catMap);
         const accName = tx.accountId ? (accMap.get(tx.accountId)?.name ?? '') : '';
-        const text = `${tx.note} ${catName} ${accName} ${tx.date}`.toLowerCase();
+        const tagText = (tx.tags ?? []).join(' ');
+        const text = `${tx.note} ${catName} ${accName} ${tagText} ${tx.date}`.toLowerCase();
         if (!text.includes(kw)) return false;
       }
       return true;
@@ -115,7 +128,7 @@ export function TransactionsPage({
       if ((a.time ?? '') !== (b.time ?? '')) return (b.time ?? '').localeCompare(a.time ?? '');
       return b.createdAt - a.createdAt;
     });
-  }, [transactions, monthTxs, keyword, searchAllMonths, filterAccountId, filterType, sortBy, catMap, accMap]);
+  }, [transactions, monthTxs, keyword, searchAllMonths, filterTag, filterAccountId, filterType, sortBy, catMap, accMap]);
 
   const groupedByDate = useMemo(() => {
     const groups: Array<{
@@ -371,7 +384,7 @@ export function TransactionsPage({
             type="text"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
-            placeholder="搜索账单备注、分类、账户（如：火锅、打车、平板）..."
+            placeholder="搜索备注、分类、账户或 #标签（如：火锅、#旅行）..."
             className="flex-1 min-w-0 bg-transparent text-xs outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
           />
           {keyword && (
@@ -386,7 +399,7 @@ export function TransactionsPage({
           )}
         </div>
 
-        {keyword.trim() && (
+        {keyword.trim() && !filterTag && (
           <div className="flex items-center justify-between px-1 text-[11px]">
             <span className="text-slate-500">
               在{searchAllMonths ? '全部月份' : formatMonthLabel(month)}中找到{' '}
@@ -398,6 +411,61 @@ export function TransactionsPage({
               className="font-bold text-emerald-600 dark:text-emerald-400 underline underline-offset-2"
             >
               {searchAllMonths ? `仅看 ${formatMonthLabel(month)}` : '搜全部月份 →'}
+            </button>
+          </div>
+        )}
+
+        {/* 专项事件 #标签 快捷筛选条（有带标签账单时自动展示） */}
+        {allTagSummaries.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            <span className="shrink-0 inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-400 pl-0.5">
+              <Hash className="w-3 h-3 text-indigo-500" />
+              专项
+            </span>
+            {allTagSummaries.slice(0, 12).map((ts) => {
+              const active = filterTag === ts.tag;
+              return (
+                <button
+                  key={ts.tag}
+                  type="button"
+                  onClick={() => setFilterTag((prev) => (prev === ts.tag ? '' : ts.tag))}
+                  className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                    active
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  #{ts.tag} ({ts.count})
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 选中某专项标签时的跨月汇总卡 */}
+        {activeTagStat && (
+          <div className="rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/80 dark:border-indigo-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-indigo-900 dark:text-indigo-100 flex items-center gap-1.5">
+                <span>#{activeTagStat.tag} 专项汇总（全周期 {activeTagStat.count} 笔）</span>
+              </div>
+              <div className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5 tabular-nums">
+                净支出 <strong>{maskAmount(formatMoney(activeTagStat.netExpenseCents), hideAmounts)}</strong>
+                {activeTagStat.netIncomeCents !== 0 && (
+                  <> · 净收入 <strong>{maskAmount(formatMoney(activeTagStat.netIncomeCents), hideAmounts)}</strong></>
+                )}
+                {' · '}
+                {activeTagStat.firstDate === activeTagStat.lastDate
+                  ? activeTagStat.firstDate
+                  : `${activeTagStat.firstDate} ~ ${activeTagStat.lastDate}`}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFilterTag('')}
+              className="shrink-0 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-300 text-[11px] font-bold border border-indigo-200 dark:border-indigo-800"
+            >
+              退出筛选
             </button>
           </div>
         )}
@@ -481,8 +549,16 @@ export function TransactionsPage({
                         </span>
                       )}
                     </div>
-                    <div className="text-xs text-slate-400 truncate mt-0.5">
-                      {tx.date} · {meta.subtitle}
+                    <div className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1 flex-wrap">
+                      <span>{tx.date} · {meta.subtitle}</span>
+                      {(tx.tags ?? []).map((t) => (
+                        <span
+                          key={t}
+                          className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold"
+                        >
+                          #{t}
+                        </span>
+                      ))}
                     </div>
                   </div>
                   <div className={`text-sm font-bold tabular-nums shrink-0 ${meta.amountClass}`}>
@@ -559,9 +635,19 @@ export function TransactionsPage({
                             </span>
                           )}
                         </div>
-                        <div className="text-xs text-slate-400 truncate mt-0.5">
-                          {meta.subtitle}
-                          {tx.time ? ` · ${tx.time}` : ''}
+                        <div className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1 flex-wrap">
+                          <span>
+                            {meta.subtitle}
+                            {tx.time ? ` · ${tx.time}` : ''}
+                          </span>
+                          {(tx.tags ?? []).map((t) => (
+                            <span
+                              key={t}
+                              className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold"
+                            >
+                              #{t}
+                            </span>
+                          ))}
                         </div>
                       </div>
                       <div className={`text-sm font-bold tabular-nums shrink-0 ${meta.amountClass}`}>

@@ -7,7 +7,7 @@ import {
   type LedgerEntry,
   type Transaction
 } from '../types';
-import { getDaysInMonth, getMonthPrefix, getYearPrefix } from '../utils/date';
+import { getDaysInMonth, getLocalDateString, getMonthPrefix, getYearPrefix, shiftMonth } from '../utils/date';
 import { computeAccountBalances } from './ledgerService';
 
 /**
@@ -442,4 +442,324 @@ export function computeNetWorthSummary(
     payableCents,
     accountBalances
   };
+}
+
+// ==================== 月度消费日历 & 零消费日打卡 ====================
+
+export interface CalendarDayCell {
+  date: string;
+  day: number;
+  expenseCents: number;
+  incomeCents: number;
+  txCount: number;
+  isToday: boolean;
+  isFuture: boolean;
+  isZeroSpend: boolean;
+  /** 0: 无消费/零消费; 1~4: 由浅入深的消费热力等级 */
+  heatLevel: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface MonthlyCalendarStats {
+  month: string;
+  /** 周一开始的日历头部空格数量 (0=周一 .. 6=周日) */
+  leadingEmptyCells: number;
+  days: CalendarDayCell[];
+  elapsedDays: number;
+  zeroSpendDays: number;
+  totalExpenseCents: number;
+  dailyAvgExpenseCents: number;
+  maxExpenseDay: { date: string; day: number; amountCents: number } | null;
+}
+
+export function computeMonthlyCalendarStats(
+  monthStr: string,
+  transactions: Transaction[],
+  todayStr: string = getLocalDateString()
+): MonthlyCalendarStats {
+  const totalDays = getDaysInMonth(monthStr);
+  const year = Number(monthStr.slice(0, 4));
+  const monthIdx = Number(monthStr.slice(5, 7)) - 1;
+  const firstWeekdayJs = new Date(year, monthIdx, 1).getDay(); // 0=Sun..6=Sat
+  const leadingEmptyCells = (firstWeekdayJs + 6) % 7; // 0=Mon..6=Sun
+
+  const buckets = new Map<string, { expenseCents: number; incomeCents: number; txCount: number }>();
+  for (let d = 1; d <= totalDays; d += 1) {
+    const key = `${monthStr}-${String(d).padStart(2, '0')}`;
+    buckets.set(key, { expenseCents: 0, incomeCents: 0, txCount: 0 });
+  }
+
+  for (const tx of transactions) {
+    if (getMonthPrefix(tx.date) !== monthStr) continue;
+    const b = buckets.get(tx.date);
+    if (!b) continue;
+    b.expenseCents += getEffectiveExpenseCents(tx);
+    b.incomeCents += getEffectiveIncomeCents(tx);
+    b.txCount += 1;
+  }
+
+  // 收集正向支出用于平滑热力分档
+  const positiveExpenses: number[] = [];
+  for (const b of buckets.values()) {
+    if (b.expenseCents > 0) positiveExpenses.push(b.expenseCents);
+  }
+  positiveExpenses.sort((a, b) => a - b);
+  const q25 = positiveExpenses[Math.floor(positiveExpenses.length * 0.25)] ?? 0;
+  const q50 = positiveExpenses[Math.floor(positiveExpenses.length * 0.5)] ?? 0;
+  const q80 = positiveExpenses[Math.floor(positiveExpenses.length * 0.8)] ?? 0;
+
+  const days: CalendarDayCell[] = [];
+  let elapsedDays = 0;
+  let zeroSpendDays = 0;
+  let totalExpenseCents = 0;
+  let maxExpenseDay: { date: string; day: number; amountCents: number } | null = null;
+
+  for (let d = 1; d <= totalDays; d += 1) {
+    const date = `${monthStr}-${String(d).padStart(2, '0')}`;
+    const b = buckets.get(date)!;
+    const isFuture = date > todayStr;
+    const isToday = date === todayStr;
+    const isZeroSpend = !isFuture && b.expenseCents <= 0;
+
+    if (!isFuture) {
+      elapsedDays += 1;
+      if (isZeroSpend) zeroSpendDays += 1;
+    }
+    totalExpenseCents += b.expenseCents;
+
+    if (b.expenseCents > 0 && (!maxExpenseDay || b.expenseCents > maxExpenseDay.amountCents)) {
+      maxExpenseDay = { date, day: d, amountCents: b.expenseCents };
+    }
+
+    let heatLevel: 0 | 1 | 2 | 3 | 4 = 0;
+    if (b.expenseCents > 0) {
+      if (b.expenseCents >= q80 && q80 > 0) heatLevel = 4;
+      else if (b.expenseCents >= q50 && q50 > 0) heatLevel = 3;
+      else if (b.expenseCents >= q25 && q25 > 0) heatLevel = 2;
+      else heatLevel = 1;
+    }
+
+    days.push({
+      date,
+      day: d,
+      expenseCents: b.expenseCents,
+      incomeCents: b.incomeCents,
+      txCount: b.txCount,
+      isToday,
+      isFuture,
+      isZeroSpend,
+      heatLevel
+    });
+  }
+
+  const dailyAvgExpenseCents = elapsedDays > 0 ? Math.round(Math.max(0, totalExpenseCents) / elapsedDays) : 0;
+
+  return {
+    month: monthStr,
+    leadingEmptyCells,
+    days,
+    elapsedDays,
+    zeroSpendDays,
+    totalExpenseCents,
+    dailyAvgExpenseCents,
+    maxExpenseDay
+  };
+}
+
+// ==================== 多月收支对比、储蓄率 & 净资产趋势 ====================
+
+export interface MultiMonthPoint {
+  month: string;
+  label: string;
+  expenseCents: number;
+  incomeCents: number;
+  balanceCents: number;
+  /** 储蓄率 = 结余 / 收入 * 100（无收入时为 null） */
+  savingsRatePercent: number | null;
+}
+
+export interface MultiMonthComparison {
+  points: MultiMonthPoint[];
+  avgExpenseCents: number;
+  avgIncomeCents: number;
+  totalBalanceCents: number;
+  overallSavingsRatePercent: number | null;
+}
+
+export function computeMultiMonthComparison(
+  endMonth: string,
+  monthCount: number,
+  transactions: Transaction[]
+): MultiMonthComparison {
+  const count = Math.max(1, Math.min(24, Math.round(monthCount)));
+  const months: string[] = [];
+  for (let i = count - 1; i >= 0; i -= 1) {
+    months.push(shiftMonth(endMonth, -i));
+  }
+  const monthSet = new Set(months);
+  const buckets = new Map<string, { expenseCents: number; incomeCents: number }>();
+  for (const m of months) {
+    buckets.set(m, { expenseCents: 0, incomeCents: 0 });
+  }
+
+  for (const tx of transactions) {
+    const m = getMonthPrefix(tx.date);
+    if (!monthSet.has(m)) continue;
+    const b = buckets.get(m)!;
+    b.expenseCents += getEffectiveExpenseCents(tx);
+    b.incomeCents += getEffectiveIncomeCents(tx);
+  }
+
+  const spansYears = months[0].slice(0, 4) !== months[months.length - 1].slice(0, 4);
+  let totalExp = 0;
+  let totalInc = 0;
+
+  const points: MultiMonthPoint[] = months.map((m, idx) => {
+    const b = buckets.get(m)!;
+    const balanceCents = b.incomeCents - b.expenseCents;
+    const savingsRatePercent =
+      b.incomeCents > 0 ? Math.round((balanceCents / b.incomeCents) * 100) : null;
+    totalExp += b.expenseCents;
+    totalInc += b.incomeCents;
+    const monthNum = Number(m.slice(5, 7));
+    const showYear = spansYears && (idx === 0 || monthNum === 1);
+    return {
+      month: m,
+      label: showYear ? `${m.slice(2, 4)}/${monthNum}月` : `${monthNum}月`,
+      expenseCents: b.expenseCents,
+      incomeCents: b.incomeCents,
+      balanceCents,
+      savingsRatePercent
+    };
+  });
+
+  const totalBalanceCents = totalInc - totalExp;
+  const overallSavingsRatePercent =
+    totalInc > 0 ? Math.round((totalBalanceCents / totalInc) * 100) : null;
+
+  return {
+    points,
+    avgExpenseCents: Math.round(totalExp / count),
+    avgIncomeCents: Math.round(totalInc / count),
+    totalBalanceCents,
+    overallSavingsRatePercent
+  };
+}
+
+export interface NetWorthTrendPoint {
+  month: string;
+  label: string;
+  netWorthCents: number;
+  assetsCents: number;
+  liabilitiesCents: number;
+}
+
+export interface NetWorthTrendResult {
+  points: NetWorthTrendPoint[];
+  deltaCents: number;
+  latestNetWorthCents: number;
+}
+
+/**
+ * 基于真实资金流水（LedgerEntry）按月回溯计算各月末账户净资产变化曲线。
+ */
+export function computeNetWorthTrend(
+  endMonth: string,
+  monthCount: number,
+  accounts: Account[],
+  ledgerEntries: LedgerEntry[]
+): NetWorthTrendResult {
+  const count = Math.max(1, Math.min(24, Math.round(monthCount)));
+  const months: string[] = [];
+  for (let i = count - 1; i >= 0; i -= 1) {
+    months.push(shiftMonth(endMonth, -i));
+  }
+
+  const includedAccounts = accounts.filter((a) => a.includeInNetWorth);
+  const includedIds = new Set(includedAccounts.map((a) => a.id));
+  const spansYears = months[0].slice(0, 4) !== months[months.length - 1].slice(0, 4);
+
+  const points: NetWorthTrendPoint[] = months.map((m, idx) => {
+    const cutoff = `${m}-31`;
+    const balances = new Map<string, number>();
+    for (const acc of includedAccounts) {
+      balances.set(acc.id, acc.initialBalanceCents);
+    }
+    for (const entry of ledgerEntries) {
+      if (!includedIds.has(entry.accountId)) continue;
+      if (entry.date > cutoff) continue;
+      balances.set(entry.accountId, (balances.get(entry.accountId) ?? 0) + entry.deltaCents);
+    }
+
+    let assetsCents = 0;
+    let liabilitiesCents = 0;
+    for (const bal of balances.values()) {
+      if (bal >= 0) assetsCents += bal;
+      else liabilitiesCents += Math.abs(bal);
+    }
+    const monthNum = Number(m.slice(5, 7));
+    const showYear = spansYears && (idx === 0 || monthNum === 1);
+    return {
+      month: m,
+      label: showYear ? `${m.slice(2, 4)}/${monthNum}月` : `${monthNum}月`,
+      netWorthCents: assetsCents - liabilitiesCents,
+      assetsCents,
+      liabilitiesCents
+    };
+  });
+
+  const first = points[0]?.netWorthCents ?? 0;
+  const latest = points[points.length - 1]?.netWorthCents ?? 0;
+
+  return {
+    points,
+    deltaCents: latest - first,
+    latestNetWorthCents: latest
+  };
+}
+
+// ==================== 专项事件 #标签 汇总 ====================
+
+export interface TagStatItem {
+  tag: string;
+  netExpenseCents: number;
+  netIncomeCents: number;
+  count: number;
+  firstDate: string;
+  lastDate: string;
+}
+
+export function computeTagSummaries(transactions: Transaction[]): TagStatItem[] {
+  const map = new Map<string, TagStatItem>();
+
+  for (const tx of transactions) {
+    if (!tx.tags || tx.tags.length === 0) continue;
+    const exp = getEffectiveExpenseCents(tx);
+    const inc = getEffectiveIncomeCents(tx);
+
+    for (const rawTag of tx.tags) {
+      const tag = rawTag.trim();
+      if (!tag) continue;
+      const cur = map.get(tag);
+      if (!cur) {
+        map.set(tag, {
+          tag,
+          netExpenseCents: exp,
+          netIncomeCents: inc,
+          count: 1,
+          firstDate: tx.date,
+          lastDate: tx.date
+        });
+      } else {
+        cur.netExpenseCents += exp;
+        cur.netIncomeCents += inc;
+        cur.count += 1;
+        if (tx.date < cur.firstDate) cur.firstDate = tx.date;
+        if (tx.date > cur.lastDate) cur.lastDate = tx.date;
+      }
+    }
+  }
+
+  return Array.from(map.values()).sort(
+    (a, b) => Math.abs(b.netExpenseCents) - Math.abs(a.netExpenseCents) || b.count - a.count
+  );
 }

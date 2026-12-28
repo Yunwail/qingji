@@ -132,12 +132,29 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
     return `  - ${g.name}(${GEAR_STATUS_LABELS[g.status]}·${g.categoryLabel}): 总投入${formatMoney(m.totalInvestedCents)}${m.resaleCents > 0 ? `(出二手回血${formatMoney(m.resaleCents)})` : ''}, 持有${m.usedDays}天(${m.durationLabel}), 日均${m.costPerDayCents !== null ? formatMoney(m.costPerDayCents) : '-'}/天`;
   });
 
+  const tagTotals = new Map<string, { expenseCents: number; count: number }>();
+  for (const t of transactions) {
+    if (!t.tags || t.tags.length === 0) continue;
+    const eff = getEffectiveExpenseCents(t);
+    for (const tag of t.tags) {
+      const cur = tagTotals.get(tag) ?? { expenseCents: 0, count: 0 };
+      cur.expenseCents += eff;
+      cur.count += 1;
+      tagTotals.set(tag, cur);
+    }
+  }
+  const tagLines = Array.from(tagTotals.entries())
+    .sort((a, b) => b[1].expenseCents - a[1].expenseCents)
+    .slice(0, 8)
+    .map(([tag, st]) => `  - #${tag}: 净支出 ${formatMoney(st.expenseCents)} (${st.count}笔)`);
+
   const lines = [
     `【统计周期】${periodLabel}（上期 ${scope === 'month' ? formatMonthLabel(prevKey) : `${prevKey}年`}）`,
     `【核心收支】净支出 ${formatMoney(curSummary.netExpenseCents)}（上期 ${formatMoney(prevSummary.netExpenseCents)}）；净收入 ${formatMoney(curSummary.netIncomeCents)}；净结余 ${formatMoney(curSummary.balanceCents, { showSign: true })}`,
     `【支出大类分布】\n${parentBreakdown.length > 0 ? parentBreakdown.join('\n') : '  - 暂无支出'}`,
     `【收入大类分布】\n${incomeBreakdown.length > 0 ? incomeBreakdown.join('\n') : '  - 暂无收入'}`,
     `【大额支出 Top 12】\n${topExpenses.length > 0 ? topExpenses.join('\n') : '  - 暂无'}`,
+    ...(tagLines.length > 0 ? [`【专项事件 #标签 汇总（全周期）】\n${tagLines.join('\n')}`] : []),
     `【预算执行（当月）】\n${budgetLines.length > 0 ? budgetLines.join('\n') : '  - 尚未设置预算'}`,
     `【固定支出前置规划】共 ${fixedSummary.activeCount} 项，折合每月预留 ${formatMoney(fixedSummary.monthlyReserveCents)} / 全年 ${formatMoney(fixedSummary.yearlyTotalCents)}${fixedPlanLines.length > 0 ? `\n${fixedPlanLines.join('\n')}` : ''}`,
     `【装备资产折旧】在役 ${gearOverview.activeCount} 件，总投入 ${formatMoney(gearOverview.activeTotalInvestedCents)}，合计日均 ${formatMoney(gearOverview.activeDailyCostCents)}/天${gearLines.length > 0 ? `\n${gearLines.join('\n')}` : ''}`,

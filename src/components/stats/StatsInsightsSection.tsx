@@ -1,0 +1,751 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarDays, ChevronRight, Hash, Leaf, TrendingUp, X } from 'lucide-react';
+import type { Account, Category, LedgerEntry, Transaction } from '../../types';
+import {
+  computeMonthlyCalendarStats,
+  computeMultiMonthComparison,
+  computeNetWorthTrend,
+  computeTagSummaries,
+  getEffectiveExpenseCents,
+  getEffectiveIncomeCents
+} from '../../services/statsService';
+import { formatCategoryDisplayName } from '../../services/catalogService';
+import { formatFriendlyDate } from '../../utils/date';
+import { centsToYuanString, formatMoney } from '../../utils/money';
+import { maskAmount } from '../common/PrivacyEyeButton';
+import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+
+interface StatsInsightsSectionProps {
+  scope: 'month' | 'year';
+  month: string;
+  isDark: boolean;
+  hideAmounts: boolean;
+  allTransactions: Transaction[];
+  periodTransactions: Transaction[];
+  categories: Category[];
+  accounts: Account[];
+  ledgerEntries: LedgerEntry[];
+  onEditTransaction: (tx: Transaction) => void;
+  onOpenDebtDetail: (debtId: string) => void;
+}
+
+const WEEKDAY_HEADERS = ['一', '二', '三', '四', '五', '六', '日'];
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatCompactYuanCell(cents: number): string {
+  const yuan = cents / 100;
+  if (yuan >= 10000) return `${(yuan / 10000).toFixed(1)}w`;
+  if (yuan >= 1000) return `${(yuan / 1000).toFixed(1)}k`;
+  if (yuan >= 100) return String(Math.round(yuan));
+  return yuan % 1 === 0 ? String(yuan) : yuan.toFixed(1);
+}
+
+export function StatsInsightsSection({
+  scope,
+  month,
+  isDark,
+  hideAmounts,
+  allTransactions,
+  periodTransactions,
+  categories,
+  accounts,
+  ledgerEntries,
+  onEditTransaction,
+  onOpenDebtDetail
+}: StatsInsightsSectionProps) {
+  const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+  const accMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+
+  // 1. 月度消费日历 & 零消费日打卡
+  const calendarStats = useMemo(
+    () => computeMonthlyCalendarStats(month, allTransactions),
+    [month, allTransactions]
+  );
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  useModalBackHandler(Boolean(selectedDay), () => setSelectedDay(null), 'stats_cal_day');
+
+  const selectedDayTxs = useMemo(() => {
+    if (!selectedDay) return [];
+    return allTransactions
+      .filter((tx) => tx.date === selectedDay)
+      .sort((a, b) => (b.time ?? '').localeCompare(a.time ?? '') || b.createdAt - a.createdAt);
+  }, [allTransactions, selectedDay]);
+
+  const selectedDaySummary = useMemo(() => {
+    let exp = 0;
+    let inc = 0;
+    for (const tx of selectedDayTxs) {
+      exp += getEffectiveExpenseCents(tx);
+      inc += getEffectiveIncomeCents(tx);
+    }
+    return { exp, inc };
+  }, [selectedDayTxs]);
+
+  // 2. 长期收支对比 & 储蓄率 & 净资产趋势
+  const [trendRange, setTrendRange] = useState<6 | 12>(6);
+  const [trendTab, setTrendTab] = useState<'cashflow' | 'networth'>('cashflow');
+  const trendChartRef = useRef<HTMLDivElement | null>(null);
+
+  const multiMonthCmp = useMemo(
+    () => computeMultiMonthComparison(month, trendRange, allTransactions),
+    [month, trendRange, allTransactions]
+  );
+  const netWorthTrend = useMemo(
+    () => computeNetWorthTrend(month, trendRange, accounts, ledgerEntries),
+    [month, trendRange, accounts, ledgerEntries]
+  );
+
+  useEffect(() => {
+    let disposed = false;
+    let chart: { dispose: () => void; resize: () => void } | null = null;
+
+    const renderChart = async () => {
+      const [echarts, { LineChart }, { TooltipComponent, GridComponent, LegendComponent }, { CanvasRenderer }] =
+        await Promise.all([
+          import('echarts/core'),
+          import('echarts/charts'),
+          import('echarts/components'),
+          import('echarts/renderers')
+        ]);
+
+      if (disposed || !trendChartRef.current) return;
+      echarts.use([LineChart, TooltipComponent, GridComponent, LegendComponent, CanvasRenderer]);
+
+      const textColor = isDark ? '#cbd5e1' : '#475569';
+      const splitColor = isDark ? '#1e293b' : '#f1f5f9';
+
+      const instance = echarts.init(trendChartRef.current);
+      chart = instance;
+
+      if (trendTab === 'cashflow') {
+        const pts = multiMonthCmp.points;
+        instance.setOption({
+          tooltip: {
+            trigger: 'axis',
+            confine: true,
+            formatter: (params: Array<{ dataIndex: number; seriesName: string; value: number; color: string }>) => {
+              if (!params || params.length === 0) return '';
+              const pt = pts[params[0].dataIndex];
+              if (!pt) return '';
+              const rows = params.map(
+                (p) =>
+                  `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${escapeHtml(p.color)};margin-right:5px;"></span>${escapeHtml(p.seriesName)}: ${hideAmounts ? '****' : `¥${Number(p.value).toFixed(2)}`}`
+              );
+              const sr = pt.savingsRatePercent !== null ? `<br/>储蓄率: <b>${pt.savingsRatePercent}%</b>` : '';
+              return `<b>${escapeHtml(pt.month)}</b><br/>${rows.join('<br/>')}${sr}`;
+            }
+          },
+          legend: {
+            top: 0,
+            textStyle: { color: textColor, fontSize: 11 },
+            itemWidth: 12,
+            itemHeight: 8
+          },
+          grid: { left: 44, right: 12, top: 32, bottom: 26 },
+          xAxis: {
+            type: 'category',
+            data: pts.map((p) => p.label),
+            axisLabel: { color: textColor, fontSize: 10 },
+            axisLine: { lineStyle: { color: splitColor } }
+          },
+          yAxis: {
+            type: 'value',
+            axisLabel: {
+              color: textColor,
+              fontSize: 10,
+              formatter: (v: number) => (hideAmounts ? '*' : v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+            },
+            splitLine: { lineStyle: { color: splitColor } }
+          },
+          series: [
+            {
+              name: '收入',
+              type: 'line',
+              smooth: true,
+              symbolSize: 5,
+              itemStyle: { color: '#10b981' },
+              lineStyle: { width: 2.5, color: '#10b981' },
+              data: pts.map((p) => Number(centsToYuanString(p.incomeCents)))
+            },
+            {
+              name: '支出',
+              type: 'line',
+              smooth: true,
+              symbolSize: 5,
+              itemStyle: { color: '#f43f5e' },
+              lineStyle: { width: 2.5, color: '#f43f5e' },
+              data: pts.map((p) => Number(centsToYuanString(p.expenseCents)))
+            },
+            {
+              name: '结余',
+              type: 'line',
+              smooth: true,
+              symbolSize: 4,
+              itemStyle: { color: '#6366f1' },
+              lineStyle: { width: 2, type: 'dashed', color: '#6366f1' },
+              data: pts.map((p) => Number(centsToYuanString(p.balanceCents)))
+            }
+          ]
+        });
+      } else {
+        const pts = netWorthTrend.points;
+        instance.setOption({
+          tooltip: {
+            trigger: 'axis',
+            confine: true,
+            formatter: (params: Array<{ dataIndex: number }>) => {
+              if (!params || params.length === 0) return '';
+              const pt = pts[params[0].dataIndex];
+              if (!pt) return '';
+              return `<b>${escapeHtml(pt.month)} 月末</b><br/>账户净资产: ${
+                hideAmounts ? '****' : formatMoney(pt.netWorthCents)
+              }<br/>资产: ${hideAmounts ? '****' : formatMoney(pt.assetsCents)} · 负债: ${
+                hideAmounts ? '****' : formatMoney(pt.liabilitiesCents)
+              }`;
+            }
+          },
+          grid: { left: 48, right: 12, top: 18, bottom: 26 },
+          xAxis: {
+            type: 'category',
+            data: pts.map((p) => p.label),
+            axisLabel: { color: textColor, fontSize: 10 },
+            axisLine: { lineStyle: { color: splitColor } }
+          },
+          yAxis: {
+            type: 'value',
+            axisLabel: {
+              color: textColor,
+              fontSize: 10,
+              formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+            },
+            splitLine: { lineStyle: { color: splitColor } }
+          },
+          series: [
+            {
+              name: '账户净资产',
+              type: 'line',
+              smooth: true,
+              symbolSize: 6,
+              itemStyle: { color: '#0ea5e9' },
+              lineStyle: { width: 2.5, color: '#0ea5e9' },
+              areaStyle: {
+                color: isDark ? 'rgba(14, 165, 233, 0.16)' : 'rgba(14, 165, 233, 0.14)'
+              },
+              data: pts.map((p) => Number(centsToYuanString(p.netWorthCents)))
+            }
+          ]
+        });
+      }
+    };
+
+    void renderChart();
+    const handleResize = () => chart?.resize();
+    window.addEventListener('resize', handleResize);
+    return () => {
+      disposed = true;
+      window.removeEventListener('resize', handleResize);
+      chart?.dispose();
+    };
+  }, [trendTab, multiMonthCmp, netWorthTrend, isDark, hideAmounts]);
+
+  // 3. 专项事件 #标签 汇总
+  const [tagScope, setTagScope] = useState<'all' | 'period'>('all');
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  useModalBackHandler(Boolean(selectedTag), () => setSelectedTag(null), 'stats_tag_drill');
+
+  const tagStats = useMemo(
+    () => computeTagSummaries(tagScope === 'all' ? allTransactions : periodTransactions),
+    [tagScope, allTransactions, periodTransactions]
+  );
+  const maxTagAbsCents = useMemo(
+    () => tagStats.reduce((m, s) => Math.max(m, Math.abs(s.netExpenseCents)), 0),
+    [tagStats]
+  );
+
+  const selectedTagTxs = useMemo(() => {
+    if (!selectedTag) return [];
+    const pool = tagScope === 'all' ? allTransactions : periodTransactions;
+    return pool
+      .filter((tx) => (tx.tags ?? []).includes(selectedTag))
+      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+  }, [selectedTag, tagScope, allTransactions, periodTransactions]);
+
+  const selectedTagStat = useMemo(
+    () => (selectedTag ? tagStats.find((t) => t.tag === selectedTag) ?? null : null),
+    [selectedTag, tagStats]
+  );
+
+  const handleTxClick = (tx: Transaction) => {
+    if (tx.debtId) {
+      onOpenDebtDetail(tx.debtId);
+      return;
+    }
+    if (tx.type === 'adjustment') return;
+    onEditTransaction(tx);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* ==================== 模块 3：月度消费日历 & 零消费日打卡 ==================== */}
+      {scope === 'month' && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="w-1 h-4 rounded-full bg-emerald-500 shrink-0" />
+              <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <CalendarDays className="w-4 h-4 text-emerald-500" />
+                月度消费日历
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+              <Leaf className="w-3 h-3" />
+              零消费 {calendarStats.zeroSpendDays} 天
+            </span>
+          </div>
+
+          {/* 日历 KPI 摘要 */}
+          <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 dark:bg-slate-800/60 rounded-xl py-2 px-2">
+            <div>
+              <div className="text-[10px] text-slate-400">零消费打卡</div>
+              <div className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                {calendarStats.zeroSpendDays} / {calendarStats.elapsedDays} 天
+              </div>
+            </div>
+            <div className="border-x border-slate-200/70 dark:border-slate-700/70">
+              <div className="text-[10px] text-slate-400">本月日均花销</div>
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                {maskAmount(formatMoney(calendarStats.dailyAvgExpenseCents), hideAmounts)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-slate-400">单日最高</div>
+              <div className="text-xs font-extrabold text-rose-500 tabular-nums mt-0.5 truncate">
+                {calendarStats.maxExpenseDay
+                  ? `${calendarStats.maxExpenseDay.day}日 ${maskAmount(
+                      formatMoney(calendarStats.maxExpenseDay.amountCents, { compact: true }),
+                      hideAmounts
+                    )}`
+                  : '-'}
+              </div>
+            </div>
+          </div>
+
+          {/* 星期表头 + 日历热力格 */}
+          <div>
+            <div className="grid grid-cols-7 gap-1 mb-1">
+              {WEEKDAY_HEADERS.map((w) => (
+                <div key={w} className="text-center text-[10px] font-bold text-slate-400 py-0.5">
+                  {w}
+                </div>
+              ))}
+            </div>
+            <div className="grid grid-cols-7 gap-1">
+              {Array.from({ length: calendarStats.leadingEmptyCells }).map((_, idx) => (
+                <div key={`empty_${idx}`} className="h-12" />
+              ))}
+              {calendarStats.days.map((cell) => {
+                const heatBg = cell.isFuture
+                  ? 'bg-slate-50/70 dark:bg-slate-800/30 text-slate-300 dark:text-slate-600'
+                  : cell.isZeroSpend
+                    ? 'bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                    : cell.heatLevel === 4
+                      ? 'bg-rose-500 text-white'
+                      : cell.heatLevel === 3
+                        ? 'bg-rose-300/80 dark:bg-rose-800/80 text-rose-950 dark:text-rose-50'
+                        : cell.heatLevel === 2
+                          ? 'bg-rose-200/75 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200'
+                          : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300';
+
+                return (
+                  <button
+                    key={cell.date}
+                    type="button"
+                    onClick={() => setSelectedDay(cell.date)}
+                    className={`h-12 rounded-xl flex flex-col items-center justify-center px-0.5 transition active:scale-95 ${heatBg} ${
+                      cell.isToday ? 'ring-2 ring-emerald-500 dark:ring-emerald-400' : ''
+                    }`}
+                  >
+                    <span className="text-[11px] font-extrabold leading-none">{cell.day}</span>
+                    {cell.isFuture ? (
+                      <span className="text-[9px] mt-1 opacity-50">-</span>
+                    ) : cell.isZeroSpend ? (
+                      <span className="text-[9px] font-bold mt-1 leading-none">
+                        {cell.expenseCents < 0 ? '净退' : '0元'}
+                      </span>
+                    ) : (
+                      <span className="text-[9px] font-bold tabular-nums mt-1 leading-none truncate max-w-full">
+                        {hideAmounts ? '••' : formatCompactYuanCell(cell.expenseCents)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-slate-400 mt-2 px-0.5">
+              <span>点击任意日期查看当天明细</span>
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded bg-emerald-100 dark:bg-emerald-900 inline-block" /> 零消费
+                <span className="w-2.5 h-2.5 rounded bg-rose-100 dark:bg-rose-950 inline-block ml-1" /> 低
+                <span className="w-2.5 h-2.5 rounded bg-rose-300 inline-block" /> 中
+                <span className="w-2.5 h-2.5 rounded bg-rose-500 inline-block" /> 高
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 模块 4：长期收支对比 & 储蓄率 & 净资产趋势 ==================== */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="w-1 h-4 rounded-full bg-sky-500 shrink-0" />
+            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <TrendingUp className="w-4 h-4 text-sky-500" />
+              长期财务趋势
+            </div>
+          </div>
+          <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+            {([6, 12] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setTrendRange(r)}
+                className={`px-2 py-1 rounded-md transition ${
+                  trendRange === r
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-500'
+                }`}
+              >
+                近{r}月
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 双模式胶囊切换：收支对比 vs 净资产曲线 */}
+        <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold gap-1">
+          <button
+            type="button"
+            onClick={() => setTrendTab('cashflow')}
+            className={`py-1.5 rounded-lg transition ${
+              trendTab === 'cashflow'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500'
+            }`}
+          >
+            收支对比 & 储蓄率
+          </button>
+          <button
+            type="button"
+            onClick={() => setTrendTab('networth')}
+            className={`py-1.5 rounded-lg transition ${
+              trendTab === 'networth'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500'
+            }`}
+          >
+            账户净资产曲线
+          </button>
+        </div>
+
+        {trendTab === 'cashflow' ? (
+          <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 dark:bg-slate-800/60 rounded-xl py-2.5 px-2">
+            <div>
+              <div className="text-[10px] text-slate-400">月均收入</div>
+              <div className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                {maskAmount(formatMoney(multiMonthCmp.avgIncomeCents, { compact: true }), hideAmounts)}
+              </div>
+            </div>
+            <div className="border-x border-slate-200/70 dark:border-slate-700/70">
+              <div className="text-[10px] text-slate-400">月均支出</div>
+              <div className="text-xs font-extrabold text-rose-500 tabular-nums mt-0.5">
+                {maskAmount(formatMoney(multiMonthCmp.avgExpenseCents, { compact: true }), hideAmounts)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-slate-400">综合储蓄率</div>
+              <div
+                className={`text-xs font-extrabold tabular-nums mt-0.5 ${
+                  multiMonthCmp.overallSavingsRatePercent === null
+                    ? 'text-slate-400'
+                    : multiMonthCmp.overallSavingsRatePercent >= 0
+                      ? 'text-indigo-600 dark:text-indigo-400'
+                      : 'text-rose-500'
+                }`}
+              >
+                {multiMonthCmp.overallSavingsRatePercent !== null
+                  ? `${multiMonthCmp.overallSavingsRatePercent}%`
+                  : '-'}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2 text-center bg-slate-50 dark:bg-slate-800/60 rounded-xl py-2.5 px-2">
+            <div>
+              <div className="text-[10px] text-slate-400">{month} 月末账户净资产</div>
+              <div className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                {maskAmount(formatMoney(netWorthTrend.latestNetWorthCents), hideAmounts)}
+              </div>
+            </div>
+            <div className="border-l border-slate-200/70 dark:border-slate-700/70">
+              <div className="text-[10px] text-slate-400">近 {trendRange} 个月净变化</div>
+              <div
+                className={`text-sm font-extrabold tabular-nums mt-0.5 ${
+                  netWorthTrend.deltaCents >= 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-500'
+                }`}
+              >
+                {maskAmount(formatMoney(netWorthTrend.deltaCents, { showSign: true }), hideAmounts)}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div ref={trendChartRef} className="w-full h-56" />
+      </div>
+
+      {/* ==================== 模块 2：专项事件 #标签 汇总 ==================== */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="w-1 h-4 rounded-full bg-indigo-500 shrink-0" />
+            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
+              <Hash className="w-4 h-4 text-indigo-500" />
+              专项事件标签汇总
+            </div>
+          </div>
+          <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => setTagScope('all')}
+              className={`px-2 py-1 rounded-md transition ${
+                tagScope === 'all'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-500'
+              }`}
+            >
+              全部历史
+            </button>
+            <button
+              type="button"
+              onClick={() => setTagScope('period')}
+              className={`px-2 py-1 rounded-md transition ${
+                tagScope === 'period'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-500'
+              }`}
+            >
+              当前周期
+            </button>
+          </div>
+        </div>
+
+        {tagStats.length === 0 ? (
+          <div className="text-xs text-slate-400 py-5 text-center leading-relaxed">
+            暂无带标签的账单。记账或编辑账单时加上 <span className="text-indigo-500 font-semibold">#旅行</span>、
+            <span className="text-indigo-500 font-semibold">#618</span>、
+            <span className="text-indigo-500 font-semibold">#搬家</span> 等标签，即可在这里跨分类一键汇总总花销！
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {tagStats.map((item) => {
+              const barPct =
+                maxTagAbsCents > 0 ? Math.max(6, Math.round((Math.abs(item.netExpenseCents) / maxTagAbsCents) * 100)) : 0;
+              return (
+                <button
+                  key={item.tag}
+                  type="button"
+                  onClick={() => setSelectedTag(item.tag)}
+                  className="w-full text-left space-y-1.5 p-2.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 active:scale-[0.99] transition"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <span className="text-indigo-500">#</span>
+                        <span className="truncate">{item.tag}</span>
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 text-slate-500 shrink-0">
+                          {item.count} 笔
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {item.firstDate === item.lastDate ? item.firstDate : `${item.firstDate} ~ ${item.lastDate}`}
+                        {item.netIncomeCents !== 0 && ` · 收入 ${maskAmount(formatMoney(item.netIncomeCents), hideAmounts)}`}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                        {maskAmount(formatMoney(item.netExpenseCents), hideAmounts)}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-300" />
+                    </div>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-700 overflow-hidden">
+                    <div className="h-full rounded-full bg-indigo-500" style={{ width: `${barPct}%` }} />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* ---------- 日历某日详细账单抽屉 ---------- */}
+      {selectedDay && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-12">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[80dvh] flex flex-col shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <div className="text-base font-extrabold text-slate-900 dark:text-white">
+                  {formatFriendlyDate(selectedDay)}
+                </div>
+                <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                  {selectedDayTxs.length === 0
+                    ? '当日零消费打卡成功 ✨'
+                    : `共 ${selectedDayTxs.length} 笔 · 支 ${maskAmount(formatMoney(selectedDaySummary.exp), hideAmounts)}${
+                        selectedDaySummary.inc !== 0
+                          ? ` · 收 ${maskAmount(formatMoney(selectedDaySummary.inc), hideAmounts)}`
+                          : ''
+                      }`}
+                </div>
+              </div>
+              <button type="button" onClick={() => setSelectedDay(null)} className="p-1.5 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 mt-1">
+              {selectedDayTxs.length === 0 ? (
+                <div className="py-10 text-center space-y-1.5">
+                  <Leaf className="w-9 h-9 text-emerald-400 mx-auto" />
+                  <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">这一天没有花钱！</div>
+                  <div className="text-xs text-slate-400">保持理性消费节奏，继续加油</div>
+                </div>
+              ) : (
+                selectedDayTxs.map((tx) => {
+                  const catName = formatCategoryDisplayName(tx.categoryId, catMap);
+                  const accName = tx.accountId ? (accMap.get(tx.accountId)?.name ?? '账户') : '未联动';
+                  const isExp = tx.type === 'expense';
+                  const isInc = tx.type === 'income' || tx.type === 'refund';
+                  return (
+                    <button
+                      key={tx.id}
+                      type="button"
+                      onClick={() => handleTxClick(tx)}
+                      className="w-full py-3 flex items-center justify-between gap-2 text-left active:bg-slate-50 dark:active:bg-slate-800/60"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {tx.note || catName}
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1 flex-wrap">
+                          <span>{catName} · {accName}{tx.time ? ` · ${tx.time}` : ''}</span>
+                          {(tx.tags ?? []).map((t) => (
+                            <span
+                              key={t}
+                              className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold"
+                            >
+                              #{t}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={`text-sm font-bold tabular-nums ${
+                            isExp
+                              ? 'text-slate-900 dark:text-white'
+                              : isInc
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-blue-500'
+                          }`}
+                        >
+                          {isExp ? `-${formatMoney(tx.amountCents)}` : isInc ? `+${formatMoney(tx.amountCents)}` : formatMoney(tx.amountCents)}
+                        </span>
+                        <ChevronRight className="w-4 h-4 text-slate-300" />
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- 专项 #标签 详细账单抽屉 ---------- */}
+      {selectedTag && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-12">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[82dvh] flex flex-col shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="min-w-0">
+                <div className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                  #{selectedTag} 专项明细
+                </div>
+                {selectedTagStat && (
+                  <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                    共 {selectedTagStat.count} 笔 · 净支出 {maskAmount(formatMoney(selectedTagStat.netExpenseCents), hideAmounts)}
+                    {selectedTagStat.netIncomeCents !== 0 &&
+                      ` · 净收入 ${maskAmount(formatMoney(selectedTagStat.netIncomeCents), hideAmounts)}`}
+                  </div>
+                )}
+              </div>
+              <button type="button" onClick={() => setSelectedTag(null)} className="p-1.5 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 mt-1">
+              {selectedTagTxs.map((tx) => {
+                const catName = formatCategoryDisplayName(tx.categoryId, catMap);
+                const accName = tx.accountId ? (accMap.get(tx.accountId)?.name ?? '账户') : '未联动';
+                const effExp = getEffectiveExpenseCents(tx);
+                const effInc = getEffectiveIncomeCents(tx);
+                return (
+                  <button
+                    key={tx.id}
+                    type="button"
+                    onClick={() => handleTxClick(tx)}
+                    className="w-full py-3 flex items-center justify-between gap-2 text-left active:bg-slate-50 dark:active:bg-slate-800/60"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {tx.note || catName}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {tx.date} · {catName} · {accName}
+                        {tx.type === 'refund' ? ' · 退款冲减' : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        className={`text-sm font-bold tabular-nums ${
+                          effInc > 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : effExp < 0
+                              ? 'text-amber-600'
+                              : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {effInc > 0 ? `+${formatMoney(effInc)}` : formatMoney(effExp)}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-300" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

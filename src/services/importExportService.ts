@@ -814,6 +814,7 @@ const BackupDataSchema = z.object({
       date: z.string().refine(isValidDateString, '无效日期'),
       time: z.string().optional(),
       note: z.string(),
+      tags: z.array(z.string()).optional(),
       source: z.enum(['manual', 'ai', 'wechat', 'alipay', 'jinsha', 'csv', 'debt', 'system']),
       debtId: z.string().optional(),
       importBatchId: z.string().optional(),

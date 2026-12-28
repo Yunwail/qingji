@@ -25,6 +25,7 @@ export interface CreateTransactionInput {
   date: string;
   time?: string;
   note?: string;
+  tags?: string[];
   source?: TransactionSource;
   importBatchId?: string;
   externalTradeNo?: string;
@@ -40,6 +41,21 @@ export interface UpdateTransactionPatch {
   date?: string;
   time?: string;
   note?: string;
+  tags?: string[];
+}
+
+export function normalizeTransactionTags(raw?: string[]): string[] | undefined {
+  if (!raw || raw.length === 0) return undefined;
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of raw) {
+    const t = item.trim().replace(/^#+/, '').trim().slice(0, 16);
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    cleaned.push(t);
+    if (cleaned.length >= 6) break;
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
 }
 
 function assertValidAmount(amountCents: number): void {
@@ -233,6 +249,7 @@ export async function createTransaction(
         date: input.date,
         time: input.time,
         note: (input.note ?? '').trim(),
+        tags: normalizeTransactionTags(input.tags),
         source: input.source ?? 'manual',
         importBatchId: input.importBatchId,
         externalTradeNo: input.externalTradeNo || undefined,
@@ -309,6 +326,7 @@ export async function updateTransaction(
         date: nextDate,
         time: patch.time !== undefined ? patch.time : existing.time,
         note: patch.note !== undefined ? patch.note.trim() : existing.note,
+        tags: patch.tags !== undefined ? normalizeTransactionTags(patch.tags) : existing.tags,
         updatedAt: now
       };
 

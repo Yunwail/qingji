@@ -14,6 +14,7 @@ import {
 import { formatMonthLabel, getMonthPrefix, getYearPrefix, shiftMonth } from '../utils/date';
 import { centsToYuanString, formatMoney } from '../utils/money';
 import { DynamicIcon } from '../components/common/DynamicIcon';
+import { maskAmount, PrivacyEyeButton } from '../components/common/PrivacyEyeButton';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
 
 type DrillSortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
@@ -31,6 +32,8 @@ interface StatsPageProps {
   month: string;
   onChangeMonth: (next: string) => void;
   isDark: boolean;
+  hideAmounts: boolean;
+  onToggleHideAmounts: () => void;
   onEditTransaction: (tx: Transaction) => void;
   onOpenDebtDetail: (debtId: string) => void;
   onOpenAIAnalysis: (scope: 'month' | 'year', month: string) => void;
@@ -41,6 +44,8 @@ export function StatsPage({
   month,
   onChangeMonth,
   isDark,
+  hideAmounts,
+  onToggleHideAmounts,
   onEditTransaction,
   onOpenDebtDetail,
   onOpenAIAnalysis,
@@ -449,15 +454,18 @@ export function StatsPage({
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
         <div className="flex items-center justify-between">
           <div>
-            <div className="text-xs text-slate-400">
-              {scope === 'month' ? '本月' : '本年'}净{metric === 'expense' ? '支出' : '收入'}
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-slate-400">
+                {scope === 'month' ? '本月' : '本年'}净{metric === 'expense' ? '支出' : '收入'}
+              </span>
+              <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onLight" />
             </div>
             <div className={`text-2xl font-extrabold tabular-nums mt-0.5 ${metric === 'expense' ? 'text-rose-500' : 'text-emerald-500'}`}>
-              {formatMoney(totalMetricCents)}
+              {maskAmount(formatMoney(totalMetricCents), hideAmounts)}
             </div>
           </div>
           <div className="text-right text-xs text-slate-400 space-y-0.5">
-            <div>净结余 {formatMoney(summary.balanceCents, { showSign: true })}</div>
+            <div>净结余 {maskAmount(formatMoney(summary.balanceCents, { showSign: true }), hideAmounts)}</div>
             <div>共 {listItems.reduce((s, c) => s + c.count, 0)} 笔有效记录</div>
           </div>
         </div>
@@ -527,7 +535,7 @@ export function StatsPage({
                   {levelMode === 'parent' ? '一级大类' : '二级细项'}
                 </span>
                 <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">
-                  {formatMoney(totalMetricCents)}
+                  {maskAmount(formatMoney(totalMetricCents), hideAmounts)}
                 </span>
               </div>
             </div>

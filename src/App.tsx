@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BarChart3, ListOrdered, Plus, RefreshCw, RotateCcw, Settings, Wallet } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useRegisterSW } from 'virtual:pwa-register/react';
-import { db, ensureDatabaseInitialized, getCloudSyncConfig, getPreferences } from './db/database';
+import { db, ensureDatabaseInitialized, getCloudSyncConfig, getPreferences, savePreferences } from './db/database';
 import type { ThemeMode, Transaction, TransactionSnapshot } from './types';
 import { restoreTransactionSnapshot } from './services/ledgerService';
 import { pushBackupToGitHubGist } from './services/cloudSyncService';
@@ -59,6 +59,7 @@ export default function App() {
   });
 
   const [themeMode, setThemeMode] = useState<ThemeMode>('system');
+  const [hideAmounts, setHideAmounts] = useState(false);
   const [isDark, setIsDark] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -144,12 +145,21 @@ export default function App() {
       const prefs = await getPreferences();
       if (mounted) {
         setThemeMode(prefs.theme);
+        setHideAmounts(Boolean(prefs.hideAmounts));
         setReady(true);
       }
     })();
     return () => {
       mounted = false;
     };
+  }, []);
+
+  const handleToggleHideAmounts = useCallback(() => {
+    setHideAmounts((prev) => {
+      const next = !prev;
+      void savePreferences({ hideAmounts: next });
+      return next;
+    });
   }, []);
 
   // 应用深色/浅色主题并更新浏览器状态栏 theme-color
@@ -254,6 +264,8 @@ export default function App() {
             <TransactionsPage
               month={month}
               onChangeMonth={setMonth}
+              hideAmounts={hideAmounts}
+              onToggleHideAmounts={handleToggleHideAmounts}
               onEditTransaction={handleEditTransaction}
               onOpenDebtDetail={handleOpenDebtFromTx}
               onOpenReimburseTab={() => {
@@ -273,6 +285,8 @@ export default function App() {
               month={month}
               onChangeMonth={setMonth}
               isDark={isDark}
+              hideAmounts={hideAmounts}
+              onToggleHideAmounts={handleToggleHideAmounts}
               onEditTransaction={handleEditTransaction}
               onOpenDebtDetail={handleOpenDebtFromTx}
               onOpenAIAnalysis={(scope, m) => setAiAnalysisState({ open: true, scope, month: m })}
@@ -284,6 +298,8 @@ export default function App() {
             <AssetsPage
               activeSubTab={assetsSubTab}
               onChangeSubTab={setAssetsSubTab}
+              hideAmounts={hideAmounts}
+              onToggleHideAmounts={handleToggleHideAmounts}
               selectedDebtIdExternal={selectedDebtIdExternal}
               onClearExternalDebt={() => setSelectedDebtIdExternal(null)}
               highlightedReimburseTxId={highlightedReimburseTxId}
@@ -465,6 +481,8 @@ export default function App() {
         {/* 固定支出前置规划全屏弹窗 */}
         <FixedExpensePlanModal
           isOpen={fixedPlansOpen}
+          hideAmounts={hideAmounts}
+          onToggleHideAmounts={handleToggleHideAmounts}
           onClose={() => setFixedPlansOpen(false)}
           onToast={(m, v) => showToast(m, v)}
         />

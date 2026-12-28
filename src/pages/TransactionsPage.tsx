@@ -9,12 +9,15 @@ import { isPendingReimbursement } from '../services/reimburseService';
 import { formatFriendlyDate, formatMonthLabel, getMonthPrefix, shiftMonth } from '../utils/date';
 import { formatMoney } from '../utils/money';
 import { DynamicIcon } from '../components/common/DynamicIcon';
+import { maskAmount, PrivacyEyeButton } from '../components/common/PrivacyEyeButton';
 
 type TxSortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
 
 interface TransactionsPageProps {
   month: string;
   onChangeMonth: (next: string) => void;
+  hideAmounts: boolean;
+  onToggleHideAmounts: () => void;
   onEditTransaction: (tx: Transaction) => void;
   onOpenDebtDetail: (debtId: string) => void;
   onOpenReimburseTab: () => void;
@@ -35,6 +38,8 @@ const SOURCE_BADGES: Record<string, string> = {
 export function TransactionsPage({
   month,
   onChangeMonth,
+  hideAmounts,
+  onToggleHideAmounts,
   onEditTransaction,
   onOpenDebtDetail,
   onOpenReimburseTab,
@@ -269,21 +274,26 @@ export function TransactionsPage({
       {/* 渐变收支总览卡片 */}
       <div className="rounded-3xl bg-gradient-to-br from-emerald-500 via-emerald-600 to-teal-700 text-white p-5 shadow-md shadow-emerald-500/20 space-y-4">
         <div>
-          <div className="text-xs text-emerald-100">本月净支出</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-emerald-100">本月净支出</div>
+            <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
+          </div>
           <div className="text-3xl font-extrabold tracking-tight tabular-nums mt-1">
-            {formatMoney(summary.netExpenseCents)}
+            {maskAmount(formatMoney(summary.netExpenseCents), hideAmounts)}
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/15">
           <div>
             <div className="text-[11px] text-emerald-100">本月收入</div>
-            <div className="text-base font-bold tabular-nums mt-0.5">{formatMoney(summary.netIncomeCents)}</div>
+            <div className="text-base font-bold tabular-nums mt-0.5">
+              {maskAmount(formatMoney(summary.netIncomeCents), hideAmounts)}
+            </div>
           </div>
           <div>
             <div className="text-[11px] text-emerald-100">本月结余</div>
             <div className="text-base font-bold tabular-nums mt-0.5">
-              {formatMoney(summary.balanceCents, { showSign: true })}
+              {maskAmount(formatMoney(summary.balanceCents, { showSign: true }), hideAmounts)}
             </div>
           </div>
         </div>
@@ -297,12 +307,12 @@ export function TransactionsPage({
           >
             <div className="flex items-center justify-between text-xs">
               <span className="text-emerald-50 font-medium">
-                月总预算 {formatMoney(budgetProgress.total.budgetCents, { compact: true })}
+                月总预算 {maskAmount(formatMoney(budgetProgress.total.budgetCents, { compact: true }), hideAmounts)}
               </span>
               <span className="font-bold">
                 {budgetProgress.total.status === 'exceeded'
-                  ? `超支 ${formatMoney(Math.abs(budgetProgress.total.remainingCents))}`
-                  : `剩余 ${formatMoney(budgetProgress.total.remainingCents)}`}
+                  ? `超支 ${maskAmount(formatMoney(Math.abs(budgetProgress.total.remainingCents)), hideAmounts)}`
+                  : `剩余 ${maskAmount(formatMoney(budgetProgress.total.remainingCents), hideAmounts)}`}
               </span>
             </div>
             <div className="h-2 rounded-full bg-white/25 overflow-hidden">
@@ -345,7 +355,7 @@ export function TransactionsPage({
                 待报销垫付（{pendingReimburseStats.count} 笔未报销）
               </div>
               <div className="text-[11px] text-teal-600 dark:text-teal-300">
-                合计 {formatMoney(pendingReimburseStats.totalCents)} · 点击单独查看与核销
+                合计 {maskAmount(formatMoney(pendingReimburseStats.totalCents), hideAmounts)} · 点击单独查看与核销
               </div>
             </div>
           </div>

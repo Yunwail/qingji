@@ -202,6 +202,7 @@ export const LEGACY_CATEGORY_ID_MAP: Record<string, string> = {
 export const DEFAULT_PREFERENCES: AppPreferences = {
   theme: 'system',
   includeDebtsInNetWorth: true,
+  hideAmounts: false,
   lastBackupAt: null,
   lastBackupTxCount: 0
 };

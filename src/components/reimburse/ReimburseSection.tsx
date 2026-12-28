@@ -12,10 +12,13 @@ import {
 import { getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 type SortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
 
 interface ReimburseSectionProps {
+  hideAmounts: boolean;
+  onToggleHideAmounts: () => void;
   highlightedTxId?: string | null;
   onClearHighlightedTx?: () => void;
   onQuickAddReimburse: () => void;
@@ -29,6 +32,8 @@ interface ReimburseSectionProps {
 }
 
 export function ReimburseSection({
+  hideAmounts,
+  onToggleHideAmounts,
   highlightedTxId,
   onClearHighlightedTx,
   onQuickAddReimburse,
@@ -156,8 +161,13 @@ export function ReimburseSection({
       <div className="rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-700 text-white p-4 shadow-sm">
         <div className="flex items-start justify-between gap-2 mb-3">
           <div>
-            <div className="text-xs text-teal-100">未报销垫付总额（{stats.pendingCount} 笔）</div>
-            <div className="text-2xl font-extrabold tabular-nums mt-0.5">{formatMoney(stats.pendingCents)}</div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-teal-100">未报销垫付总额（{stats.pendingCount} 笔）</span>
+              <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
+            </div>
+            <div className="text-2xl font-extrabold tabular-nums mt-0.5">
+              {maskAmount(formatMoney(stats.pendingCents), hideAmounts)}
+            </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -179,7 +189,9 @@ export function ReimburseSection({
           </div>
         </div>
         <div className="flex items-center justify-between pt-2.5 border-t border-white/15 text-xs text-teal-100">
-          <span>已累计报销：{stats.reimbursedCount} 笔 · {formatMoney(stats.reimbursedCents)}</span>
+          <span>
+            已累计报销：{stats.reimbursedCount} 笔 · {maskAmount(formatMoney(stats.reimbursedCents), hideAmounts)}
+          </span>
           <span>到账自动冲减支出</span>
         </div>
       </div>

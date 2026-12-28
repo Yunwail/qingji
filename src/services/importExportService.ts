@@ -1022,6 +1022,7 @@ const BackupDataSchema = z.object({
     .object({
       theme: z.enum(['light', 'dark', 'system']),
       includeDebtsInNetWorth: z.boolean(),
+      hideAmounts: z.boolean().optional(),
       lastBackupAt: z.number().nullable(),
       lastBackupTxCount: z.number().int().nonnegative()
     })

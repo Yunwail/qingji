@@ -16,14 +16,23 @@ import {
 import { buildCategoryTree, formatCategoryDisplayName } from '../../services/catalogService';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 interface FixedExpensePlanModalProps {
   isOpen: boolean;
+  hideAmounts: boolean;
+  onToggleHideAmounts: () => void;
   onClose: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
-export function FixedExpensePlanModal({ isOpen, onClose, onToast }: FixedExpensePlanModalProps) {
+export function FixedExpensePlanModal({
+  isOpen,
+  hideAmounts,
+  onToggleHideAmounts,
+  onClose,
+  onToast
+}: FixedExpensePlanModalProps) {
   const plans =
     useLiveQuery(
       () =>
@@ -171,10 +180,13 @@ export function FixedExpensePlanModal({ isOpen, onClose, onToast }: FixedExpense
         <div className="rounded-3xl bg-gradient-to-br from-violet-600 via-purple-600 to-indigo-700 text-white p-5 shadow-md space-y-4">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <div className="text-xs text-violet-100">每月需前置预留（月摊销）</div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-violet-100">每月需前置预留（月摊销）</span>
+                <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
+              </div>
               <div className="text-3xl font-extrabold tabular-nums mt-1">
-                {formatMoney(summary.monthlyReserveCents)}
-                <span className="text-xs font-medium text-violet-200 ml-1">/ 月</span>
+                {maskAmount(formatMoney(summary.monthlyReserveCents), hideAmounts)}
+                {!hideAmounts && <span className="text-xs font-medium text-violet-200 ml-1">/ 月</span>}
               </div>
             </div>
             <div className="text-right">
@@ -187,19 +199,19 @@ export function FixedExpensePlanModal({ isOpen, onClose, onToast }: FixedExpense
             <div>
               <div className="text-[10px] text-violet-200">全年固定总额</div>
               <div className="text-sm font-bold tabular-nums mt-0.5">
-                {formatMoney(summary.yearlyTotalCents, { compact: true })}
+                {maskAmount(formatMoney(summary.yearlyTotalCents, { compact: true }), hideAmounts)}
               </div>
             </div>
             <div>
               <div className="text-[10px] text-violet-200">按月付合计</div>
               <div className="text-sm font-bold tabular-nums mt-0.5">
-                {formatMoney(summary.monthlyCycleCents, { compact: true })}/月
+                {maskAmount(`${formatMoney(summary.monthlyCycleCents, { compact: true })}/月`, hideAmounts)}
               </div>
             </div>
             <div>
               <div className="text-[10px] text-violet-200">按年付合计</div>
               <div className="text-sm font-bold tabular-nums mt-0.5">
-                {formatMoney(summary.yearlyCycleCents, { compact: true })}/年
+                {maskAmount(`${formatMoney(summary.yearlyCycleCents, { compact: true })}/年`, hideAmounts)}
               </div>
             </div>
           </div>

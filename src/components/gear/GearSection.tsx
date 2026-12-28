@@ -34,11 +34,14 @@ import { buildCategoryTree } from '../../services/catalogService';
 import { getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 type StatusFilter = 'active' | 'archived' | 'all';
 type SortKey = 'daily_desc' | 'total_desc' | 'purchase_desc' | 'purchase_asc';
 
 interface GearSectionProps {
+  hideAmounts: boolean;
+  onToggleHideAmounts: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
@@ -49,7 +52,7 @@ const TARGET_YEAR_PRESETS = [
   { label: '5年', days: 1825 }
 ];
 
-export function GearSection({ onToast }: GearSectionProps) {
+export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearSectionProps) {
   const items =
     useLiveQuery(
       () => db.gearItems.toArray().then((list) => list.sort((a, b) => b.updatedAt - a.updatedAt)),
@@ -323,9 +326,12 @@ export function GearSection({ onToast }: GearSectionProps) {
       <div className="rounded-2xl bg-gradient-to-br from-indigo-600 via-blue-600 to-sky-600 text-white p-4 shadow-sm space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <div className="text-xs text-blue-100">在役装备总投入（{overview.activeCount} 件）</div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-blue-100">在役装备总投入（{overview.activeCount} 件）</span>
+              <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
+            </div>
             <div className="text-2xl font-extrabold tabular-nums mt-0.5">
-              {formatMoney(overview.activeTotalInvestedCents)}
+              {maskAmount(formatMoney(overview.activeTotalInvestedCents), hideAmounts)}
             </div>
           </div>
           <button
@@ -342,20 +348,20 @@ export function GearSection({ onToast }: GearSectionProps) {
           <div>
             <div className="text-[10px] text-blue-100">在役合计日均</div>
             <div className="text-sm font-extrabold tabular-nums mt-0.5">
-              {formatMoney(overview.activeDailyCostCents)}
-              <span className="text-[10px] font-normal text-blue-100">/天</span>
+              {maskAmount(formatMoney(overview.activeDailyCostCents), hideAmounts)}
+              {!hideAmounts && <span className="text-[10px] font-normal text-blue-100">/天</span>}
             </div>
           </div>
           <div>
             <div className="text-[10px] text-blue-100">全部累计投入</div>
             <div className="text-sm font-extrabold tabular-nums mt-0.5">
-              {formatMoney(overview.allTotalInvestedCents, { compact: true })}
+              {maskAmount(formatMoney(overview.allTotalInvestedCents, { compact: true }), hideAmounts)}
             </div>
           </div>
           <div>
             <div className="text-[10px] text-blue-100">二手累计回血</div>
             <div className="text-sm font-extrabold text-emerald-200 tabular-nums mt-0.5">
-              {formatMoney(overview.totalResaleRecoveredCents, { compact: true })}
+              {maskAmount(formatMoney(overview.totalResaleRecoveredCents, { compact: true }), hideAmounts)}
             </div>
           </div>
         </div>

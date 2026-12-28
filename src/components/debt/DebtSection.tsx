@@ -7,14 +7,19 @@ import { addDebtRepayment, createDebt, deleteDebt, deleteDebtRepayment } from '.
 import { daysBetween, getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 interface DebtSectionProps {
+  hideAmounts: boolean;
+  onToggleHideAmounts: () => void;
   selectedDebtIdExternal?: string | null;
   onClearExternalDebt?: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
 export function DebtSection({
+  hideAmounts,
+  onToggleHideAmounts,
   selectedDebtIdExternal,
   onClearExternalDebt,
   onToast
@@ -185,8 +190,13 @@ export function DebtSection({
       <div className="rounded-2xl bg-gradient-to-br from-slate-800 to-slate-900 dark:from-slate-800 dark:to-slate-950 text-white p-4 shadow-sm">
         <div className="flex items-center justify-between mb-3">
           <div>
-            <div className="text-xs text-slate-300">净借贷差额（应收 - 应付）</div>
-            <div className="text-2xl font-bold tabular-nums mt-0.5">{formatMoney(summary.net, { showSign: true })}</div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-slate-300">净借贷差额（应收 - 应付）</span>
+              <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
+            </div>
+            <div className="text-2xl font-bold tabular-nums mt-0.5">
+              {maskAmount(formatMoney(summary.net, { showSign: true }), hideAmounts)}
+            </div>
           </div>
           <button
             type="button"
@@ -201,13 +211,13 @@ export function DebtSection({
           <div>
             <div className="text-[11px] text-slate-300">待收回（他人欠我）</div>
             <div className="text-base font-bold text-emerald-300 tabular-nums mt-0.5">
-              {formatMoney(summary.receivable)}
+              {maskAmount(formatMoney(summary.receivable), hideAmounts)}
             </div>
           </div>
           <div>
             <div className="text-[11px] text-slate-300">待归还（我欠他人）</div>
             <div className="text-base font-bold text-rose-300 tabular-nums mt-0.5">
-              {formatMoney(summary.payable)}
+              {maskAmount(formatMoney(summary.payable), hideAmounts)}
             </div>
           </div>
         </div>

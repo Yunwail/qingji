@@ -34,12 +34,19 @@ import { buildCategoryTree } from '../../services/catalogService';
 import { getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 interface ConsumableSectionProps {
+  hideAmounts: boolean;
+  onToggleHideAmounts: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
-export function ConsumableSection({ onToast }: ConsumableSectionProps) {
+export function ConsumableSection({
+  hideAmounts,
+  onToggleHideAmounts,
+  onToast
+}: ConsumableSectionProps) {
   const items =
     useLiveQuery(
       () => db.consumables.toArray().then((l) => l.sort((a, b) => b.updatedAt - a.updatedAt)),
@@ -254,10 +261,13 @@ export function ConsumableSection({ onToast }: ConsumableSectionProps) {
       <div className="rounded-2xl bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 text-white p-4 shadow-sm space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <div className="text-xs text-amber-100">使用中消耗品日均总摊销</div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-amber-100">使用中消耗品日均总摊销</span>
+              <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
+            </div>
             <div className="text-2xl font-extrabold tabular-nums mt-0.5">
-              {formatMoney(overview.activeDailyBurnCents)}
-              <span className="text-xs font-medium text-amber-100 ml-1">/ 天</span>
+              {maskAmount(formatMoney(overview.activeDailyBurnCents), hideAmounts)}
+              {!hideAmounts && <span className="text-xs font-medium text-amber-100 ml-1">/ 天</span>}
             </div>
           </div>
           <button
@@ -274,7 +284,7 @@ export function ConsumableSection({ onToast }: ConsumableSectionProps) {
           <div>
             <div className="text-[10px] text-amber-100">使用中总价</div>
             <div className="font-bold tabular-nums mt-0.5">
-              {formatMoney(overview.inUseTotalValueCents, { compact: true })}
+              {maskAmount(formatMoney(overview.inUseTotalValueCents, { compact: true }), hideAmounts)}
             </div>
           </div>
           <div>

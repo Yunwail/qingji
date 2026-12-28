@@ -10,6 +10,7 @@ import { isPendingReimbursement } from '../services/reimburseService';
 import { getLocalDateString } from '../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../utils/money';
 import { DynamicIcon } from '../components/common/DynamicIcon';
+import { maskAmount, PrivacyEyeButton } from '../components/common/PrivacyEyeButton';
 import { DebtSection } from '../components/debt/DebtSection';
 import { ReimburseSection } from '../components/reimburse/ReimburseSection';
 import { ConsumableSection } from '../components/consumable/ConsumableSection';
@@ -21,6 +22,8 @@ export type AssetsSubTab = 'accounts' | 'debts' | 'reimburse' | 'items';
 interface AssetsPageProps {
   activeSubTab: AssetsSubTab;
   onChangeSubTab: (tab: AssetsSubTab) => void;
+  hideAmounts: boolean;
+  onToggleHideAmounts: () => void;
   selectedDebtIdExternal?: string | null;
   onClearExternalDebt?: () => void;
   highlightedReimburseTxId?: string | null;
@@ -48,6 +51,8 @@ const SUBTYPE_DEFAULTS: Record<AccountSubType, { label: string; icon: string; co
 export function AssetsPage({
   activeSubTab,
   onChangeSubTab,
+  hideAmounts,
+  onToggleHideAmounts,
   selectedDebtIdExternal,
   onClearExternalDebt,
   highlightedReimburseTxId,
@@ -240,12 +245,16 @@ export function AssetsPage({
 
       {activeSubTab === 'debts' ? (
         <DebtSection
+          hideAmounts={hideAmounts}
+          onToggleHideAmounts={onToggleHideAmounts}
           selectedDebtIdExternal={selectedDebtIdExternal}
           onClearExternalDebt={onClearExternalDebt}
           onToast={onToast}
         />
       ) : activeSubTab === 'reimburse' ? (
         <ReimburseSection
+          hideAmounts={hideAmounts}
+          onToggleHideAmounts={onToggleHideAmounts}
           highlightedTxId={highlightedReimburseTxId}
           onClearHighlightedTx={onClearHighlightedReimburseTx}
           onQuickAddReimburse={onQuickAddReimburse}
@@ -300,9 +309,17 @@ export function AssetsPage({
           </div>
 
           {itemsSubView === 'gear' ? (
-            <GearSection onToast={onToast} />
+            <GearSection
+              hideAmounts={hideAmounts}
+              onToggleHideAmounts={onToggleHideAmounts}
+              onToast={onToast}
+            />
           ) : (
-            <ConsumableSection onToast={onToast} />
+            <ConsumableSection
+              hideAmounts={hideAmounts}
+              onToggleHideAmounts={onToggleHideAmounts}
+              onToast={onToast}
+            />
           )}
         </div>
       ) : (
@@ -311,11 +328,14 @@ export function AssetsPage({
           <div className="rounded-3xl bg-gradient-to-br from-slate-800 via-slate-900 to-slate-950 text-white p-5 shadow-md space-y-4">
             <div className="flex items-start justify-between">
               <div>
-                <div className="text-xs text-slate-300">
-                  净资产{includeDebts ? '（含借贷应收应付）' : '（仅账户）'}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-slate-300">
+                    净资产{includeDebts ? '（含借贷应收应付）' : '（仅账户）'}
+                  </span>
+                  <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
                 </div>
                 <div className="text-3xl font-extrabold tabular-nums mt-1">
-                  {formatMoney(netWorth.netWorthCents)}
+                  {maskAmount(formatMoney(netWorth.netWorthCents), hideAmounts)}
                 </div>
               </div>
               <div className="flex gap-1.5">
@@ -342,13 +362,13 @@ export function AssetsPage({
               <div>
                 <div className="text-[11px] text-slate-300">总资产</div>
                 <div className="text-base font-bold text-emerald-300 tabular-nums mt-0.5">
-                  {formatMoney(netWorth.totalAssetsCents)}
+                  {maskAmount(formatMoney(netWorth.totalAssetsCents), hideAmounts)}
                 </div>
               </div>
               <div>
                 <div className="text-[11px] text-slate-300">总负债</div>
                 <div className="text-base font-bold text-rose-300 tabular-nums mt-0.5">
-                  {formatMoney(netWorth.totalLiabilitiesCents)}
+                  {maskAmount(formatMoney(netWorth.totalLiabilitiesCents), hideAmounts)}
                 </div>
               </div>
             </div>
@@ -414,7 +434,7 @@ export function AssetsPage({
                         bal < 0 ? 'text-rose-500' : 'text-slate-900 dark:text-white'
                       }`}
                     >
-                      {formatMoney(bal)}
+                      {maskAmount(formatMoney(bal), hideAmounts)}
                     </div>
                   </div>
                 </div>

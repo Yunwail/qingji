@@ -156,6 +156,7 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 export interface AppPreferences {
   theme: ThemeMode;
   includeDebtsInNetWorth: boolean;
+  hideAmounts?: boolean;
   lastBackupAt: number | null;
   lastBackupTxCount: number;
 }

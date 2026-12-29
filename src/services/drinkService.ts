@@ -965,6 +965,54 @@ export function computeDrinkPeriodSummary(
   };
 }
 
+export interface DailyCaffeinePoint {
+  date: string;
+  label: string;
+  caffeineMg: number;
+  count: number;
+  volumeMl: number;
+}
+
+/**
+ * 计算近 N 天（如 14 天 / 30 天）每日咖啡因摄入柱状分布数据。
+ */
+export function computeDailyCaffeineTrend(
+  logs: DrinkLog[],
+  rangeDays: number,
+  todayStr: string = getLocalDateString()
+): DailyCaffeinePoint[] {
+  const days = Math.max(1, Math.min(90, Math.round(rangeDays)));
+  const startDate = addDaysToDateString(todayStr, -(days - 1));
+  const map = new Map<string, { caffeineMg: number; count: number; volumeMl: number }>();
+
+  for (let i = 0; i < days; i += 1) {
+    const d = addDaysToDateString(startDate, i);
+    map.set(d, { caffeineMg: 0, count: 0, volumeMl: 0 });
+  }
+
+  for (const log of logs) {
+    const bucket = map.get(log.date);
+    if (!bucket) continue;
+    bucket.caffeineMg += log.caffeineMg;
+    bucket.count += 1;
+    bucket.volumeMl += log.volumeMl;
+  }
+
+  const points: DailyCaffeinePoint[] = [];
+  for (let i = 0; i < days; i += 1) {
+    const d = addDaysToDateString(startDate, i);
+    const b = map.get(d)!;
+    points.push({
+      date: d,
+      label: `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`,
+      caffeineMg: Math.round(b.caffeineMg),
+      count: b.count,
+      volumeMl: Math.round(b.volumeMl)
+    });
+  }
+  return points;
+}
+
 /**
  * 动态生成「常喝快点」4 个快捷预设：优先按用户历史饮用频次提取，不足用默认 featured 补齐。
  */

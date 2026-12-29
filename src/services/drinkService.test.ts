@@ -3,6 +3,7 @@ import { ensureDatabaseInitialized, QingJiDB } from '../db/database';
 import {
   buildConsumedTimestamp,
   computeCaffeineRealtimeSnapshot,
+  computeDailyCaffeineTrend,
   computeDrinkPeriodSummary,
   computeSingleDoseCaffeineMg,
   createDrinkLog,
@@ -118,6 +119,12 @@ describe('drinkService 饮料摄入与咖啡因药代动力学引擎', () => {
     expect(stats.totalCaffeineMg).toBe(230);
     expect(stats.totalSpendCents).toBe(1340);
     expect(stats.centsPer100MgCaffeine).toBe(Math.round((1340 / 230) * 100));
+
+    const daily14 = computeDailyCaffeineTrend(logs, 14, '2026-12-29');
+    expect(daily14).toHaveLength(14);
+    expect(daily14[13].date).toBe('2026-12-29');
+    expect(daily14[13].caffeineMg).toBe(230);
+    expect(daily14[13].count).toBe(2);
 
     await deleteDrinkLog(log2.id, testDb);
     expect(await testDb.drinkLogs.count()).toBe(1);

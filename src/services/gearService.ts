@@ -213,6 +213,8 @@ export interface CreateGearInput {
   note?: string;
   /** 是否同步记一笔消费账单（老装备补录默认关闭，避免破坏现有账户余额） */
   syncTransaction?: boolean;
+  /** 若调用方（如 AI 快记）已创建关联交易，直接绑定该 ID 避免重复入账 */
+  existingTransactionId?: string;
   accountId?: string;
   expenseCategoryId?: string;
 }
@@ -230,8 +232,8 @@ export async function createGearItem(input: CreateGearInput, targetDb: QingJiDB 
     throw new Error('质保截止日期格式不正确');
   }
 
-  let transactionId: string | undefined;
-  if (input.syncTransaction) {
+  let transactionId: string | undefined = input.existingTransactionId;
+  if (!transactionId && input.syncTransaction) {
     if (!input.accountId) throw new Error('同步记账时请选择付款账户');
     const tx = await createTransaction(
       {

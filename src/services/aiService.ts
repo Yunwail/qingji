@@ -1,14 +1,26 @@
 import { z } from 'zod';
-import type { Account, AIConfig, AIDraftItem, Category } from '../types';
+import type {
+  Account,
+  AIConfig,
+  AIDraftItem,
+  AIDraftLinkAction,
+  Category,
+  Debt,
+  DrinkCategory,
+  ReimburseStage
+} from '../types';
 import {
   addDaysToDateString,
   getLocalDateString,
+  getLocalTimeString,
   getWeekdayLabel,
   isValidDateString
 } from '../utils/date';
 import { parseAmountToCents } from '../utils/money';
-import { generateId } from './ledgerService';
+import { generateId, normalizeTransactionTags } from './ledgerService';
 import { matchCategoryByText } from './importExportService';
+import { REIMBURSE_CATEGORY_ID } from './reimburseService';
+import { DRINK_PRESETS } from './drinkService';
 
 export interface AIPreset {
   id: string;
@@ -62,9 +74,40 @@ export const AI_PRESETS: AIPreset[] = [
   }
 ];
 
+const RawDrinkInfoSchema = z
+  .object({
+    name: z.string().min(1),
+    brand: z.string().optional().nullable(),
+    category: z.enum(['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free']).optional(),
+    caffeineMg: z.number().nonnegative().optional(),
+    volumeMl: z.number().nonnegative().optional()
+  })
+  .optional()
+  .nullable();
+
+const RawGearInfoSchema = z
+  .object({
+    name: z.string().min(1),
+    categoryLabel: z.string().optional().nullable()
+  })
+  .optional()
+  .nullable();
+
+const RawConsumableInfoSchema = z
+  .object({
+    name: z.string().min(1),
+    categoryLabel: z.string().optional().nullable(),
+    trackingMode: z.enum(['daily', 'usage']).optional(),
+    totalUnits: z.number().int().positive().optional().nullable()
+  })
+  .optional()
+  .nullable();
+
 const RawAIItemSchema = z.object({
-  kind: z.enum(['expense', 'income', 'transfer', 'refund', 'lend', 'borrow']).default('expense'),
-  amount: z.union([z.number(), z.string()]),
+  kind: z
+    .enum(['expense', 'income', 'transfer', 'refund', 'lend', 'borrow', 'repay_in', 'repay_out', 'drink'])
+    .default('expense'),
+  amount: z.union([z.number(), z.string()]).optional().default(0),
   date: z.string().optional(),
   time: z.string().optional(),
   categoryId: z.string().optional().nullable(),
@@ -74,7 +117,15 @@ const RawAIItemSchema = z.object({
   toAccountId: z.string().optional().nullable(),
   toAccountName: z.string().optional().nullable(),
   person: z.string().optional().nullable(),
+  debtId: z.string().optional().nullable(),
+  interest: z.union([z.number(), z.string()]).optional().nullable(),
   dueDate: z.string().optional().nullable(),
+  reimburseStage: z.enum(['unbilled', 'waiting_invoice', 'submitted']).optional().nullable(),
+  tags: z.array(z.string()).optional().nullable(),
+  linkAction: z.enum(['none', 'drink', 'gear', 'consumable']).optional().nullable(),
+  drinkInfo: RawDrinkInfoSchema,
+  gearInfo: RawGearInfoSchema,
+  consumableInfo: RawConsumableInfoSchema,
   note: z.string().optional().nullable(),
   confidence: z.enum(['high', 'medium', 'low']).optional()
 });
@@ -116,7 +167,16 @@ function resolveCategoryId(
   note: string,
   categories: Category[]
 ): string | undefined {
-  if (kind === 'transfer' || kind === 'lend' || kind === 'borrow') return undefined;
+  if (
+    kind === 'transfer' ||
+    kind === 'lend' ||
+    kind === 'borrow' ||
+    kind === 'repay_in' ||
+    kind === 'repay_out' ||
+    kind === 'drink'
+  ) {
+    return undefined;
+  }
   const targetType = kind === 'income' ? 'income' : 'expense';
   const active = categories.filter((c) => !c.isArchived && !c.isSystem && c.type === targetType);
 
@@ -134,13 +194,180 @@ function resolveCategoryId(
 }
 
 /**
- * 清洗模型返回的脏文本（剥离 Markdown code fence / 前后解释性文字），并通过 Zod 严格校验为合法草稿。
+ * 从中文短句中智能匹配饮品预设（支持无糖可乐、瑞幸、霸王茶姬、星巴克、东方树叶、红牛等 50+ 饮品）。
+ */
+export function matchDrinkFromText(text: string): NonNullable<AIDraftItem['drinkInfo']> | null {
+  const s = text.trim();
+  if (!s) return null;
+
+  const customRules: Array<{
+    re: RegExp;
+    presetId?: string;
+    fallback?: NonNullable<AIDraftItem['drinkInfo']>;
+  }> = [
+    { re: /百事.*无糖|无糖.*百事/, presetId: 'preset_pepsi_zero_500' },
+    { re: /无糖可乐|零度可乐|无糖可口可乐|可口可乐无糖/, presetId: 'preset_coke_zero_500' },
+    { re: /罐装.*可乐|可乐.*罐|330.*可乐/, presetId: 'preset_coke_zero_330' },
+    { re: /可口可乐|百事可乐|可乐/, presetId: 'preset_coke_classic_500' },
+    { re: /无糖雪碧|雪碧|芬达/, presetId: 'preset_sprite_zero_500' },
+    { re: /元气森林/, presetId: 'preset_genki_480' },
+    { re: /维他柠檬茶/, presetId: 'preset_vita_lemon_500' },
+    { re: /冰红茶/, presetId: 'preset_iced_black_tea_500' },
+    { re: /外星人电解质|电解质水/, presetId: 'preset_alien_electrolyte_500' },
+    { re: /脉动|宝矿力/, presetId: 'preset_mizone_500' },
+    { re: /橙\s*c\s*美式|橙C/i, presetId: 'preset_luckin_orange_c' },
+    { re: /生椰拿铁/, presetId: 'preset_luckin_coconut_latte' },
+    { re: /瑞幸.*美式|冰美式|热美式|美式咖啡|美式/, presetId: 'preset_luckin_americano' },
+    { re: /星巴克.*冷萃|冷萃/, presetId: 'preset_sbux_coldbrew' },
+    { re: /星巴克.*拿铁/, presetId: 'preset_sbux_latte_grande' },
+    { re: /星巴克.*美式/, presetId: 'preset_sbux_americano_grande' },
+    { re: /库迪.*美式/, presetId: 'preset_cotti_americano' },
+    { re: /库迪/, presetId: 'preset_cotti_latte' },
+    { re: /manner.*美式/i, presetId: 'preset_manner_americano' },
+    { re: /manner/i, presetId: 'preset_manner_latte' },
+    { re: /幸运咖/, presetId: 'preset_luckycup_americano' },
+    { re: /挂耳|手冲/, presetId: 'preset_pourover_drip' },
+    { re: /冻干|速溶/, presetId: 'preset_instant_coffee' },
+    { re: /浓缩|espresso/i, presetId: 'preset_espresso_double' },
+    { re: /拿铁|卡布奇诺|澳白|摩卡|咖啡/, presetId: 'preset_luckin_coconut_latte' },
+    { re: /伯牙绝弦|霸王茶姬/, presetId: 'preset_chagee_boya_m' },
+    { re: /茉莉奶白/, presetId: 'preset_molly_tea' },
+    { re: /轻轻茉莉/, presetId: 'preset_luckin_jasmine_tea' },
+    { re: /喜茶/, presetId: 'preset_heytea_boba' },
+    { re: /蜜雪.*柠檬水|冰鲜柠檬水/, presetId: 'preset_mixue_lemon' },
+    { re: /蜜雪/, presetId: 'preset_mixue_milktea' },
+    { re: /茶百道/, presetId: 'preset_chapanda_taro' },
+    { re: /古茗/, presetId: 'preset_goodme_light' },
+    { re: /奈雪/, presetId: 'preset_nayuki_lemon' },
+    { re: /柠檬茶|鸭屎香/, presetId: 'preset_linlee_lemon' },
+    { re: /轻乳茶|奶茶|波波茶|芝士茶/, presetId: 'preset_chagee_boya_m' },
+    { re: /东方树叶.*900|大瓶东方树叶/, presetId: 'preset_oriental_leaf_900' },
+    { re: /东方树叶/, presetId: 'preset_oriental_leaf_500' },
+    { re: /三得利.*乌龙|乌龙茶/, presetId: 'preset_suntory_oolong_500' },
+    { re: /茶π|茉莉蜜茶/, presetId: 'preset_tea_pi_500' },
+    { re: /红牛/, presetId: 'preset_redbull_250' },
+    { re: /东鹏/, presetId: 'preset_dongpeng_500' },
+    { re: /魔爪|monster/i, presetId: 'preset_monster_330' },
+    { re: /战马|乐虎/, presetId: 'preset_warhorse_310' },
+    { re: /椰子水/, presetId: 'preset_coconut_water' }
+  ];
+
+  for (const rule of customRules) {
+    if (rule.re.test(s)) {
+      if (rule.presetId) {
+        const preset = DRINK_PRESETS.find((p) => p.id === rule.presetId);
+        if (preset) {
+          return {
+            name: preset.name,
+            brand: preset.brand,
+            category: preset.category,
+            caffeineMg: preset.caffeineMg,
+            volumeMl: preset.volumeMl
+          };
+        }
+      }
+      if (rule.fallback) return rule.fallback;
+    }
+  }
+  return null;
+}
+
+function detectReimburseStage(text: string): ReimburseStage {
+  if (/已提交|交财务|已交报销|等打款/.test(text)) return 'submitted';
+  if (/等开票|等待开票|已申请开票|开票中/.test(text)) return 'waiting_invoice';
+  return 'unbilled';
+}
+
+function detectGearInfo(text: string, amountCents: number): NonNullable<AIDraftItem['gearInfo']> | null {
+  const explicit = /装备|耐用品|记入装备|入装备/.test(text);
+  const rules: Array<{ re: RegExp; categoryLabel: string }> = [
+    { re: /手机|mate|iphone|ipad|平板|手表|watch|耳机|airpods|充电宝/i, categoryLabel: '数码手机' },
+    { re: /笔记本|电脑|显示器|键盘|鼠标|显卡|硬盘|固态|路由器|拓展坞|macbook/i, categoryLabel: '电脑办公' },
+    { re: /自行车|公路车|山地车|头盔|码表|骑行/, categoryLabel: '自行车/骑行' },
+    { re: /相机|镜头|云台|三脚架|无人机|gopro/i, categoryLabel: '摄影器材' },
+    { re: /switch|ps5|xbox|手柄|音响|音箱|投影仪/i, categoryLabel: '影音游戏' },
+    { re: /制冰机|咖啡机|吹风机|剃须刀|电动牙刷|风扇|除湿机|加湿器|台灯/, categoryLabel: '家电家具' }
+  ];
+
+  for (const r of rules) {
+    if (r.re.test(text) && (explicit || amountCents >= 10_000)) {
+      const cleaned = text
+        .replace(/(今天|昨天|前天|买了?|购入|花了?|支付宝|微信|银行卡|校园卡|记入装备|入装备|装备|#\S+)/g, '')
+        .replace(/\d+(?:\.\d{1,2})?\s*(?:元|块|块钱)?/g, '')
+        .trim();
+      return {
+        name: cleaned.slice(0, 24) || text.slice(0, 24),
+        categoryLabel: r.categoryLabel
+      };
+    }
+  }
+  if (explicit) {
+    return { name: text.slice(0, 24), categoryLabel: '数码手机' };
+  }
+  return null;
+}
+
+function detectConsumableInfo(text: string): NonNullable<AIDraftItem['consumableInfo']> | null {
+  const explicit = /消耗品|记入消耗品|入消耗品/.test(text);
+  const rules: Array<{ re: RegExp; categoryLabel: string; trackingMode: 'daily' | 'usage' }> = [
+    { re: /洗面奶|洁面|面霜|防晒|水乳|精华|护肤|唇膏|护手霜|洗发水|沐浴露|发膜/, categoryLabel: '护肤洗护', trackingMode: 'daily' },
+    { re: /隐形眼镜|日抛|月抛|护理液|牙刷头|刷头|滤芯|剃须刀头/, categoryLabel: '日用替芯', trackingMode: 'usage' },
+    { re: /洗衣液|洗衣凝珠|牙膏|卫生纸|抽纸|卷纸|湿巾|垃圾袋|洗洁精/, categoryLabel: '生活日用', trackingMode: 'daily' },
+    { re: /蛋白粉|鱼油|维生素|叶黄素|补剂|保健品/, categoryLabel: '营养补剂', trackingMode: 'usage' },
+    { re: /猫砂|猫粮|狗粮|罐头/, categoryLabel: '宠物消耗', trackingMode: 'daily' }
+  ];
+
+  for (const r of rules) {
+    if (r.re.test(text)) {
+      const cleaned = text
+        .replace(/(今天|昨天|前天|买了?|一瓶|一盒|一箱|花了?|支付宝|微信|银行卡|校园卡|记入消耗品|入消耗品|消耗品|#\S+)/g, '')
+        .replace(/\d+(?:\.\d{1,2})?\s*(?:元|块|块钱)?/g, '')
+        .trim();
+      return {
+        name: cleaned.slice(0, 24) || text.slice(0, 24),
+        categoryLabel: r.categoryLabel,
+        trackingMode: r.trackingMode
+      };
+    }
+  }
+  if (explicit) {
+    return { name: text.slice(0, 24), categoryLabel: '生活日用', trackingMode: 'daily' };
+  }
+  return null;
+}
+
+function matchActiveDebt(
+  debts: Debt[],
+  kind: 'repay_in' | 'repay_out',
+  debtId?: string | null,
+  person?: string | null
+): Debt | undefined {
+  const active = debts.filter((d) => d.status === 'active');
+  if (debtId) {
+    const exact = active.find((d) => d.id === debtId);
+    if (exact) return exact;
+  }
+  const desiredDir = kind === 'repay_in' ? 'lend' : 'borrow';
+  const dirPool = active.filter((d) => d.direction === desiredDir);
+  const p = (person ?? '').trim();
+  if (p) {
+    const exactPerson = dirPool.find((d) => d.person === p || d.person.includes(p) || p.includes(d.person));
+    if (exactPerson) return exactPerson;
+    const anyPerson = active.find((d) => d.person === p || d.person.includes(p) || p.includes(d.person));
+    if (anyPerson) return anyPerson;
+  }
+  return dirPool.length === 1 ? dirPool[0] : undefined;
+}
+
+/**
+ * 清洗模型返回的脏文本（剥离 Markdown code fence / 前后解释性文字），并通过 Zod 严格校验为合法全模块草稿。
  */
 export function sanitizeAndValidateAIJson(
   rawText: string,
   accounts: Account[],
   categories: Category[],
-  todayStr: string = getLocalDateString()
+  todayStr: string = getLocalDateString(),
+  debts: Debt[] = []
 ): AIDraftItem[] {
   const stripped = rawText
     .trim()
@@ -148,7 +375,6 @@ export function sanitizeAndValidateAIJson(
     .replace(/\s*```$/i, '')
     .trim();
 
-  // 尝试截取最外层 JSON 对象或数组
   let jsonCandidate = stripped;
   const objStart = stripped.indexOf('{');
   const arrStart = stripped.indexOf('[');
@@ -179,11 +405,15 @@ export function sanitizeAndValidateAIJson(
   for (const item of rawItems) {
     let amountCents = 0;
     try {
-      amountCents = Math.abs(parseAmountToCents(item.amount));
+      if (item.amount !== undefined && item.amount !== null && String(item.amount).trim() !== '') {
+        amountCents = Math.abs(parseAmountToCents(item.amount));
+      }
     } catch {
-      continue;
+      amountCents = 0;
     }
-    if (amountCents <= 0) continue;
+
+    // 除纯饮品(drink，可为 0 元免费自冲)外，其余类型必须金额 > 0
+    if (item.kind !== 'drink' && amountCents <= 0) continue;
 
     const warnings: string[] = [];
     let date = todayStr;
@@ -193,8 +423,11 @@ export function sanitizeAndValidateAIJson(
       warnings.push('日期格式已自动回退为今天，请核对');
     }
 
-    const note = (item.note ?? '').trim() || 'AI 识别记账';
-    const accountId = resolveAccountId(item.accountId, item.accountName, accounts, defaultAccountId);
+    const note = (item.note ?? '').trim() || item.drinkInfo?.name || 'AI 识别记账';
+    const accountId =
+      item.kind === 'drink'
+        ? null
+        : resolveAccountId(item.accountId, item.accountName, accounts, defaultAccountId);
     let toAccountId: string | null | undefined = undefined;
 
     if (item.kind === 'transfer') {
@@ -205,25 +438,109 @@ export function sanitizeAndValidateAIJson(
       }
     }
 
-    const categoryId = resolveCategoryId(item.kind, item.categoryId, item.categoryName, note, categories);
-    const person = item.person?.trim() || undefined;
-    if ((item.kind === 'lend' || item.kind === 'borrow') && !person) {
-      warnings.push('借贷缺少对方姓名，请补充');
+    let categoryId = resolveCategoryId(item.kind, item.categoryId, item.categoryName, note, categories);
+    let reimburseStage: ReimburseStage | undefined = item.reimburseStage ?? undefined;
+    if (item.kind === 'expense' && (categoryId === REIMBURSE_CATEGORY_ID || /待报销|垫付|报销/.test(note))) {
+      categoryId = REIMBURSE_CATEGORY_ID;
+      reimburseStage = reimburseStage ?? detectReimburseStage(note);
+    }
+
+    let person = item.person?.trim() || undefined;
+    let debtId: string | undefined;
+    let interestCents: number | undefined;
+    if (item.kind === 'lend' || item.kind === 'borrow') {
+      if (!person) warnings.push('借贷缺少对方姓名，请补充');
+    } else if (item.kind === 'repay_in' || item.kind === 'repay_out') {
+      const matched = matchActiveDebt(debts, item.kind, item.debtId, person);
+      if (matched) {
+        debtId = matched.id;
+        person = matched.person;
+      } else {
+        warnings.push('未匹配到进行中的借贷，请手动选择对应借贷');
+      }
+      if (item.interest !== undefined && item.interest !== null && String(item.interest).trim() !== '') {
+        try {
+          interestCents = Math.max(0, parseAmountToCents(item.interest));
+        } catch {
+          interestCents = undefined;
+        }
+      }
     }
 
     const dueDate = item.dueDate && isValidDateString(item.dueDate) ? item.dueDate : undefined;
+    const tags = normalizeTransactionTags(item.tags ?? undefined);
+
+    // 解析扩展联动（咖啡因饮品 / 装备资产 / 消耗品）
+    let drinkInfo: AIDraftItem['drinkInfo'] = item.drinkInfo
+      ? {
+          name: item.drinkInfo.name.trim(),
+          brand: item.drinkInfo.brand?.trim() || undefined,
+          category: (item.drinkInfo.category ?? 'coffee') as DrinkCategory,
+          caffeineMg: Math.max(0, Math.round(item.drinkInfo.caffeineMg ?? 0)),
+          volumeMl: Math.max(0, Math.round(item.drinkInfo.volumeMl ?? 450))
+        }
+      : undefined;
+
+    let gearInfo: AIDraftItem['gearInfo'] = item.gearInfo
+      ? {
+          name: item.gearInfo.name.trim(),
+          categoryLabel: item.gearInfo.categoryLabel?.trim() || '数码手机'
+        }
+      : undefined;
+
+    let consumableInfo: AIDraftItem['consumableInfo'] = item.consumableInfo
+      ? {
+          name: item.consumableInfo.name.trim(),
+          categoryLabel: item.consumableInfo.categoryLabel?.trim() || '生活日用',
+          trackingMode: item.consumableInfo.trackingMode ?? 'daily',
+          totalUnits: item.consumableInfo.totalUnits ?? undefined
+        }
+      : undefined;
+
+    let linkAction: AIDraftLinkAction = item.linkAction ?? 'none';
+    if (linkAction === 'none') {
+      if (item.kind === 'drink' || drinkInfo) linkAction = 'drink';
+      else if (gearInfo) linkAction = 'gear';
+      else if (consumableInfo) linkAction = 'consumable';
+    }
+
+    // 兜底自动补全（防止模型标了饮品消费但忘记填 drinkInfo）
+    if (item.kind === 'drink' && !drinkInfo) {
+      drinkInfo = matchDrinkFromText(note) ?? {
+        name: note,
+        category: 'coffee',
+        caffeineMg: 100,
+        volumeMl: 450
+      };
+      linkAction = 'drink';
+    } else if (item.kind === 'expense' && linkAction === 'none') {
+      const autoDrink = matchDrinkFromText(note);
+      if (autoDrink) {
+        drinkInfo = autoDrink;
+        linkAction = 'drink';
+        if (!item.categoryId) categoryId = 'cat_s_fun_drink';
+      }
+    }
 
     drafts.push({
       id: generateId('draft'),
       kind: item.kind,
       amountCents,
       date,
-      time: item.time,
+      time: item.time || (linkAction === 'drink' ? getLocalTimeString() : undefined),
       categoryId,
       accountId,
       toAccountId,
       person,
+      debtId,
+      interestCents,
       dueDate,
+      reimburseStage,
+      tags,
+      linkAction,
+      drinkInfo,
+      gearInfo,
+      consumableInfo,
       note,
       confidence: warnings.length > 0 ? 'low' : (item.confidence ?? 'high'),
       warning: warnings.length > 0 ? warnings.join('；') : undefined
@@ -234,14 +551,15 @@ export function sanitizeAndValidateAIJson(
 }
 
 /**
- * 离线中文自然语言规则解析器（用于断网或未配置 AI Key 时对文本输入兜底）。
- * 支持：多笔分句、相对日期（今天/昨天/前天/M月D日）、支出/收入/退款/转账/借出/借入与常见账户分类匹配。
+ * 离线中文自然语言全模块解析器：
+ * 支持账户、收支、退款、转账、借出/借入、借贷还款、待报销+三段进度、装备资产、消耗品、50+ 饮品咖啡因（含 0 元免费饮品）与 #标签。
  */
 export function parseChineseTextLocally(
   inputText: string,
   accounts: Account[],
   categories: Category[],
-  todayStr: string = getLocalDateString()
+  todayStr: string = getLocalDateString(),
+  debts: Debt[] = []
 ): AIDraftItem[] {
   const segments = inputText
     .split(/[\n;；。]+|(?<=[^\d])[,，](?=[^\d])/)
@@ -253,6 +571,10 @@ export function parseChineseTextLocally(
   const drafts: AIDraftItem[] = [];
 
   for (const seg of segments) {
+    // 提取 #标签
+    const tagMatches = Array.from(seg.matchAll(/#([^\s#，。,；;]+)/g)).map((m) => m[1]);
+    const tags = normalizeTransactionTags(tagMatches);
+
     // 提取日期
     let date = todayStr;
     if (seg.includes('大前天')) {
@@ -275,36 +597,98 @@ export function parseChineseTextLocally(
       }
     }
 
-    // 去除日期数字后再提取金额，避免把 "12月5日" 当成金额
+    const timeMatch = /(\d{1,2}:\d{2})/.exec(seg);
+    const extractedTime = timeMatch
+      ? timeMatch[1]
+          .split(':')
+          .map((p) => p.padStart(2, '0'))
+          .join(':')
+      : undefined;
+
+    // 去除日期、时间、容量(500ml/330ml)、咖啡因(150mg)及 #标签 数字后再提取金额
     const segWithoutDate = seg
+      .replace(/#[^\s#，。,；;]+/g, ' ')
       .replace(/\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?/g, ' ')
       .replace(/\d{1,2}月\d{1,2}[日号]?/g, ' ')
-      .replace(/\d{1,2}:\d{2}/g, ' ');
+      .replace(/\d{1,2}:\d{2}/g, ' ')
+      .replace(/\d+(?:\.\d+)?\s*(?:ml|ML|毫升|mg|MG|毫克|杯|瓶|罐|份)/g, ' ');
 
     const amountMatch =
-      /(?:[¥￥]|花了?|消费|付了?|支付|收入|赚了?|发了?|借给[^\d]{0,6}|借出[^\d]{0,6}|借入[^\d]{0,6}|借了?|退款|退了?|转账|转了?)\s*(\d+(?:\.\d{1,2})?)/.exec(
+      /(?:[¥￥]|花了?|消费|付了?|支付|收入|赚了?|发了?|借给[^\d]{0,6}|借出[^\d]{0,6}|借入[^\d]{0,6}|还我|还给[^\d]{0,6}|还了[^\d]{0,6}|收回[^\d]{0,6}|退款|退了?|转账|转了?)\s*(\d+(?:\.\d{1,2})?)/.exec(
         segWithoutDate
-      ) ?? /(\d+(?:\.\d{1,2})?)\s*(?:元|块|rmb|RMB|块钱)/.exec(segWithoutDate) ?? /(\d+(?:\.\d{1,2})?)/.exec(segWithoutDate);
+      ) ??
+      /(\d+(?:\.\d{1,2})?)\s*(?:元|块|rmb|RMB|块钱)/.exec(segWithoutDate) ??
+      /(\d+(?:\.\d{1,2})?)/.exec(segWithoutDate);
 
-    if (!amountMatch) continue;
+    const matchedDrink = matchDrinkFromText(seg);
 
     let amountCents = 0;
-    try {
-      amountCents = parseAmountToCents(amountMatch[1]);
-    } catch {
+    if (amountMatch) {
+      try {
+        amountCents = parseAmountToCents(amountMatch[1]);
+      } catch {
+        amountCents = 0;
+      }
+    }
+
+    // 如果没有金额，但明确提到了喝饮料/咖啡/可乐，直接生成纯饮品/咖啡因记录（0元）
+    if (amountCents <= 0) {
+      if (matchedDrink) {
+        drafts.push({
+          id: generateId('draft'),
+          kind: 'drink',
+          amountCents: 0,
+          date,
+          time: extractedTime ?? getLocalTimeString(),
+          accountId: null,
+          tags,
+          linkAction: 'drink',
+          drinkInfo: matchedDrink,
+          note: matchedDrink.name,
+          confidence: 'high'
+        });
+      }
       continue;
     }
-    if (amountCents <= 0) continue;
 
     // 识别交易类型
     let kind: AIDraftItem['kind'] = 'expense';
     let person: string | undefined;
+    let debtId: string | undefined;
     let warning: string | undefined;
+    let reimburseStage: ReimburseStage | undefined;
 
+    const repayInMatch =
+      /([\u4e00-\u9fa5A-Za-z]{1,6})还(?:给)?我|收回([\u4e00-\u9fa5A-Za-z]{1,6})(?:的)?(?:借款|欠款|钱)?/.exec(seg);
+    const repayOutMatch =
+      /(?:我)?还(?:给|了)([\u4e00-\u9fa5A-Za-z]{1,6})(?!信用卡|花呗)/.exec(seg);
     const lendMatch = /借(?:给|出给?)([\u4e00-\u9fa5A-Za-z]{1,6})/.exec(seg);
     const borrowMatch = /(?:向|找|跟)([\u4e00-\u9fa5A-Za-z]{1,6})借/.exec(seg);
 
-    if (lendMatch || /借出/.test(seg)) {
+    const isPendingReimburse = /待报销|帮导师|给导师|课题组|垫付|报销(?:未开票|等开票|等待开票|已提交)/.test(seg);
+    const isReimburseArrived = !isPendingReimburse && /报销到账|收到报销|报销打款|报销入账/.test(seg);
+
+    if (repayInMatch) {
+      kind = 'repay_in';
+      person = (repayInMatch[1] || repayInMatch[2])?.replace(/(昨天|今天|前天|刚刚|刚才)/g, '');
+      const matched = matchActiveDebt(debts, 'repay_in', undefined, person);
+      if (matched) {
+        debtId = matched.id;
+        person = matched.person;
+      } else {
+        warning = '未匹配到对应的借出记录，请手动选择借贷';
+      }
+    } else if (repayOutMatch && !/信用卡|花呗/.test(seg)) {
+      kind = 'repay_out';
+      person = repayOutMatch[1]?.replace(/(钱|借款|欠款).*$/, '');
+      const matched = matchActiveDebt(debts, 'repay_out', undefined, person);
+      if (matched) {
+        debtId = matched.id;
+        person = matched.person;
+      } else {
+        warning = '未匹配到对应的借入记录，请手动选择借贷';
+      }
+    } else if (lendMatch || /借出/.test(seg)) {
       kind = 'lend';
       person = lendMatch?.[1]?.replace(/(花|了|走|钱|微信|支付宝|银行卡|现金).*$/, '');
       if (!person) warning = '请补充借出对象姓名';
@@ -317,7 +701,7 @@ export function parseChineseTextLocally(
     } else if (/转到|转入|转账|还信用卡|还花呗/.test(seg)) {
       kind = 'transfer';
       warning = '请核对转出和转入账户';
-    } else if (/工资|发薪|奖金|兼职|理财收益|收红包|收入|入账|赚了|报销/.test(seg)) {
+    } else if (isReimburseArrived || (!isPendingReimburse && /工资|发薪|奖金|兼职|理财收益|收红包|收入|入账|赚了|津贴|助学金|奖学金/.test(seg))) {
       kind = 'income';
     }
 
@@ -341,23 +725,72 @@ export function parseChineseTextLocally(
       accountId = matchedAccounts[0].id;
     }
 
-    const categoryId =
-      kind === 'transfer' || kind === 'lend' || kind === 'borrow'
+    let categoryId =
+      kind === 'transfer' || kind === 'lend' || kind === 'borrow' || kind === 'repay_in' || kind === 'repay_out'
         ? undefined
-        : matchCategoryByText(seg, kind === 'income' ? 'income' : 'expense', categories);
+        : isPendingReimburse
+          ? REIMBURSE_CATEGORY_ID
+          : matchCategoryByText(seg, kind === 'income' ? 'income' : 'expense', categories);
+
+    if (kind === 'expense' && (categoryId === REIMBURSE_CATEGORY_ID || isPendingReimburse)) {
+      categoryId = REIMBURSE_CATEGORY_ID;
+      reimburseStage = detectReimburseStage(seg);
+    }
+
+    // 智能检测扩展联动（饮品咖啡因 / 装备资产 / 消耗品）
+    let linkAction: AIDraftLinkAction = 'none';
+    let drinkInfo: AIDraftItem['drinkInfo'];
+    let gearInfo: AIDraftItem['gearInfo'];
+    let consumableInfo: AIDraftItem['consumableInfo'];
+
+    if (kind === 'expense') {
+      if (matchedDrink) {
+        linkAction = 'drink';
+        drinkInfo = matchedDrink;
+        if (!isPendingReimburse) categoryId = 'cat_s_fun_drink';
+      } else {
+        const gear = detectGearInfo(seg, amountCents);
+        const cons = detectConsumableInfo(seg);
+        if (cons && /消耗品/.test(seg)) {
+          linkAction = 'consumable';
+          consumableInfo = cons;
+        } else if (gear) {
+          linkAction = 'gear';
+          gearInfo = gear;
+        } else if (cons) {
+          linkAction = 'consumable';
+          consumableInfo = cons;
+        }
+      }
+    }
+
+    const cleanNote = seg.replace(/#[^\s#，。,；;]+/g, '').trim().slice(0, 80) || seg.slice(0, 80);
 
     drafts.push({
       id: generateId('draft'),
       kind,
       amountCents,
       date,
+      time: extractedTime ?? (linkAction === 'drink' ? getLocalTimeString() : undefined),
       categoryId,
       accountId,
       toAccountId,
       person,
-      note: seg.slice(0, 80),
-      confidence: kind === 'lend' || kind === 'borrow' || kind === 'transfer' ? 'low' : 'medium',
-      warning: warning ?? (kind === 'lend' || kind === 'borrow' ? '离线规则识别借贷，请核对对方与账户' : undefined)
+      debtId,
+      reimburseStage,
+      tags,
+      linkAction,
+      drinkInfo,
+      gearInfo,
+      consumableInfo,
+      note: cleanNote,
+      confidence:
+        kind === 'lend' || kind === 'borrow' || kind === 'repay_in' || kind === 'repay_out' || kind === 'transfer'
+          ? 'low'
+          : 'medium',
+      warning:
+        warning ??
+        (kind === 'lend' || kind === 'borrow' ? '离线规则识别借贷，请核对对方与账户' : undefined)
     });
   }
 
@@ -384,7 +817,6 @@ export async function compressImageForAI(file: File): Promise<string> {
     let targetH = h;
 
     if (h / Math.max(w, 1) > 2.5) {
-      // 鸿蒙/手机长截图策略：优先保证文字宽度清晰
       if (targetW > 1080) {
         const ratio = 1080 / targetW;
         targetW = 1080;
@@ -418,7 +850,12 @@ export async function compressImageForAI(file: File): Promise<string> {
   }
 }
 
-function buildSystemPrompt(accounts: Account[], categories: Category[], todayStr: string): string {
+function buildSystemPrompt(
+  accounts: Account[],
+  categories: Category[],
+  todayStr: string,
+  debts: Debt[] = []
+): string {
   const weekday = getWeekdayLabel(todayStr);
   const accList = accounts
     .filter((a) => !a.isArchived)
@@ -438,15 +875,29 @@ function buildSystemPrompt(accounts: Account[], categories: Category[], todayStr
     .filter((c) => !c.isArchived && !c.isSystem && c.type === 'income' && !parentIds.has(c.id))
     .map(formatLeaf)
     .join(', ');
+  const activeDebtsText = debts
+    .filter((d) => d.status === 'active')
+    .map(
+      (d) =>
+        `${d.id}:${d.direction === 'lend' ? '借出' : '借入'}:${d.person}:未结¥${((d.principalCents - d.settledPrincipalCents) / 100).toFixed(2)}`
+    )
+    .join(', ');
 
   return [
-    `你是个人记账结构化提取助手。当前本地日期是 ${todayStr}（${weekday}）。`,
+    `你是个人全功能记账与生活量化提取助手。当前本地日期是 ${todayStr}（${weekday}），当前时间 ${getLocalTimeString()}。`,
     `可用账户(id:名称): ${accList}`,
     `可用支出二级分类(id:一级/二级): ${expCats}`,
     `可用收入二级分类(id:一级/二级): ${incCats}`,
-    '请从用户输入（文本或账单/小票图片）中提取所有记账条目，只输出严格 JSON，格式为：',
-    '{"items":[{"kind":"expense|income|transfer|refund|lend|borrow","amount":12.50,"date":"YYYY-MM-DD","time":"HH:mm","categoryId":"匹配id","accountId":"匹配id","toAccountId":"转账目标id","person":"借贷对方姓名","dueDate":"YYYY-MM-DD","note":"简短备注","confidence":"high|medium|low"}]}',
-    '规则：1) amount 为正数（单位元）；2) 借钱给别人用 lend，向别人借钱用 borrow；3) 退款用 refund 并匹配原支出分类；4) 未提及日期则填今天；5) 不要输出任何解释或多余文字。'
+    `进行中的借贷(id:方向:对方:未结金额): ${activeDebtsText || '无'}`,
+    '请从用户输入（文本或账单/小票图片）中提取所有条目，并智能识别跨模块联动（账户/转账、借贷与还款、待报销及开票进度、装备资产、消耗品、饮料咖啡因摄入、#标签）。只输出严格 JSON：',
+    '{"items":[{"kind":"expense|income|transfer|refund|lend|borrow|repay_in|repay_out|drink","amount":12.50,"date":"YYYY-MM-DD","time":"HH:mm","categoryId":"匹配id","accountId":"匹配id","toAccountId":"转账目标id","person":"对方姓名","debtId":"匹配借贷id","interest":0,"dueDate":"YYYY-MM-DD","reimburseStage":"unbilled|waiting_invoice|submitted","tags":["标签"],"linkAction":"none|drink|gear|consumable","drinkInfo":{"name":"无糖可口可乐 (500ml)","category":"soda_bottled|coffee|milk_tea|tea|energy|caffeine_free","caffeineMg":50,"volumeMl":500},"gearInfo":{"name":"装备名","categoryLabel":"数码手机|电脑办公|自行车/骑行|摄影器材|影音游戏|家电家具|运动户外|其他装备"},"consumableInfo":{"name":"消耗品名","categoryLabel":"护肤洗护|日用替芯|生活日用|营养补剂|宠物消耗","trackingMode":"daily|usage"},"note":"简短备注","confidence":"high|medium|low"}]}',
+    '核心规则：',
+    '1) 涉及待报销/帮课题组或导师垫付，categoryId 填 cat_s_other_reimburse，并设置 reimburseStage（未开票 unbilled / 等待开票 waiting_invoice / 已提交报销 submitted）；',
+    '2) 别人还我钱用 repay_in、我还别人钱用 repay_out，并尽可能匹配上述进行中的借贷 debtId；',
+    '3) 涉及咖啡、奶茶、可乐、瓶装饮料、茶饮、功能饮料：若有花费则 kind="expense" 且 linkAction="drink" 并填 drinkInfo（如无糖可乐500ml=50mg，瑞幸冰美式=180mg，生椰拿铁=120mg，霸王茶姬伯牙绝弦=115mg）；若免费/自冲无花费则 kind="drink"、amount=0、linkAction="drink"；',
+    '4) 购买耐用数码/电脑/外设/自行车/相机/家电等可长期折旧的装备时，设置 linkAction="gear" 并填 gearInfo；',
+    '5) 购买护肤洗护/日抛/刷头/纸巾/洗衣液/补剂等消耗品时，设置 linkAction="consumable" 并填 consumableInfo；',
+    '6) 文本中的 #标签 去掉#号放入 tags 数组；未提及日期填今天；不要输出任何多余解释。'
   ].join('\n');
 }
 
@@ -456,9 +907,10 @@ export async function parseWithOnlineAI(params: {
   imageDataUrl?: string | null;
   accounts: Account[];
   categories: Category[];
+  debts?: Debt[];
   todayStr?: string;
 }): Promise<AIDraftItem[]> {
-  const { config, text, imageDataUrl, accounts, categories } = params;
+  const { config, text, imageDataUrl, accounts, categories, debts = [] } = params;
   const todayStr = params.todayStr ?? getLocalDateString();
 
   if (!config.apiKey.trim()) {
@@ -476,7 +928,7 @@ export async function parseWithOnlineAI(params: {
     ? [
         {
           type: 'text',
-          text: text.trim() || '请识别这张图片中的消费、收入、退款或借贷信息并提取为 JSON。'
+          text: text.trim() || '请识别这张图片中的消费、收入、退款、报销、饮品咖啡因、装备/消耗品或借贷信息并提取为 JSON。'
         },
         {
           type: 'image_url',
@@ -486,7 +938,7 @@ export async function parseWithOnlineAI(params: {
     : text.trim();
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25_000);
+  const timer = setTimeout(() => controller.abort(), 28_000);
 
   try {
     const res = await fetch(endpoint, {
@@ -499,7 +951,7 @@ export async function parseWithOnlineAI(params: {
         model: config.model.trim(),
         temperature: 0.1,
         messages: [
-          { role: 'system', content: buildSystemPrompt(accounts, categories, todayStr) },
+          { role: 'system', content: buildSystemPrompt(accounts, categories, todayStr, debts) },
           { role: 'user', content: userContent }
         ]
       }),
@@ -519,14 +971,14 @@ export async function parseWithOnlineAI(params: {
       throw new Error('AI 未返回有效内容');
     }
 
-    const drafts = sanitizeAndValidateAIJson(content, accounts, categories, todayStr);
+    const drafts = sanitizeAndValidateAIJson(content, accounts, categories, todayStr, debts);
     if (drafts.length === 0) {
-      throw new Error('未从输入中识别出有效金额记录，请补充说明后重试');
+      throw new Error('未从输入中识别出有效记录，请补充说明后重试');
     }
     return drafts;
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('AI 请求超时（25秒），请检查网络或服务商状态');
+      throw new Error('AI 请求超时（28秒），请检查网络或服务商状态');
     }
     if (err instanceof TypeError) {
       throw new Error('网络请求失败（可能是断网或该接口不支持浏览器 CORS 跨域直连）');

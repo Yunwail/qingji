@@ -75,4 +75,63 @@ describe('AI JSON validator & local Chinese fallback parser', () => {
       sanitizeAndValidateAIJson('抱歉，我看不清这张图片', DEFAULT_ACCOUNTS, DEFAULT_CATEGORIES)
     ).toThrow();
   });
+
+  it('links full modules offline: caffeine drinks (paid & free), reimburse stage, gear, consumable, debt repayment & #tags', () => {
+    const mockDebts = [
+      {
+        id: 'debt_zs',
+        direction: 'lend' as const,
+        person: '张三',
+        principalCents: 50000,
+        settledPrincipalCents: 0,
+        settledInterestCents: 0,
+        date: '2026-12-01',
+        status: 'active' as const,
+        accountId: 'acc_wechat',
+        transactionId: 'tx_1',
+        note: '',
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ];
+
+    const drafts = parseChineseTextLocally(
+      '刚喝了一瓶无糖可乐3.5微信，免费喝了一杯挂耳咖啡，帮实验室买耗材280支付宝待报销等开票 #实验，买了罗技键盘399支付宝记入装备，买了瓶洗面奶89微信记入消耗品，张三还我200微信',
+      DEFAULT_ACCOUNTS,
+      DEFAULT_CATEGORIES,
+      '2026-12-29',
+      mockDebts
+    );
+
+    expect(drafts).toHaveLength(6);
+
+    // 1. 无糖可乐 -> 支出 + 同步咖啡因 50mg
+    expect(drafts[0].kind).toBe('expense');
+    expect(drafts[0].amountCents).toBe(350);
+    expect(drafts[0].linkAction).toBe('drink');
+    expect(drafts[0].drinkInfo?.caffeineMg).toBe(50);
+
+    // 2. 免费挂耳咖啡 -> 0 元纯饮品记录 + 130mg
+    expect(drafts[1].kind).toBe('drink');
+    expect(drafts[1].amountCents).toBe(0);
+    expect(drafts[1].drinkInfo?.caffeineMg).toBe(130);
+
+    // 3. 待报销 + 等待开票进度 + #实验 标签
+    expect(drafts[2].categoryId).toBe('cat_s_other_reimburse');
+    expect(drafts[2].reimburseStage).toBe('waiting_invoice');
+    expect(drafts[2].tags).toEqual(['实验']);
+
+    // 4. 键盘 -> 同步装备资产
+    expect(drafts[3].linkAction).toBe('gear');
+    expect(drafts[3].gearInfo?.categoryLabel).toBe('电脑办公');
+
+    // 5. 洗面奶 -> 同步消耗品
+    expect(drafts[4].linkAction).toBe('consumable');
+    expect(drafts[4].consumableInfo?.categoryLabel).toBe('护肤洗护');
+
+    // 6. 张三还我200 -> repay_in 自动匹配已有借贷 debt_zs
+    expect(drafts[5].kind).toBe('repay_in');
+    expect(drafts[5].debtId).toBe('debt_zs');
+    expect(drafts[5].amountCents).toBe(20000);
+  });
 });

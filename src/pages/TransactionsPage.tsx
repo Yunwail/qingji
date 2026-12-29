@@ -11,7 +11,15 @@ import {
   formatClockWithDayHint,
   resolveCaffeineSettings
 } from '../services/drinkService';
-import { formatFriendlyDate, formatMonthLabel, getMonthPrefix, shiftMonth } from '../utils/date';
+import {
+  formatFriendlyDate,
+  formatMonthLabel,
+  getDaysInMonth,
+  getLocalDateString,
+  getLocalMonthString,
+  getMonthPrefix,
+  shiftMonth
+} from '../utils/date';
 import { formatMoney } from '../utils/money';
 import { DynamicIcon } from '../components/common/DynamicIcon';
 import { MoneyDisplay } from '../components/common/MoneyDisplay';
@@ -103,6 +111,45 @@ export function TransactionsPage({
     () => computeBudgetProgress(month, transactions, budgets, categories),
     [month, transactions, budgets, categories]
   );
+
+  // 较上月同期环比 & 本月剩余日均可用预算（消费节奏感）
+  const paceMetrics = useMemo(() => {
+    const todayStr = getLocalDateString();
+    const currentMonthStr = getLocalMonthString();
+    const isCurrentMonth = month === currentMonthStr;
+    const totalDays = getDaysInMonth(month);
+    const todayDay = Number(todayStr.slice(8, 10));
+    const cutoffDay = isCurrentMonth ? todayDay : totalDays;
+    const remainingDays = isCurrentMonth ? Math.max(1, totalDays - todayDay + 1) : 0;
+
+    const prevMonth = shiftMonth(month, -1);
+    const prevMaxDay = Math.min(cutoffDay, getDaysInMonth(prevMonth));
+    const prevCutoffDate = `${prevMonth}-${String(prevMaxDay).padStart(2, '0')}`;
+
+    const prevTxsSamePace = transactions.filter(
+      (tx) => getMonthPrefix(tx.date) === prevMonth && tx.date <= prevCutoffDate
+    );
+    const prevSummary = computePeriodSummary(prevTxsSamePace, categories);
+
+    let momDeltaPercent: number | null = null;
+    if (prevSummary.netExpenseCents > 0) {
+      momDeltaPercent = Math.round(
+        ((summary.netExpenseCents - prevSummary.netExpenseCents) / prevSummary.netExpenseCents) * 100
+      );
+    }
+
+    const dailyAvailableCents =
+      isCurrentMonth && budgetProgress.total && remainingDays > 0
+        ? Math.floor(budgetProgress.total.remainingCents / remainingDays)
+        : null;
+
+    return {
+      isCurrentMonth,
+      remainingDays,
+      momDeltaPercent,
+      dailyAvailableCents
+    };
+  }, [month, transactions, categories, summary.netExpenseCents, budgetProgress.total]);
 
   const filteredTxs = useMemo(() => {
     const rawKw = keyword.trim().toLowerCase();
@@ -307,7 +354,21 @@ export function TransactionsPage({
       <div className="hero-minimal rounded-[22px] p-5 space-y-4">
         <div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-400">本月净支出</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs font-medium text-slate-400">本月净支出</span>
+              {paceMetrics.momDeltaPercent !== null && (
+                <span
+                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md tabular-nums ${
+                    paceMetrics.momDeltaPercent <= 0
+                      ? 'bg-[#00A087]/10 text-[#00A087] dark:text-[#19B89D]'
+                      : 'bg-[#E64B35]/10 text-[#E64B35] dark:text-[#F06550]'
+                  }`}
+                >
+                  较上月{paceMetrics.isCurrentMonth ? '同期' : ''}{' '}
+                  {paceMetrics.momDeltaPercent > 0 ? `+${paceMetrics.momDeltaPercent}%` : `${paceMetrics.momDeltaPercent}%`}
+                </span>
+              )}
+            </div>
             <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onLight" />
           </div>
           <div className="text-[34px] leading-tight font-extrabold text-slate-900 dark:text-white mt-1">
@@ -367,6 +428,16 @@ export function TransactionsPage({
                 style={{ width: `${budgetProgress.total.barPercent}%` }}
               />
             </div>
+            {paceMetrics.isCurrentMonth && paceMetrics.dailyAvailableCents !== null && (
+              <div className="text-[11px] text-slate-400 flex items-center justify-between tabular-nums pt-0.5">
+                <span>本月剩 {paceMetrics.remainingDays} 天</span>
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  {paceMetrics.dailyAvailableCents > 0
+                    ? `日均可花 ${maskAmount(formatMoney(paceMetrics.dailyAvailableCents), hideAmounts)}`
+                    : '预算已用尽，建议放缓非刚需消费'}
+                </span>
+              </div>
+            )}
           </button>
         ) : (
           <button

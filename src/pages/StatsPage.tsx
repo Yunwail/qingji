@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpDown, CalendarClock, ChevronLeft, ChevronRight, Coffee, FileText, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, CalendarClock, ChevronLeft, ChevronRight, Coffee, Download, FileText, Sparkles, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../db/database';
 import type { Transaction } from '../types';
@@ -27,6 +27,7 @@ import {
   getSciSemanticColors,
   SCI_FONT_FAMILY
 } from '../utils/sciChartTheme';
+import { exportEChartPng, type ExportableEChart } from '../utils/sciExport';
 
 type DrillSortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
 
@@ -107,7 +108,34 @@ export function StatsPage({
     );
   }, [transactions, scope, month, yearStr]);
 
+  const prevPeriodTxs = useMemo(() => {
+    const prevKey = scope === 'month' ? shiftMonth(month, -1) : String(Number(yearStr) - 1);
+    return transactions.filter((tx) =>
+      scope === 'month' ? getMonthPrefix(tx.date) === prevKey : getYearPrefix(tx.date) === prevKey
+    );
+  }, [transactions, scope, month, yearStr]);
+
   const summary = useMemo(() => computePeriodSummary(periodTxs, categories), [periodTxs, categories]);
+  const prevSummary = useMemo(() => computePeriodSummary(prevPeriodTxs, categories), [prevPeriodTxs, categories]);
+
+  const prevNetByCategoryId = useMemo(() => {
+    const pool =
+      metric === 'expense'
+        ? levelMode === 'parent'
+          ? prevSummary.expenseParentCategories
+          : prevSummary.expenseCategories
+        : levelMode === 'parent'
+          ? prevSummary.incomeParentCategories
+          : prevSummary.incomeCategories;
+    return new Map(pool.map((c) => [c.categoryId, c.netCents]));
+  }, [prevSummary, metric, levelMode]);
+
+  const periodDeltaPercent = useMemo(() => {
+    const curVal = metric === 'expense' ? summary.netExpenseCents : summary.netIncomeCents;
+    const prevVal = metric === 'expense' ? prevSummary.netExpenseCents : prevSummary.netIncomeCents;
+    if (prevVal <= 0) return null;
+    return Math.round(((curVal - prevVal) / prevVal) * 100);
+  }, [metric, summary, prevSummary]);
 
   const trendPoints = useMemo(
     () =>
@@ -223,6 +251,8 @@ export function StatsPage({
   const pieRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const subPieRef = useRef<HTMLDivElement | null>(null);
+  const pieInstRef = useRef<ExportableEChart | null>(null);
+  const barInstRef = useRef<ExportableEChart | null>(null);
 
   // 主页面：一级/二级饼图 + 趋势柱状图（科研模式下采用 Nature/Cell NPG + GraphPad Prism 绘图规范）
   useEffect(() => {
@@ -255,6 +285,7 @@ export function StatsPage({
       if (pieRef.current && pieItems.length > 0) {
         const instance = echarts.init(pieRef.current);
         pieChart = instance;
+        pieInstRef.current = instance;
         instance.setOption({
           tooltip: {
             ...(scholarMode ? sciTooltip : { confine: true }),
@@ -292,6 +323,7 @@ export function StatsPage({
       if (barRef.current) {
         const instance = echarts.init(barRef.current);
         barChart = instance;
+        barInstRef.current = instance;
         const barFill = scholarMode
           ? metric === 'expense'
             ? sciColors.expense
@@ -402,6 +434,8 @@ export function StatsPage({
     return () => {
       disposed = true;
       window.removeEventListener('resize', handleResize);
+      pieInstRef.current = null;
+      barInstRef.current = null;
       pieChart?.dispose();
       barChart?.dispose();
     };
@@ -580,10 +614,22 @@ export function StatsPage({
       <div className="hero-minimal rounded-[22px] p-5 space-y-4">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-xs font-medium text-slate-400">
                 {scope === 'month' ? '本月' : '本年'}净{metric === 'expense' ? '支出' : '收入'}
               </span>
+              {periodDeltaPercent !== null && (
+                <span
+                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md tabular-nums ${
+                    (metric === 'expense' ? periodDeltaPercent <= 0 : periodDeltaPercent >= 0)
+                      ? 'bg-[#00A087]/10 text-[#00A087] dark:text-[#19B89D]'
+                      : 'bg-[#E64B35]/10 text-[#E64B35] dark:text-[#F06550]'
+                  }`}
+                >
+                  较上{scope === 'month' ? '月' : '年'}{' '}
+                  {periodDeltaPercent > 0 ? `+${periodDeltaPercent}%` : `${periodDeltaPercent}%`}
+                </span>
+              )}
               <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onLight" />
             </div>
             <div className={`text-[30px] leading-tight font-extrabold mt-1 ${metric === 'expense' ? 'text-slate-900 dark:text-white' : 'text-emerald-600 dark:text-emerald-400'}`}>
@@ -680,29 +726,42 @@ export function StatsPage({
                   </div>
                 )}
               </div>
-              <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setLevelMode('parent')}
-                  className={`px-2 py-1 rounded-md transition ${
-                    levelMode === 'parent'
-                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-500'
-                  }`}
-                >
-                  一级大类
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLevelMode('leaf')}
-                  className={`px-2 py-1 rounded-md transition ${
-                    levelMode === 'leaf'
-                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-500'
-                  }`}
-                >
-                  二级细项
-                </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setLevelMode('parent')}
+                    className={`px-2 py-1 rounded-md transition ${
+                      levelMode === 'parent'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    一级大类
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLevelMode('leaf')}
+                    className={`px-2 py-1 rounded-md transition ${
+                      levelMode === 'leaf'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    二级细项
+                  </button>
+                </div>
+                {pieItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => exportEChartPng(pieInstRef.current, `qingji_composition_${scope === 'month' ? month : yearStr}.png`)}
+                    className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300 active:scale-95 transition"
+                    aria-label="保存高清白底图"
+                    title="保存高清白底 PNG"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
             {pieItems.length === 0 ? (
@@ -813,6 +872,11 @@ export function StatsPage({
                     {listItems.map((item, idx) => {
                       const rowColor = colorByCategoryId.get(item.categoryId) ?? getNpgColor(idx, isDark);
                       const barWidth = item.netCents > 0 ? Math.max(4, item.piePercent) : 0;
+                      const prevVal = prevNetByCategoryId.get(item.categoryId) ?? 0;
+                      const rowDeltaPct =
+                        prevVal > 0 && item.netCents >= 0
+                          ? Math.round(((item.netCents - prevVal) / prevVal) * 100)
+                          : null;
                       return (
                         <tr
                           key={item.categoryId}
@@ -846,8 +910,21 @@ export function StatsPage({
                           <td className="py-2.5 px-1.5 text-center text-[11px] text-slate-500 dark:text-slate-400 align-middle">
                             {item.count}
                           </td>
-                          <td className="py-2.5 px-1 text-right font-bold text-slate-900 dark:text-white align-middle whitespace-nowrap">
-                            {maskAmount(formatMoney(item.netCents), hideAmounts)}
+                          <td className="py-2.5 px-1 text-right align-middle whitespace-nowrap">
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {maskAmount(formatMoney(item.netCents), hideAmounts)}
+                            </div>
+                            {rowDeltaPct !== null && (
+                              <div
+                                className={`text-[9px] font-mono leading-tight mt-0.5 ${
+                                  (metric === 'expense' ? rowDeltaPct <= 0 : rowDeltaPct >= 0)
+                                    ? 'text-[#00A087] dark:text-[#19B89D]'
+                                    : 'text-[#E64B35] dark:text-[#F06550]'
+                                }`}
+                              >
+                                {rowDeltaPct > 0 ? `↑+${rowDeltaPct}%` : rowDeltaPct < 0 ? `↓${rowDeltaPct}%` : '0%'}
+                              </div>
+                            )}
                           </td>
                           <td className="py-2.5 pl-2 align-middle">
                             <div className="flex flex-col items-end gap-1">
@@ -995,6 +1072,15 @@ export function StatsPage({
                   </div>
                 )}
               </div>
+              <button
+                type="button"
+                onClick={() => exportEChartPng(barInstRef.current, `qingji_bar_${scope === 'month' ? month : yearStr}.png`)}
+                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300 active:scale-95 transition shrink-0"
+                aria-label="保存柱状图 PNG"
+                title="保存高清白底 PNG"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
             </div>
             <div ref={barRef} className="w-full h-56" />
             {scholarMode && barDescriptiveStats.n > 0 && (

@@ -70,6 +70,81 @@ export function RecordModal({
     []
   );
 
+  // 1 秒高频常用记账模板（自动从最近支出提取最常记的 3 项 + 常用兜底，点一下自动填分类/账户/金额/备注）
+  const quickExpenseTemplates = useMemo(() => {
+    interface QuickTemplate {
+      key: string;
+      label: string;
+      categoryId: string;
+      accountId?: string;
+      amountCents: number;
+      note: string;
+      drinkPresetId?: string;
+    }
+    const freq = new Map<string, { count: number; latest: number; tpl: QuickTemplate }>();
+    for (const tx of allTxs) {
+      if (tx.type !== 'expense' || !tx.categoryId) continue;
+      const cleanNote = tx.note.trim();
+      if (!cleanNote || cleanNote.length > 14) continue;
+      const k = `${tx.categoryId}::${cleanNote}`;
+      const cur = freq.get(k);
+      if (!cur) {
+        freq.set(k, {
+          count: 1,
+          latest: tx.createdAt,
+          tpl: {
+            key: k,
+            label: cleanNote,
+            categoryId: tx.categoryId,
+            accountId: tx.accountId ?? undefined,
+            amountCents: tx.amountCents,
+            note: cleanNote
+          }
+        });
+      } else {
+        cur.count += 1;
+        if (tx.createdAt > cur.latest) {
+          cur.latest = tx.createdAt;
+          cur.tpl.amountCents = tx.amountCents;
+          cur.tpl.accountId = tx.accountId ?? cur.tpl.accountId;
+        }
+      }
+    }
+    const topFromHistory = Array.from(freq.values())
+      .filter((x) => x.count >= 2)
+      .sort((a, b) => b.count - a.count || b.latest - a.latest)
+      .slice(0, 3)
+      .map((x) => x.tpl);
+
+    const defaults: QuickTemplate[] = [
+      {
+        key: 'tpl_coke_zero',
+        label: '无糖可乐',
+        categoryId: 'cat_s_fun_drink',
+        amountCents: 350,
+        note: '无糖可口可乐 (500ml)',
+        drinkPresetId: 'preset_coke_zero_500'
+      },
+      {
+        key: 'tpl_lunch',
+        label: '食堂三餐',
+        categoryId: 'cat_s_daily_meals',
+        amountCents: 1500,
+        note: '食堂'
+      },
+      {
+        key: 'tpl_metro',
+        label: '公共交通',
+        categoryId: 'cat_s_daily_transit',
+        amountCents: 400,
+        note: '地铁公交'
+      }
+    ];
+
+    const usedLabels = new Set(topFromHistory.map((t) => t.label));
+    return [...topFromHistory, ...defaults.filter((d) => !usedLabels.has(d.label))].slice(0, 5);
+  }, [allTxs]);
+
   const suggestedTags = useMemo(() => {
     const freq = new Map<string, number>();
     for (const tx of allTxs) {
@@ -507,6 +582,35 @@ export function RecordModal({
 
       {/* 中间滚动区：规整卡片式布局（彻底消除横向隐藏和留白割裂感） */}
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
+        {/* 1 秒常用记账模板（仅新建支出时显示，不打扰修改或转账） */}
+        {!editingTx && tab === 'expense' && quickExpenseTemplates.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <span className="text-[10px] font-bold text-slate-400 shrink-0">常用:</span>
+            {quickExpenseTemplates.map((tpl) => (
+              <button
+                key={tpl.key}
+                type="button"
+                onClick={() => {
+                  setCategoryId(tpl.categoryId);
+                  if (tpl.accountId && visibleAccounts.some((a) => a.id === tpl.accountId)) {
+                    setAccountId(tpl.accountId);
+                  }
+                  setExpression(centsToYuanString(tpl.amountCents, 2).replace(/\.00$/, ''));
+                  setNote(tpl.note);
+                  setAttachedDrinkPresetId(tpl.drinkPresetId ?? null);
+                  setShowKeypad(true);
+                }}
+                className="shrink-0 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 active:scale-95 transition"
+              >
+                {tpl.label}{' '}
+                <span className="text-slate-400 font-mono">
+                  ¥{centsToYuanString(tpl.amountCents, 2).replace(/\.00$/, '')}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {tab === 'transfer' ? (
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-sm border border-slate-100 dark:border-slate-800 space-y-4">
             <div>

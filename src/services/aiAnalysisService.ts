@@ -4,6 +4,7 @@ import type {
   Category,
   ConsumableItem,
   Debt,
+  DrinkLog,
   FixedExpensePlan,
   GearItem,
   Transaction
@@ -12,10 +13,11 @@ import { formatMoney } from '../utils/money';
 import { formatMonthLabel, getMonthPrefix, getYearPrefix, shiftMonth } from '../utils/date';
 import { computeBudgetProgress, computePeriodSummary, getEffectiveExpenseCents } from './statsService';
 import { formatCategoryDisplayName } from './catalogService';
-import { isPendingReimbursement } from './reimburseService';
+import { getReimburseStage, isPendingReimbursement } from './reimburseService';
 import { computeFixedPlanSummary, CYCLE_LABELS } from './fixedPlanService';
 import { computeConsumableMetrics } from './consumableService';
 import { computeGearMetrics, computeGearOverview, GEAR_STATUS_LABELS } from './gearService';
+import { computeDrinkPeriodSummary } from './drinkService';
 
 export interface AnalysisChatMessage {
   id: string;
@@ -34,6 +36,7 @@ export interface FinancialSnapshotInput {
   fixedPlans?: FixedExpensePlan[];
   consumables?: ConsumableItem[];
   gearItems?: GearItem[];
+  drinkLogs?: DrinkLog[];
 }
 
 export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
@@ -69,6 +72,12 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
 
   const pendingReimburseList = transactions.filter(isPendingReimbursement);
   const pendingReimburseCents = pendingReimburseList.reduce((s, t) => s + t.amountCents, 0);
+  const reimburseStageCounts = {
+    unbilled: pendingReimburseList.filter((t) => getReimburseStage(t) === 'unbilled').length,
+    waiting: pendingReimburseList.filter((t) => getReimburseStage(t) === 'waiting_invoice').length,
+    submitted: pendingReimburseList.filter((t) => getReimburseStage(t) === 'submitted').length
+  };
+  const drink30 = computeDrinkPeriodSummary(input.drinkLogs ?? [], 30);
 
   let receivableCents = 0;
   let payableCents = 0;
@@ -159,7 +168,8 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
     `【固定支出前置规划】共 ${fixedSummary.activeCount} 项，折合每月预留 ${formatMoney(fixedSummary.monthlyReserveCents)} / 全年 ${formatMoney(fixedSummary.yearlyTotalCents)}${fixedPlanLines.length > 0 ? `\n${fixedPlanLines.join('\n')}` : ''}`,
     `【装备资产折旧】在役 ${gearOverview.activeCount} 件，总投入 ${formatMoney(gearOverview.activeTotalInvestedCents)}，合计日均 ${formatMoney(gearOverview.activeDailyCostCents)}/天${gearLines.length > 0 ? `\n${gearLines.join('\n')}` : ''}`,
     `【消耗品性价比追踪】${activeConsumableLines.length > 0 ? `\n${activeConsumableLines.join('\n')}` : '暂无'}`,
-    `【待报销垫付】未报销 ${pendingReimburseList.length} 笔，合计 ${formatMoney(pendingReimburseCents)}`,
+    `【饮品与咖啡因摄入（近30天）】共 ${drink30.totalCount} 杯，累计咖啡因 ${drink30.totalCaffeineMg}mg（日均 ${drink30.dailyAvgCaffeineMg}mg/天），花费 ${formatMoney(drink30.totalSpendCents)}${drink30.centsPer100MgCaffeine !== null ? `，提神性价比 ${formatMoney(drink30.centsPer100MgCaffeine)}/100mg` : ''}`,
+    `【待报销垫付】未报销 ${pendingReimburseList.length} 笔（未开票 ${reimburseStageCounts.unbilled} / 等待开票 ${reimburseStageCounts.waiting} / 已提交 ${reimburseStageCounts.submitted}），合计 ${formatMoney(pendingReimburseCents)}`,
     `【借贷概况】待收回(应收) ${formatMoney(receivableCents)}，待归还(应付) ${formatMoney(payableCents)}`
   ];
 

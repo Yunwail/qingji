@@ -2,6 +2,7 @@ import { db, type QingJiDB } from '../db/database';
 import type {
   Account,
   LedgerEntry,
+  ReimburseStage,
   Transaction,
   TransactionSnapshot,
   TransactionSource,
@@ -26,6 +27,7 @@ export interface CreateTransactionInput {
   time?: string;
   note?: string;
   tags?: string[];
+  reimburseStage?: ReimburseStage;
   source?: TransactionSource;
   importBatchId?: string;
   externalTradeNo?: string;
@@ -250,6 +252,7 @@ export async function createTransaction(
         time: input.time,
         note: (input.note ?? '').trim(),
         tags: normalizeTransactionTags(input.tags),
+        reimburseStage: input.reimburseStage,
         source: input.source ?? 'manual',
         importBatchId: input.importBatchId,
         externalTradeNo: input.externalTradeNo || undefined,

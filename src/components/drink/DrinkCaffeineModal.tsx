@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Coffee,
+  Download,
   Moon,
   Plus,
   Search,
@@ -17,6 +18,7 @@ import type { DrinkCategory, DrinkLog } from '../../types';
 import {
   buildConsumedTimestamp,
   computeCaffeineRealtimeSnapshot,
+  computeDailyCaffeineTrend,
   computeDrinkPeriodSummary,
   createDrinkLog,
   deleteDrinkLog,
@@ -37,10 +39,12 @@ import { useModalBackHandler } from '../../hooks/useModalBackHandler';
 import {
   buildSciAxisBase,
   buildSciTooltipBase,
+  computeDescriptiveStats,
   getNpgColor,
   getSciSemanticColors,
   SCI_FONT_FAMILY
 } from '../../utils/sciChartTheme';
+import { exportEChartPng, type ExportableEChart } from '../../utils/sciExport';
 
 interface DrinkCaffeineModalProps {
   isOpen: boolean;
@@ -89,6 +93,7 @@ export function DrinkCaffeineModal({
   const [presetCategory, setPresetCategory] = useState<DrinkCategory | 'all'>('all');
   const [presetQuery, setPresetQuery] = useState('');
   const [statsDays, setStatsDays] = useState<7 | 30>(7);
+  const [barDays, setBarDays] = useState<14 | 30>(14);
 
   // 录入 / 编辑抽屉状态
   const [formOpen, setFormOpen] = useState(false);
@@ -147,6 +152,16 @@ export function DrinkCaffeineModal({
     [drinkLogs, statsDays, nowMs]
   );
 
+  const dailyCaffeinePoints = useMemo(
+    () => computeDailyCaffeineTrend(drinkLogs, barDays, getLocalDateString(new Date(nowMs))),
+    [drinkLogs, barDays, nowMs]
+  );
+
+  const dailyCaffeineStats = useMemo(
+    () => computeDescriptiveStats(dailyCaffeinePoints.map((p) => p.caffeineMg)),
+    [dailyCaffeinePoints]
+  );
+
   const todayStr = getLocalDateString(new Date(nowMs));
   const recentLogs = useMemo(() => drinkLogs.slice(0, 15), [drinkLogs]);
 
@@ -163,8 +178,11 @@ export function DrinkCaffeineModal({
     return simulateAdditionalDrink(drinkLogs, mg, ts, nowMs, settings, editingLog?.id);
   }, [formOpen, formCaffeineMg, formDate, formTime, drinkLogs, nowMs, settings, editingLog?.id]);
 
-  // ECharts 实时药代动力学曲线（GraphPad Prism 风格）
+  // ECharts 实时药代动力学曲线 + 近 14/30 天每日柱状分布（GraphPad Prism 风格）
   const chartRef = useRef<HTMLDivElement | null>(null);
+  const pkChartInstRef = useRef<ExportableEChart | null>(null);
+  const dailyBarRef = useRef<HTMLDivElement | null>(null);
+  const dailyBarInstRef = useRef<ExportableEChart | null>(null);
   useEffect(() => {
     if (!isOpen) return;
     let disposed = false;
@@ -279,6 +297,7 @@ export function DrinkCaffeineModal({
 
       const instance = echarts.init(chartRef.current);
       chart = instance;
+      pkChartInstRef.current = instance;
       instance.setOption({
         tooltip: {
           ...sciTooltip,
@@ -358,9 +377,139 @@ export function DrinkCaffeineModal({
     return () => {
       disposed = true;
       window.removeEventListener('resize', handleResize);
+      pkChartInstRef.current = null;
       chart?.dispose();
     };
   }, [isOpen, snapshot, settings, isDark, nowMs]);
+
+  // 近 14/30 天每日咖啡因摄入柱状图（GraphPad Prism 风格 + 400mg 红线 + Mean 虚线）
+  useEffect(() => {
+    if (!isOpen) return;
+    let disposed = false;
+    let chart: { dispose: () => void; resize: () => void } | null = null;
+
+    const renderBar = async () => {
+      const [
+        echarts,
+        { BarChart },
+        { TooltipComponent, GridComponent, MarkLineComponent },
+        { CanvasRenderer }
+      ] = await Promise.all([
+        import('echarts/core'),
+        import('echarts/charts'),
+        import('echarts/components'),
+        import('echarts/renderers')
+      ]);
+      if (disposed || !dailyBarRef.current) return;
+      echarts.use([BarChart, TooltipComponent, GridComponent, MarkLineComponent, CanvasRenderer]);
+
+      const sciColors = getSciSemanticColors(isDark);
+      const sciAxis = buildSciAxisBase(isDark);
+      const sciTooltip = buildSciTooltipBase(isDark);
+      const maxVal = dailyCaffeinePoints.reduce((m, p) => Math.max(m, p.caffeineMg), 0);
+      const yMax = Math.max(
+        settings.dailyLimitMg + 50,
+        Math.ceil((maxVal * 1.15) / 50) * 50
+      );
+
+      const markLines: Array<Record<string, unknown>> = [
+        {
+          yAxis: settings.dailyLimitMg,
+          lineStyle: { color: sciColors.expense, type: 'dashed', width: 1.2 },
+          label: {
+            show: true,
+            position: 'insideEndTop',
+            formatter: `安全上限 ${settings.dailyLimitMg}mg`,
+            color: sciColors.expense,
+            fontSize: 9,
+            fontFamily: SCI_FONT_FAMILY
+          }
+        }
+      ];
+      if (dailyCaffeineStats.mean > 0) {
+        markLines.push({
+          yAxis: Math.round(dailyCaffeineStats.mean),
+          lineStyle: { color: sciColors.meanLine, type: 'dotted', width: 1.1 },
+          label: {
+            show: true,
+            position: 'insideStartTop',
+            formatter: `Mean ${Math.round(dailyCaffeineStats.mean)}mg`,
+            color: sciColors.axisLabel,
+            fontSize: 9,
+            fontFamily: SCI_FONT_FAMILY
+          }
+        });
+      }
+
+      const instance = echarts.init(dailyBarRef.current);
+      chart = instance;
+      dailyBarInstRef.current = instance;
+      instance.setOption({
+        tooltip: {
+          ...sciTooltip,
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          formatter: (params: Array<{ dataIndex: number }>) => {
+            const p = params[0];
+            if (!p) return '';
+            const pt = dailyCaffeinePoints[p.dataIndex];
+            if (!pt) return '';
+            return `<b>${escapeHtml(pt.date)}</b><br/>咖啡因: <b>${pt.caffeineMg} mg</b><br/>饮品: ${pt.count} 杯 · ${pt.volumeMl} ml`;
+          }
+        },
+        grid: { left: 42, right: 14, top: 22, bottom: 26 },
+        xAxis: {
+          type: 'category',
+          data: dailyCaffeinePoints.map((p) => p.label),
+          ...sciAxis
+        },
+        yAxis: {
+          type: 'value',
+          min: 0,
+          max: yMax,
+          name: 'mg/d',
+          nameTextStyle: {
+            color: sciColors.axisTitle,
+            fontSize: 9,
+            fontFamily: SCI_FONT_FAMILY,
+            padding: [0, 0, 0, -14]
+          },
+          ...sciAxis,
+          splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
+        },
+        series: [
+          {
+            type: 'bar',
+            barMaxWidth: barDays === 14 ? 16 : 9,
+            data: dailyCaffeinePoints.map((p) => ({
+              value: p.caffeineMg,
+              itemStyle: {
+                borderRadius: [1, 1, 0, 0],
+                color: p.caffeineMg > settings.dailyLimitMg ? sciColors.expense : sciColors.balance,
+                borderColor: p.caffeineMg > settings.dailyLimitMg ? sciColors.expenseBorder : sciColors.axisLine,
+                borderWidth: 0.8
+              }
+            })),
+            markLine: {
+              silent: true,
+              symbol: ['none', 'none'],
+              data: markLines
+            }
+          }
+        ]
+      });
+    };
+
+    void renderBar();
+    const handleResize = () => chart?.resize();
+    window.addEventListener('resize', handleResize);
+    return () => {
+      disposed = true;
+      window.removeEventListener('resize', handleResize);
+      dailyBarInstRef.current = null;
+      chart?.dispose();
+    };
+  }, [isOpen, dailyCaffeinePoints, dailyCaffeineStats.mean, barDays, settings.dailyLimitMg, isDark]);
 
   const openFromPreset = (preset: DrinkPreset) => {
     const now = new Date();
@@ -686,14 +835,29 @@ export function DrinkCaffeineModal({
                   Real-time Pharmacokinetics (-6h → +18h) · Bateman Model
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowPresetLibrary(true)}
-                className="px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 shrink-0 active:scale-95 transition"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                记一杯
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (exportEChartPng(pkChartInstRef.current, `qingji_caffeine_pk_${todayStr}.png`)) {
+                      onToast('已保存高清白底 PK 曲线 PNG', 'success');
+                    }
+                  }}
+                  className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 active:scale-95 transition"
+                  aria-label="保存高清 PNG"
+                  title="保存高清白底 PNG"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPresetLibrary(true)}
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 shrink-0 active:scale-95 transition"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  记一杯
+                </button>
+              </div>
             </div>
             <div ref={chartRef} className="w-full h-52" />
             <p className="text-[10px] text-slate-400 leading-relaxed">
@@ -701,11 +865,74 @@ export function DrinkCaffeineModal({
             </p>
           </div>
 
-          {/* Panel b: 常喝快点 + 展开 45+ 饮品库 */}
+          {/* Panel b: 近 14/30 天每日咖啡因摄入柱状分布图（GraphPad Prism 风格） */}
+          <div className="surface-card rounded-[22px] p-4 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="sci-panel-letter text-slate-900 dark:text-white">b</span>
+                  <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                    每日咖啡因趋势分布
+                  </span>
+                </div>
+                <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                  Daily Intake ({barDays}d) · Dashed = {settings.dailyLimitMg}mg Limit
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
+                  {([14, 30] as const).map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setBarDays(d)}
+                      className={`px-2 py-1 rounded-md transition ${
+                        barDays === d
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {d}天
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (exportEChartPng(dailyBarInstRef.current, `qingji_caffeine_daily_${barDays}d_${todayStr}.png`)) {
+                      onToast('已保存每日咖啡因柱状图 PNG', 'success');
+                    }
+                  }}
+                  className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 active:scale-95 transition"
+                  aria-label="保存每日趋势 PNG"
+                  title="保存高清白底 PNG"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            <div ref={dailyBarRef} className="w-full h-48" />
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
+              <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg px-2.5 py-1.5">
+                <div className="text-[9px] uppercase tracking-wider text-slate-400">Mean ± SD</div>
+                <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                  {Math.round(dailyCaffeineStats.mean)} ± {Math.round(dailyCaffeineStats.sd)} mg/d
+                </div>
+              </div>
+              <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg px-2.5 py-1.5">
+                <div className="text-[9px] uppercase tracking-wider text-slate-400">Median (IQR)</div>
+                <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                  {Math.round(dailyCaffeineStats.median)} ({Math.round(dailyCaffeineStats.iqr)}) mg/d
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Panel c: 常喝快点 + 展开 45+ 饮品库 */}
           <div className="surface-card rounded-[22px] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
-                <span className="sci-panel-letter text-slate-900 dark:text-white">b</span>
+                <span className="sci-panel-letter text-slate-900 dark:text-white">c</span>
                 <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
                   常喝快点（1 秒打卡）
                 </span>
@@ -741,11 +968,11 @@ export function DrinkCaffeineModal({
             </div>
           </div>
 
-          {/* Panel c: 近期饮品摄入记录 */}
+          {/* Panel d: 近期饮品摄入记录 */}
           <div className="surface-card rounded-[22px] p-4 space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
-                <span className="sci-panel-letter text-slate-900 dark:text-white">c</span>
+                <span className="sci-panel-letter text-slate-900 dark:text-white">d</span>
                 <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
                   近期饮品记录
                 </span>
@@ -802,12 +1029,12 @@ export function DrinkCaffeineModal({
             )}
           </div>
 
-          {/* Panel d: Table 1 · 周期饮品与咖啡因定量三线表 */}
+          {/* Panel e: Table 1 · 周期饮品与咖啡因定量三线表 */}
           <div className="surface-card rounded-[22px] p-4 space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="flex items-center gap-1.5">
-                  <span className="sci-panel-letter text-slate-900 dark:text-white">d</span>
+                  <span className="sci-panel-letter text-slate-900 dark:text-white">e</span>
                   <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
                     Table 1 · 饮品摄入定量表
                   </span>

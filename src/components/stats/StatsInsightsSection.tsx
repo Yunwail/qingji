@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, ChevronRight, Coffee, Hash, Leaf, TrendingUp, X } from 'lucide-react';
+import { CalendarDays, ChevronRight, Coffee, Download, Hash, Leaf, TrendingUp, X } from 'lucide-react';
 import type { Account, Category, LedgerEntry, Transaction } from '../../types';
 import {
   computeMonthlyCalendarStats,
@@ -20,6 +20,7 @@ import {
   getSciSemanticColors,
   SCI_FONT_FAMILY
 } from '../../utils/sciChartTheme';
+import { exportEChartPng, type ExportableEChart } from '../../utils/sciExport';
 
 interface StatsInsightsSectionProps {
   section?: 'all' | 'calendar' | 'trend' | 'tags';
@@ -102,6 +103,7 @@ export function StatsInsightsSection({
   const [trendRange, setTrendRange] = useState<6 | 12>(6);
   const [trendTab, setTrendTab] = useState<'cashflow' | 'networth'>('cashflow');
   const trendChartRef = useRef<HTMLDivElement | null>(null);
+  const trendChartInstRef = useRef<ExportableEChart | null>(null);
 
   const multiMonthCmp = useMemo(
     () => computeMultiMonthComparison(month, trendRange, allTransactions),
@@ -137,6 +139,7 @@ export function StatsInsightsSection({
 
       const instance = echarts.init(trendChartRef.current);
       chart = instance;
+      trendChartInstRef.current = instance;
 
       if (trendTab === 'cashflow') {
         const pts = multiMonthCmp.points;
@@ -341,6 +344,7 @@ export function StatsInsightsSection({
     return () => {
       disposed = true;
       window.removeEventListener('resize', handleResize);
+      trendChartInstRef.current = null;
       chart?.dispose();
     };
   }, [section, trendTab, multiMonthCmp, netWorthTrend, isDark, hideAmounts, scholarMode]);
@@ -594,21 +598,32 @@ export function StatsInsightsSection({
                   </div>
                 )}
               </div>
-              <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold shrink-0">
-                {([6, 12] as const).map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => setTrendRange(r)}
-                    className={`px-2 py-1 rounded-md transition ${
-                      trendRange === r
-                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    近{r}月
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+                  {([6, 12] as const).map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setTrendRange(r)}
+                      className={`px-2 py-1 rounded-md transition ${
+                        trendRange === r
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      近{r}月
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => exportEChartPng(trendChartInstRef.current, `qingji_trend_${trendTab}_${month}.png`)}
+                  className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300 active:scale-95 transition"
+                  aria-label="保存趋势图 PNG"
+                  title="保存高清白底 PNG"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
 

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Eye, EyeOff, FileText, X } from 'lucide-react';
+import { Download, Eye, EyeOff, FileText, X } from 'lucide-react';
 import type { Category, GearItem, Transaction } from '../../types';
 import { computePeriodSummary, computeTagSummaries, getEffectiveExpenseCents } from '../../services/statsService';
 import { computeGearOverview } from '../../services/gearService';
@@ -9,6 +9,7 @@ import { formatMoney } from '../../utils/money';
 import { maskAmount } from '../common/PrivacyEyeButton';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
 import { NPG_PALETTE_LIGHT } from '../../utils/sciChartTheme';
+import { exportPaperReportPng } from '../../utils/sciExport';
 
 interface PaperReportModalProps {
   isOpen: boolean;
@@ -104,6 +105,56 @@ export function PaperReportModal({
   const fmt = (cents: number, opts?: { showSign?: boolean; compact?: boolean }) =>
     maskAmount(formatMoney(cents, opts), maskForShare);
 
+  const handleExportPng = () => {
+    const abstractParts = [
+      `本报告基于本地不可篡改双层流水账本（n = ${report.totalTxCount} 笔有效样本），对 ${periodTitle} 的个人现金流进行了定量评估。实验结果表明，本周期共录得净支出 ${fmt(report.summary.netExpenseCents)}、净收入 ${fmt(report.summary.netIncomeCents)}，实现净结余 ${fmt(report.summary.balanceCents, { showSign: true })}${report.savingsRate !== null ? `（综合储蓄率 ${report.savingsRate}%）` : ''}。`
+    ];
+    if (report.topParent) {
+      abstractParts.push(`主要开销集中在「${report.topParent.name}」（占比 ${report.topParent.piePercent}%）。`);
+    }
+    if (report.drinkCat && report.drinkCat.count > 0) {
+      abstractParts.push(`本周期累计补充续命饮品 ${report.drinkCat.count} 次（${fmt(report.drinkCat.netCents)}）。`);
+    }
+    if (report.pendingReimburseCount > 0) {
+      abstractParts.push(`另有 ${report.pendingReimburseCount} 笔课题组/工作垫付（${fmt(report.pendingReimburseCents)}）尚在报销队列中。`);
+    }
+
+    const table1Rows: Array<{ label: string; value: string; highlight?: boolean }> = [
+      { label: '净支出 / Net Expenditure', value: fmt(report.summary.netExpenseCents) },
+      { label: '净收入 / Net Income', value: fmt(report.summary.netIncomeCents), highlight: true },
+      { label: '综合储蓄率 / Savings Rate', value: report.savingsRate !== null ? `${report.savingsRate}%` : 'N/A' },
+      { label: '科研基建 (软件/学习/通讯)', value: fmt(Math.max(0, report.infraCents)) }
+    ];
+    if (report.gearOverview.activeCount > 0) {
+      table1Rows.push({
+        label: `在役装备折旧 (${report.gearOverview.activeCount} 件)`,
+        value: `${fmt(report.gearOverview.activeDailyCostCents)}/天`
+      });
+    }
+
+    const table2Rows = report.summary.expenseParentCategories.slice(0, 6).map((cat) => ({
+      name: cat.name,
+      count: cat.count,
+      value: fmt(cat.netCents),
+      share: cat.netCents > 0 ? `${cat.piePercent.toFixed(1)}%` : '—'
+    }));
+
+    exportPaperReportPng(
+      {
+        yearStr,
+        enPeriod,
+        periodTitle,
+        abstractText: abstractParts.join(''),
+        table1Rows,
+        table2Rows,
+        keywords: report.keywords,
+        verdictTag: report.verdictTag,
+        verdictDesc: report.verdictDesc
+      },
+      `qingji_paper_report_${enPeriod}.png`
+    );
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center pt-10 px-3 pb-3"
@@ -122,11 +173,19 @@ export function PaperReportModal({
           <div className="flex items-center gap-1">
             <button
               type="button"
+              onClick={handleExportPng}
+              className="px-2.5 py-1 rounded-lg bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 active:scale-95 transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              保存高清图
+            </button>
+            <button
+              type="button"
               onClick={() => setMaskForShare((v) => !v)}
-              className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold flex items-center gap-1"
+              className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold flex items-center gap-1"
             >
               {maskForShare ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-              {maskForShare ? '显示金额' : '截图脱敏'}
+              {maskForShare ? '显额' : '脱敏'}
             </button>
             <button type="button" onClick={onClose} className="p-1.5 text-slate-400">
               <X className="w-5 h-5" />

@@ -216,6 +216,8 @@ export interface CreateConsumableInput {
   note?: string;
   /** 可选：同时记一笔真实消费流水 */
   syncTransaction?: boolean;
+  /** 若调用方（如 AI 快记）已创建关联交易，直接绑定该 ID 避免重复入账 */
+  existingTransactionId?: string;
   accountId?: string;
   expenseCategoryId?: string;
 }
@@ -241,8 +243,8 @@ export async function createConsumable(
     ? (input.openedDate && isValidDateString(input.openedDate) ? input.openedDate : input.purchaseDate)
     : undefined;
 
-  let transactionId: string | undefined = undefined;
-  if (input.syncTransaction) {
+  let transactionId: string | undefined = input.existingTransactionId;
+  if (!transactionId && input.syncTransaction) {
     if (!input.accountId || !input.expenseCategoryId) {
       throw new Error('勾选同步记账时请选择付款账户与支出分类');
     }

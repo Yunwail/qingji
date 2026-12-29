@@ -390,9 +390,11 @@ export interface TransactionSnapshot {
   ledgerEntries: LedgerEntry[];
 }
 
+export type AIDraftLinkAction = 'none' | 'drink' | 'gear' | 'consumable';
+
 export interface AIDraftItem {
   id: string;
-  kind: 'expense' | 'income' | 'transfer' | 'refund' | 'lend' | 'borrow';
+  kind: 'expense' | 'income' | 'transfer' | 'refund' | 'lend' | 'borrow' | 'repay_in' | 'repay_out' | 'drink';
   amountCents: number;
   date: string;
   time?: string;
@@ -400,7 +402,30 @@ export interface AIDraftItem {
   accountId: string | null;
   toAccountId?: string | null;
   person?: string;
+  debtId?: string;
+  interestCents?: number;
   dueDate?: string;
+  reimburseStage?: ReimburseStage;
+  tags?: string[];
+  /** 扩展模块联动：同步记入咖啡因饮品 / 装备资产 / 消耗品 */
+  linkAction?: AIDraftLinkAction;
+  drinkInfo?: {
+    name: string;
+    brand?: string;
+    category: DrinkCategory;
+    caffeineMg: number;
+    volumeMl: number;
+  };
+  gearInfo?: {
+    name: string;
+    categoryLabel: string;
+  };
+  consumableInfo?: {
+    name: string;
+    categoryLabel: string;
+    trackingMode: ConsumableTrackingMode;
+    totalUnits?: number;
+  };
   note: string;
   confidence: 'high' | 'medium' | 'low';
   warning?: string;

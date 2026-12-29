@@ -61,6 +61,7 @@ export function AIAnalysisModal({
   const fixedPlans = useLiveQuery(() => db.fixedPlans.toArray(), []) ?? [];
   const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
   const gearItems = useLiveQuery(() => db.gearItems.toArray(), []) ?? [];
+  const drinkLogs = useLiveQuery(() => db.drinkLogs.toArray(), []) ?? [];
 
   const [aiConfig, setAiConfig] = useState<AIConfig | null>(null);
   const [messages, setMessages] = useState<AnalysisChatMessage[]>([]);
@@ -79,8 +80,8 @@ export function AIAnalysisModal({
   }, [messages, loading]);
 
   const snapshotInput = useMemo(
-    () => ({ scope, month, transactions, categories, budgets, debts, fixedPlans, consumables, gearItems }),
-    [scope, month, transactions, categories, budgets, debts, fixedPlans, consumables, gearItems]
+    () => ({ scope, month, transactions, categories, budgets, debts, fixedPlans, consumables, gearItems, drinkLogs }),
+    [scope, month, transactions, categories, budgets, debts, fixedPlans, consumables, gearItems, drinkLogs]
   );
 
   const snapshot = useMemo(() => buildFinancialContextSummary(snapshotInput), [snapshotInput]);

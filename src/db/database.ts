@@ -10,6 +10,7 @@ import {
   type ConsumableItem,
   type Debt,
   type DebtRepayment,
+  type DrinkLog,
   type FixedExpensePlan,
   type GearItem,
   type ImportBatch,
@@ -204,6 +205,10 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   includeDebtsInNetWorth: true,
   hideAmounts: false,
   scholarMode: true,
+  caffeineHalfLifeHours: 5.0,
+  caffeineDailyLimitMg: 400,
+  caffeineSleepThresholdMg: 50,
+  caffeineBedtime: '01:00',
   lastBackupAt: null,
   lastBackupTxCount: 0
 };
@@ -241,6 +246,7 @@ export class QingJiDB extends Dexie {
   fixedPlans!: Table<FixedExpensePlan, string>;
   consumables!: Table<ConsumableItem, string>;
   gearItems!: Table<GearItem, string>;
+  drinkLogs!: Table<DrinkLog, string>;
   settings!: Table<SettingRecord, string>;
 
   constructor(name = 'QingJiLedgerDB') {
@@ -317,6 +323,24 @@ export class QingJiDB extends Dexie {
       fixedPlans: 'id, cycle, createdAt',
       consumables: 'id, status, openedDate, createdAt',
       gearItems: 'id, status, purchaseDate, createdAt',
+      settings: 'key'
+    });
+    // v6 增量新增饮料与咖啡因摄入代谢记录表
+    this.version(6).stores({
+      accounts: 'id, sortOrder',
+      categories: 'id, type, sortOrder',
+      transactions: 'id, date, type, categoryId, accountId, debtId, importBatchId, externalTradeNo',
+      ledgerEntries: 'id, transactionId, accountId, date',
+      debts: 'id, direction, status, dueDate',
+      debtRepayments: 'id, debtId, date',
+      budgets: 'id, month',
+      importBatches: 'id, createdAt',
+      invoices: 'id, transactionId, status, issueDate, createdAt',
+      invoiceHeaders: 'id, createdAt',
+      fixedPlans: 'id, cycle, createdAt',
+      consumables: 'id, status, openedDate, createdAt',
+      gearItems: 'id, status, purchaseDate, createdAt',
+      drinkLogs: 'id, date, consumedAt, category, linkedTransactionId, createdAt',
       settings: 'key'
     });
   }

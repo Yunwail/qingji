@@ -1,0 +1,125 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { ensureDatabaseInitialized, QingJiDB } from '../db/database';
+import {
+  buildConsumedTimestamp,
+  computeCaffeineRealtimeSnapshot,
+  computeDrinkPeriodSummary,
+  computeSingleDoseCaffeineMg,
+  createDrinkLog,
+  deleteDrinkLog,
+  DRINK_PRESETS,
+  getNextBedtimeTimestamp,
+  resolveCaffeineSettings,
+  simulateAdditionalDrink
+} from './drinkService';
+
+describe('drinkService 饮料摄入与咖啡因药代动力学引擎', () => {
+  let testDb: QingJiDB;
+
+  beforeEach(async () => {
+    testDb = new QingJiDB(`test_drink_${Math.random().toString(36).slice(2)}`);
+    await ensureDatabaseInitialized(testDb);
+  });
+
+  it('Bateman 药代动力学模型：约 45 分钟达峰，随后严格按 5h 半衰期衰减', () => {
+    const t0 = computeSingleDoseCaffeineMg(150, 0, 5.0);
+    const t15m = computeSingleDoseCaffeineMg(150, 0.25, 5.0);
+    const t45m = computeSingleDoseCaffeineMg(150, 0.76, 5.0);
+    const t5h45m = computeSingleDoseCaffeineMg(150, 5.76, 5.0);
+    const t10h45m = computeSingleDoseCaffeineMg(150, 10.76, 5.0);
+
+    expect(t0).toBe(0);
+    expect(t15m).toBeGreaterThan(80);
+    expect(t45m).toBeGreaterThan(t15m);
+    expect(t45m).toBeGreaterThan(130);
+    expect(t45m).toBeLessThanOrEqual(150);
+    // 过一个半衰期（5h）后约减半，过两个半衰期（10h）后约为 1/4
+    expect(t5h45m / t45m).toBeCloseTo(0.5, 1);
+    expect(t10h45m / t45m).toBeCloseTo(0.25, 1);
+  });
+
+  it('跨午夜入睡时间（默认 01:00）与防失眠模拟预测精准', () => {
+    // 场景 1：白天 14:00 -> 目标入睡应是次日 01:00
+    const afternoon = buildConsumedTimestamp('2026-12-29', '14:00');
+    const bed1 = getNextBedtimeTimestamp(afternoon, '01:00');
+    expect(bed1).toBe(buildConsumedTimestamp('2026-12-30', '01:00'));
+
+    // 场景 2：凌晨 00:25 -> 目标入睡应是当日 01:00（35 分钟后）
+    const afterMidnight = buildConsumedTimestamp('2026-12-30', '00:25');
+    const bed2 = getNextBedtimeTimestamp(afterMidnight, '01:00');
+    expect(bed2).toBe(buildConsumedTimestamp('2026-12-30', '01:00'));
+
+    // 场景 3：晚上 21:00 模拟再喝一杯 180mg 瑞幸冰美式，到凌晨 01:00（4 小时后）必然高于 50mg 阈值
+    const night21 = buildConsumedTimestamp('2026-12-29', '21:00');
+    const settings = resolveCaffeineSettings({ caffeineBedtime: '01:00', caffeineSleepThresholdMg: 50 });
+    const sim = simulateAdditionalDrink([], 180, night21, night21, settings);
+    expect(sim.exceedsSleepThreshold).toBe(true);
+    expect(sim.projectedBedtimeMg).toBeGreaterThan(90);
+    expect(sim.projectedSafeSleepAtMs).not.toBeNull();
+  });
+
+  it('支持联动记账、无糖可乐预设、跨杯叠加曲线与 SCI 周期三线表统计', async () => {
+    // 确认内置预设包含无糖可乐 500ml 瓶装
+    const zeroCoke = DRINK_PRESETS.find((p) => p.id === 'preset_coke_zero_500');
+    expect(zeroCoke).toBeTruthy();
+    expect(zeroCoke!.caffeineMg).toBe(50);
+
+    const log1 = await createDrinkLog(
+      {
+        name: '无糖可口可乐 (500ml 瓶装)',
+        brand: '可口可乐',
+        category: 'soda_bottled',
+        date: '2026-12-29',
+        time: '12:00',
+        caffeineMg: 50,
+        volumeMl: 500,
+        priceCents: 350,
+        syncToLedger: true,
+        accountId: 'acc_wechat'
+      },
+      testDb
+    );
+
+    const log2 = await createDrinkLog(
+      {
+        name: '瑞幸 冰美式 (大杯)',
+        brand: '瑞幸',
+        category: 'coffee',
+        date: '2026-12-29',
+        time: '14:00',
+        caffeineMg: 180,
+        volumeMl: 480,
+        priceCents: 990,
+        syncToLedger: false
+      },
+      testDb
+    );
+
+    expect(log1.linkedTransactionId).toBeTruthy();
+    expect(log2.linkedTransactionId).toBeUndefined();
+
+    // 验证同步写入了消费账单（分类为奶茶咖啡 cat_s_fun_drink）
+    const txs = await testDb.transactions.toArray();
+    expect(txs).toHaveLength(1);
+    expect(txs[0].categoryId).toBe('cat_s_fun_drink');
+    expect(txs[0].amountCents).toBe(350);
+
+    const logs = await testDb.drinkLogs.toArray();
+    const now15 = buildConsumedTimestamp('2026-12-29', '15:00');
+    const snap = computeCaffeineRealtimeSnapshot(logs, now15, resolveCaffeineSettings());
+    expect(snap.todayIntakeMg).toBe(230);
+    expect(snap.todayVolumeMl).toBe(980);
+    expect(snap.todayCount).toBe(2);
+    expect(snap.currentMg).toBeGreaterThan(180);
+    expect(snap.curve.length).toBeGreaterThan(90);
+
+    const stats = computeDrinkPeriodSummary(logs, 7, '2026-12-29');
+    expect(stats.totalCount).toBe(2);
+    expect(stats.totalCaffeineMg).toBe(230);
+    expect(stats.totalSpendCents).toBe(1340);
+    expect(stats.centsPer100MgCaffeine).toBe(Math.round((1340 / 230) * 100));
+
+    await deleteDrinkLog(log2.id, testDb);
+    expect(await testDb.drinkLogs.count()).toBe(1);
+  });
+});

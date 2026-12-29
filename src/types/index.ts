@@ -165,6 +165,14 @@ export interface AppPreferences {
   hideAmounts?: boolean;
   /** 科研人/研究生小巧思彩蛋开关（默认开启，可随时关闭恢复纯商务风） */
   scholarMode?: boolean;
+  /** 咖啡因代谢半衰期（小时，默认 5.0h） */
+  caffeineHalfLifeHours?: number;
+  /** 每日咖啡因推荐上限（mg，默认 400mg） */
+  caffeineDailyLimitMg?: number;
+  /** 睡前安睡残余阈值（mg，默认 50mg） */
+  caffeineSleepThresholdMg?: number;
+  /** 目标入睡时间 HH:mm（默认 01:00） */
+  caffeineBedtime?: string;
   lastBackupAt: number | null;
   lastBackupTxCount: number;
 }
@@ -340,6 +348,38 @@ export interface GearItem {
   usageLogs: GearUsageLog[];
   /** 可选：购入时同步记账的消费交易 ID */
   transactionId?: string;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type DrinkCategory =
+  | 'soda_bottled' // 碳酸 / 瓶装饮料（无糖可乐等）
+  | 'coffee'       // 连锁咖啡 / 自冲咖啡
+  | 'milk_tea'     // 连锁奶茶 / 果茶 / 轻乳茶
+  | 'tea'          // 纯茶 / 瓶装茶饮
+  | 'energy'       // 功能饮料
+  | 'caffeine_free'; // 无咖啡因饮品
+
+export interface DrinkLog {
+  id: string;
+  name: string;
+  brand?: string;
+  category: DrinkCategory;
+  /** 摄入日期 YYYY-MM-DD */
+  date: string;
+  /** 精确到分钟的饮用时间 HH:mm */
+  time: string;
+  /** 本地精确饮用时间戳（毫秒），用于跨天咖啡因药代动力学实时曲线 */
+  consumedAt: number;
+  /** 咖啡因含量（mg，允许 0） */
+  caffeineMg: number;
+  /** 饮品容量（ml） */
+  volumeMl: number;
+  /** 本杯金额（整数分，0 表示免费/未计费） */
+  priceCents: number;
+  /** 可选：同步生成的消费交易 ID */
+  linkedTransactionId?: string;
   note: string;
   createdAt: number;
   updatedAt: number;

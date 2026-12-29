@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRightLeft, Calendar, Hash, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowRightLeft, Calendar, Coffee, Hash, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../../db/database';
 import type { Transaction, TransactionSnapshot } from '../../types';
@@ -10,6 +10,7 @@ import {
   updateTransaction
 } from '../../services/ledgerService';
 import { buildCategoryTree } from '../../services/catalogService';
+import { createDrinkLog, DRINK_PRESETS, type DrinkPreset } from '../../services/drinkService';
 import { getLocalDateString, getLocalTimeString } from '../../utils/date';
 import { centsToYuanString, evaluateCalculatorExpression } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
@@ -60,8 +61,14 @@ export function RecordModal({
   const [note, setNote] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
+  const [attachedDrinkPresetId, setAttachedDrinkPresetId] = useState<string | null>(null);
   const [showKeypad, setShowKeypad] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+
+  const quickDrinkPresets = useMemo<DrinkPreset[]>(
+    () => DRINK_PRESETS.filter((p) => p.featured).slice(0, 4),
+    []
+  );
 
   const suggestedTags = useMemo(() => {
     const freq = new Map<string, number>();
@@ -110,6 +117,7 @@ export function RecordModal({
   useEffect(() => {
     if (!isOpen) return;
     setShowKeypad(true);
+    setAttachedDrinkPresetId(null);
 
     if (editingTx) {
       const editTab: RecordTabType =
@@ -298,25 +306,49 @@ export function RecordModal({
         onToast('修改已保存', 'success');
         onClose();
       } else {
-        await createTransaction({
+        const nowTime = getLocalTimeString();
+        const createdTx = await createTransaction({
           type: tab,
           amountCents: evalRes.cents,
           categoryId: tab === 'transfer' ? undefined : categoryId,
           accountId,
           toAccountId: tab === 'transfer' ? toAccountId : null,
           date,
-          time: getLocalTimeString(),
+          time: nowTime,
           note,
           tags: finalTags,
           source: 'manual'
         });
+
+        // 若记录「奶茶咖啡」时勾选了快捷饮品预设，同步写入咖啡因代谢曲线（绝不重复记账）
+        let syncedDrinkName: string | null = null;
+        if (tab === 'expense' && categoryId === 'cat_s_fun_drink' && attachedDrinkPresetId) {
+          const preset = quickDrinkPresets.find((p) => p.id === attachedDrinkPresetId);
+          if (preset) {
+            await createDrinkLog({
+              name: note.trim() || preset.name,
+              brand: preset.brand,
+              category: preset.category,
+              date,
+              time: nowTime,
+              caffeineMg: preset.caffeineMg,
+              volumeMl: preset.volumeMl,
+              priceCents: evalRes.cents,
+              linkedTransactionId: createdTx.id,
+              syncToLedger: false
+            });
+            syncedDrinkName = `${preset.caffeineMg}mg`;
+          }
+        }
         try {
           localStorage.removeItem(DRAFT_STORAGE_KEY);
         } catch {
           // ignore
         }
         let successToast = keepOpen ? '已记一笔，请继续' : '记账成功';
-        if (scholarMode && !keepOpen) {
+        if (syncedDrinkName) {
+          successToast = `记账成功，已同步 +${syncedDrinkName} 咖啡因代谢 ☕`;
+        } else if (scholarMode && !keepOpen) {
           if (tab === 'expense' && categoryId === 'cat_s_fun_drink') {
             successToast = '续命燃料 +1，愿今天实验一次跑通 ☕';
           } else if (tab === 'expense' && categoryId === 'cat_s_other_reimburse') {
@@ -332,6 +364,7 @@ export function RecordModal({
           setExpression('');
           setNote('');
           setTagInput('');
+          setAttachedDrinkPresetId(null);
         } else {
           onClose();
         }
@@ -604,6 +637,52 @@ export function RecordModal({
                     >
                       {cat.name}
                     </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 仅在新建「奶茶咖啡」支出时出现：可选 1 秒同步计入咖啡因代谢曲线 */}
+        {!editingTx && tab === 'expense' && categoryId === 'cat_s_fun_drink' && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl px-3 py-2.5 border border-slate-200/70 dark:border-slate-800 shadow-sm space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                <Coffee className="w-3.5 h-3.5 text-[#3C5488] dark:text-[#6E88C4]" />
+                顺便计入咖啡因曲线？（可选）
+              </span>
+              {attachedDrinkPresetId && (
+                <button
+                  type="button"
+                  onClick={() => setAttachedDrinkPresetId(null)}
+                  className="text-slate-400"
+                >
+                  取消同步
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {quickDrinkPresets.map((p) => {
+                const active = attachedDrinkPresetId === p.id;
+                const shortTitle = p.name
+                  .replace(/\s*\([^)]*\)/g, '')
+                  .replace(/^无糖可口可乐$/, '无糖可乐')
+                  .replace(/^瑞幸\s+生椰拿铁$/, '生椰拿铁')
+                  .replace(/^霸王茶姬\s+伯牙绝弦$/, '伯牙绝弦')
+                  .replace(/\s+/g, '');
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setAttachedDrinkPresetId(active ? null : p.id)}
+                    className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                      active
+                        ? 'border-[#3C5488] bg-[#3C5488]/10 text-[#3C5488] dark:border-[#6E88C4] dark:text-[#9AB2E6]'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {shortTitle} {p.caffeineMg}mg
                   </button>
                 );
               })}

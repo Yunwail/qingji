@@ -130,14 +130,22 @@ export async function pushBackupToGitHubGist(
 
   // 防空白覆盖保护：自动静默备份绝不拿空账本去覆盖云端
   if (options.isAuto) {
-    const [txCount, debtCount, gearCount, consCount, invCount] = await Promise.all([
+    const [txCount, debtCount, gearCount, consCount, invCount, drinkCount] = await Promise.all([
       targetDb.transactions.count(),
       targetDb.debts.count(),
       targetDb.gearItems.count(),
       targetDb.consumables.count(),
-      targetDb.invoices.count()
+      targetDb.invoices.count(),
+      targetDb.drinkLogs.count()
     ]);
-    if (txCount === 0 && debtCount === 0 && gearCount === 0 && consCount === 0 && invCount === 0) {
+    if (
+      txCount === 0 &&
+      debtCount === 0 &&
+      gearCount === 0 &&
+      consCount === 0 &&
+      invCount === 0 &&
+      drinkCount === 0
+    ) {
       return {
         gistId: config.gistId,
         syncedAt: Date.now(),

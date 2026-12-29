@@ -16,6 +16,7 @@ import { AIRecordModal } from './components/ai/AIRecordModal';
 import { AIAnalysisModal } from './components/ai/AIAnalysisModal';
 import { InvoiceCenterModal } from './components/invoice/InvoiceCenterModal';
 import { FixedExpensePlanModal } from './components/plan/FixedExpensePlanModal';
+import { DrinkCaffeineModal } from './components/drink/DrinkCaffeineModal';
 import { REIMBURSE_CATEGORY_ID } from './services/reimburseService';
 
 type NavTab = 'transactions' | 'stats' | 'assets' | 'settings';
@@ -46,6 +47,10 @@ export default function App() {
   });
   const [highlightedReimburseTxId, setHighlightedReimburseTxId] = useState<string | null>(null);
   const [fixedPlansOpen, setFixedPlansOpen] = useState(false);
+  const [drinkModalState, setDrinkModalState] = useState<{ open: boolean; openAdd: boolean }>({
+    open: false,
+    openAdd: false
+  });
   const [invoiceCenterState, setInvoiceCenterState] = useState<{
     open: boolean;
     tab: 'invoices' | 'headers';
@@ -64,9 +69,9 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // 监听全量账本变更指纹（含发票附件与抬头），用于防抖自动静默云备份
+  // 监听全量账本变更指纹（含发票附件、抬头与饮品记录），用于防抖自动静默云备份
   const dataFingerprint = useLiveQuery(async () => {
-    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems, invoices, invoiceHeaders] =
+    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems, invoices, invoiceHeaders, drinkLogs] =
       await Promise.all([
         db.transactions.toArray(),
         db.debts.toArray(),
@@ -77,7 +82,8 @@ export default function App() {
         db.consumables.toArray(),
         db.gearItems.toArray(),
         db.invoices.toArray(),
-        db.invoiceHeaders.toArray()
+        db.invoiceHeaders.toArray(),
+        db.drinkLogs.toArray()
       ]);
     const maxTxUpdated = txs.reduce((m, t) => Math.max(m, t.updatedAt), 0);
     const maxDebtUpdated = debts.reduce((m, d) => Math.max(m, d.updatedAt), 0);
@@ -86,7 +92,8 @@ export default function App() {
     const maxGearUpdated = gearItems.reduce((m, g) => Math.max(m, g.updatedAt), 0);
     const maxInvUpdated = invoices.reduce((m, i) => Math.max(m, i.updatedAt), 0);
     const maxHdrUpdated = invoiceHeaders.reduce((m, h) => Math.max(m, h.updatedAt), 0);
-    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}|${invoices.length}:${maxInvUpdated}|${invoiceHeaders.length}:${maxHdrUpdated}`;
+    const maxDrinkUpdated = drinkLogs.reduce((m, d) => Math.max(m, d.updatedAt), 0);
+    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}|${invoices.length}:${maxInvUpdated}|${invoiceHeaders.length}:${maxHdrUpdated}|${drinkLogs.length}:${maxDrinkUpdated}`;
   }, []);
 
   const prevFingerprintRef = useRef<string | null>(null);
@@ -314,6 +321,7 @@ export default function App() {
                 setActiveTab('settings');
                 setSettingsExternalDrawer('budget');
               }}
+              onOpenDrinkModal={(openAdd = false) => setDrinkModalState({ open: true, openAdd })}
             />
           )}
 
@@ -328,6 +336,7 @@ export default function App() {
               onOpenDebtDetail={handleOpenDebtFromTx}
               onOpenAIAnalysis={(scope, m) => setAiAnalysisState({ open: true, scope, month: m })}
               onOpenFixedPlans={() => setFixedPlansOpen(true)}
+              onOpenDrinkModal={() => setDrinkModalState({ open: true, openAdd: false })}
             />
           )}
 
@@ -529,6 +538,16 @@ export default function App() {
           hideAmounts={hideAmounts}
           onToggleHideAmounts={handleToggleHideAmounts}
           onClose={() => setFixedPlansOpen(false)}
+          onToast={(m, v) => showToast(m, v)}
+        />
+
+        {/* 饮料摄入与咖啡因实时代谢曲线全屏弹窗 */}
+        <DrinkCaffeineModal
+          isOpen={drinkModalState.open}
+          initialOpenAdd={drinkModalState.openAdd}
+          isDark={isDark}
+          hideAmounts={hideAmounts}
+          onClose={() => setDrinkModalState({ open: false, openAdd: false })}
           onToast={(m, v) => showToast(m, v)}
         />
       </div>

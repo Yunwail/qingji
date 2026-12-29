@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BarChart3, ListOrdered, Plus, RefreshCw, RotateCcw, Settings, Wallet } from 'lucide-react';
+import { BarChart3, HeartPulse, ListOrdered, Plus, RefreshCw, RotateCcw, Wallet } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { db, ensureDatabaseInitialized, getCloudSyncConfig, getPreferences, savePreferences } from './db/database';
@@ -9,6 +9,7 @@ import { pushBackupToGitHubGist } from './services/cloudSyncService';
 import { getLocalMonthString } from './utils/date';
 import { TransactionsPage } from './pages/TransactionsPage';
 import { StatsPage } from './pages/StatsPage';
+import { HealthPage, type HealthSubTab } from './pages/HealthPage';
 import { AssetsPage, type AssetsSubTab } from './pages/AssetsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { RecordModal } from './components/record/RecordModal';
@@ -16,10 +17,10 @@ import { AIRecordModal } from './components/ai/AIRecordModal';
 import { AIAnalysisModal } from './components/ai/AIAnalysisModal';
 import { InvoiceCenterModal } from './components/invoice/InvoiceCenterModal';
 import { FixedExpensePlanModal } from './components/plan/FixedExpensePlanModal';
-import { DrinkCaffeineModal } from './components/drink/DrinkCaffeineModal';
 import { REIMBURSE_CATEGORY_ID } from './services/reimburseService';
+import { useModalBackHandler } from './hooks/useModalBackHandler';
 
-type NavTab = 'transactions' | 'stats' | 'assets' | 'settings';
+type NavTab = 'transactions' | 'stats' | 'health' | 'assets';
 
 interface ToastState {
   message: string;
@@ -30,7 +31,9 @@ interface ToastState {
 export default function App() {
   const [ready, setReady] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>('transactions');
+  const [healthSubTab, setHealthSubTab] = useState<HealthSubTab>('caffeine');
   const [assetsSubTab, setAssetsSubTab] = useState<AssetsSubTab>('accounts');
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedDebtIdExternal, setSelectedDebtIdExternal] = useState<string | null>(null);
   const [settingsExternalDrawer, setSettingsExternalDrawer] = useState<'budget' | 'ai' | null>(null);
   const [month, setMonth] = useState(getLocalMonthString());
@@ -47,10 +50,18 @@ export default function App() {
   });
   const [highlightedReimburseTxId, setHighlightedReimburseTxId] = useState<string | null>(null);
   const [fixedPlansOpen, setFixedPlansOpen] = useState(false);
-  const [drinkModalState, setDrinkModalState] = useState<{ open: boolean; openAdd: boolean }>({
-    open: false,
-    openAdd: false
-  });
+
+  const openSettings = useCallback((drawer: 'budget' | 'ai' | null = null) => {
+    setSettingsExternalDrawer(drawer);
+    setSettingsOpen(true);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setSettingsExternalDrawer(null);
+  }, []);
+
+  useModalBackHandler(settingsOpen && !settingsExternalDrawer, closeSettings, 'app_settings_overlay');
   const [invoiceCenterState, setInvoiceCenterState] = useState<{
     open: boolean;
     tab: 'invoices' | 'headers';
@@ -69,9 +80,9 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // 监听全量账本变更指纹（含发票附件、抬头、饮品与心愿单），用于防抖自动静默云备份
+  // 监听全量账本与健康数据变更指纹（含睡眠、饮品、发票、心愿单），用于防抖自动静默云备份
   const dataFingerprint = useLiveQuery(async () => {
-    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems, invoices, invoiceHeaders, drinkLogs, wishlistItems] =
+    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems, invoices, invoiceHeaders, drinkLogs, wishlistItems, sleepRecords] =
       await Promise.all([
         db.transactions.toArray(),
         db.debts.toArray(),
@@ -84,7 +95,8 @@ export default function App() {
         db.invoices.toArray(),
         db.invoiceHeaders.toArray(),
         db.drinkLogs.toArray(),
-        db.wishlistItems.toArray()
+        db.wishlistItems.toArray(),
+        db.sleepRecords.toArray()
       ]);
     const maxTxUpdated = txs.reduce((m, t) => Math.max(m, t.updatedAt), 0);
     const maxDebtUpdated = debts.reduce((m, d) => Math.max(m, d.updatedAt), 0);
@@ -95,7 +107,8 @@ export default function App() {
     const maxHdrUpdated = invoiceHeaders.reduce((m, h) => Math.max(m, h.updatedAt), 0);
     const maxDrinkUpdated = drinkLogs.reduce((m, d) => Math.max(m, d.updatedAt), 0);
     const maxWishUpdated = wishlistItems.reduce((m, w) => Math.max(m, w.updatedAt), 0);
-    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}|${invoices.length}:${maxInvUpdated}|${invoiceHeaders.length}:${maxHdrUpdated}|${drinkLogs.length}:${maxDrinkUpdated}|${wishlistItems.length}:${maxWishUpdated}`;
+    const maxSleepUpdated = sleepRecords.reduce((m, s) => Math.max(m, s.updatedAt), 0);
+    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}|${invoices.length}:${maxInvUpdated}|${invoiceHeaders.length}:${maxHdrUpdated}|${drinkLogs.length}:${maxDrinkUpdated}|${wishlistItems.length}:${maxWishUpdated}|${sleepRecords.length}:${maxSleepUpdated}`;
   }, []);
 
   const prevFingerprintRef = useRef<string | null>(null);
@@ -319,11 +332,8 @@ export default function App() {
                 setAssetsSubTab('reimburse');
               }}
               onOpenAI={() => setAiOpen(true)}
-              onOpenBudgetSettings={() => {
-                setActiveTab('settings');
-                setSettingsExternalDrawer('budget');
-              }}
-              onOpenDrinkModal={(openAdd = false) => setDrinkModalState({ open: true, openAdd })}
+              onOpenBudgetSettings={() => openSettings('budget')}
+              onOpenSettings={() => openSettings(null)}
             />
           )}
 
@@ -338,7 +348,23 @@ export default function App() {
               onOpenDebtDetail={handleOpenDebtFromTx}
               onOpenAIAnalysis={(scope, m) => setAiAnalysisState({ open: true, scope, month: m })}
               onOpenFixedPlans={() => setFixedPlansOpen(true)}
-              onOpenDrinkModal={() => setDrinkModalState({ open: true, openAdd: false })}
+              onOpenDrinkModal={() => {
+                setActiveTab('health');
+                setHealthSubTab('caffeine');
+              }}
+              onOpenSettings={() => openSettings(null)}
+            />
+          )}
+
+          {activeTab === 'health' && (
+            <HealthPage
+              activeSubTab={healthSubTab}
+              onChangeSubTab={setHealthSubTab}
+              isDark={isDark}
+              hideAmounts={hideAmounts}
+              onOpenSettings={() => openSettings(null)}
+              onOpenAISettings={() => openSettings('ai')}
+              onToast={(m, v) => showToast(m, v)}
             />
           )}
 
@@ -363,56 +389,74 @@ export default function App() {
                 })
               }
               onEditTransaction={handleEditTransaction}
-              onToast={(m, v) => showToast(m, v)}
-            />
-          )}
-
-          {activeTab === 'settings' && (
-            <SettingsPage
-              month={month}
-              externalDrawer={settingsExternalDrawer}
-              onClearExternalDrawer={() => setSettingsExternalDrawer(null)}
-              onOpenInvoiceCenter={(tab = 'invoices') =>
-                setInvoiceCenterState({ open: true, tab, prefillTx: null, filterTxId: null })
-              }
-              onOpenFixedPlans={() => setFixedPlansOpen(true)}
-              onOpenConsumables={() => {
-                setActiveTab('assets');
-                setAssetsSubTab('items');
-              }}
-              onThemeChange={setThemeMode}
+              onOpenSettings={() => openSettings(null)}
               onToast={(m, v) => showToast(m, v)}
             />
           )}
         </main>
 
-        {/* 底部 5-Tab 毛玻璃导航栏（清爽白灰 + 单一翡翠绿主强调色） */}
+        {/* 设置与数据全屏视图（顶部右上角齿轮唤起，支持鸿蒙侧滑返回） */}
+        {settingsOpen && (
+          <div className="fixed inset-0 z-40 bg-slate-50 dark:bg-slate-950 overflow-y-auto">
+            <div className="max-w-lg mx-auto min-h-screen safe-pt">
+              <SettingsPage
+                month={month}
+                externalDrawer={settingsExternalDrawer}
+                onClearExternalDrawer={() => setSettingsExternalDrawer(null)}
+                onClose={closeSettings}
+                onOpenInvoiceCenter={(tab = 'invoices') => {
+                  closeSettings();
+                  setInvoiceCenterState({ open: true, tab, prefillTx: null, filterTxId: null });
+                }}
+                onOpenFixedPlans={() => {
+                  closeSettings();
+                  setFixedPlansOpen(true);
+                }}
+                onOpenConsumables={() => {
+                  closeSettings();
+                  setActiveTab('assets');
+                  setAssetsSubTab('items');
+                }}
+                onThemeChange={setThemeMode}
+                onToast={(m, v) => showToast(m, v)}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* 底部 5-Tab 毛玻璃导航栏（方案 A2：明细 | 统计 | [+] | 健康 | 资产） */}
         <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border-t border-black/[0.06] dark:border-white/[0.07] safe-pb">
           <div className="max-w-lg mx-auto grid grid-cols-5 items-center h-16 px-2">
             <button
               type="button"
-              onClick={() => setActiveTab('transactions')}
+              onClick={() => {
+                closeSettings();
+                setActiveTab('transactions');
+              }}
               className={`flex flex-col items-center justify-center gap-0.5 py-1.5 transition ${
-                activeTab === 'transactions'
+                !settingsOpen && activeTab === 'transactions'
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
               }`}
             >
-              <ListOrdered className={`w-5 h-5 ${activeTab === 'transactions' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
-              <span className={`text-[10px] ${activeTab === 'transactions' ? 'font-bold' : 'font-medium'}`}>明细</span>
+              <ListOrdered className={`w-5 h-5 ${!settingsOpen && activeTab === 'transactions' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
+              <span className={`text-[10px] ${!settingsOpen && activeTab === 'transactions' ? 'font-bold' : 'font-medium'}`}>明细</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setActiveTab('stats')}
+              onClick={() => {
+                closeSettings();
+                setActiveTab('stats');
+              }}
               className={`flex flex-col items-center justify-center gap-0.5 py-1.5 transition ${
-                activeTab === 'stats'
+                !settingsOpen && activeTab === 'stats'
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
               }`}
             >
-              <BarChart3 className={`w-5 h-5 ${activeTab === 'stats' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
-              <span className={`text-[10px] ${activeTab === 'stats' ? 'font-bold' : 'font-medium'}`}>统计</span>
+              <BarChart3 className={`w-5 h-5 ${!settingsOpen && activeTab === 'stats' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
+              <span className={`text-[10px] ${!settingsOpen && activeTab === 'stats' ? 'font-bold' : 'font-medium'}`}>统计</span>
             </button>
 
             <div className="flex justify-center">
@@ -428,28 +472,34 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setActiveTab('assets')}
+              onClick={() => {
+                closeSettings();
+                setActiveTab('health');
+              }}
               className={`flex flex-col items-center justify-center gap-0.5 py-1.5 transition ${
-                activeTab === 'assets'
+                !settingsOpen && activeTab === 'health'
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
               }`}
             >
-              <Wallet className={`w-5 h-5 ${activeTab === 'assets' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
-              <span className={`text-[10px] ${activeTab === 'assets' ? 'font-bold' : 'font-medium'}`}>资产</span>
+              <HeartPulse className={`w-5 h-5 ${!settingsOpen && activeTab === 'health' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
+              <span className={`text-[10px] ${!settingsOpen && activeTab === 'health' ? 'font-bold' : 'font-medium'}`}>健康</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setActiveTab('settings')}
+              onClick={() => {
+                closeSettings();
+                setActiveTab('assets');
+              }}
               className={`flex flex-col items-center justify-center gap-0.5 py-1.5 transition ${
-                activeTab === 'settings'
+                !settingsOpen && activeTab === 'assets'
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
               }`}
             >
-              <Settings className={`w-5 h-5 ${activeTab === 'settings' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
-              <span className={`text-[10px] ${activeTab === 'settings' ? 'font-bold' : 'font-medium'}`}>我的</span>
+              <Wallet className={`w-5 h-5 ${!settingsOpen && activeTab === 'assets' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
+              <span className={`text-[10px] ${!settingsOpen && activeTab === 'assets' ? 'font-bold' : 'font-medium'}`}>资产</span>
             </button>
           </div>
         </nav>
@@ -497,10 +547,7 @@ export default function App() {
         <AIRecordModal
           isOpen={aiOpen}
           onClose={() => setAiOpen(false)}
-          onOpenAISettings={() => {
-            setActiveTab('settings');
-            setSettingsExternalDrawer('ai');
-          }}
+          onOpenAISettings={() => openSettings('ai')}
           onToast={(m, v) => showToast(m, v)}
         />
 
@@ -510,10 +557,7 @@ export default function App() {
           scope={aiAnalysisState.scope}
           month={aiAnalysisState.month}
           onClose={() => setAiAnalysisState((prev) => ({ ...prev, open: false }))}
-          onOpenAISettings={() => {
-            setActiveTab('settings');
-            setSettingsExternalDrawer('ai');
-          }}
+          onOpenAISettings={() => openSettings('ai')}
           onToast={(m, v) => showToast(m, v)}
         />
 
@@ -540,16 +584,6 @@ export default function App() {
           hideAmounts={hideAmounts}
           onToggleHideAmounts={handleToggleHideAmounts}
           onClose={() => setFixedPlansOpen(false)}
-          onToast={(m, v) => showToast(m, v)}
-        />
-
-        {/* 饮料摄入与咖啡因实时代谢曲线全屏弹窗 */}
-        <DrinkCaffeineModal
-          isOpen={drinkModalState.open}
-          initialOpenAdd={drinkModalState.openAdd}
-          isDark={isDark}
-          hideAmounts={hideAmounts}
-          onClose={() => setDrinkModalState({ open: false, openAdd: false })}
           onToast={(m, v) => showToast(m, v)}
         />
       </div>

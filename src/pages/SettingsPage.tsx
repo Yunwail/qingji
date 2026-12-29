@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Archive,
+  ArrowLeft,
   CalendarClock,
   CheckCircle2,
   ChevronRight,
@@ -74,6 +75,7 @@ interface SettingsPageProps {
   month: string;
   externalDrawer?: 'budget' | 'ai' | null;
   onClearExternalDrawer?: () => void;
+  onClose?: () => void;
   onOpenInvoiceCenter: (tab?: 'invoices' | 'headers') => void;
   onOpenFixedPlans: () => void;
   onOpenConsumables: () => void;
@@ -89,6 +91,7 @@ export function SettingsPage({
   month,
   externalDrawer,
   onClearExternalDrawer,
+  onClose,
   onOpenInvoiceCenter,
   onOpenFixedPlans,
   onOpenConsumables,
@@ -383,9 +386,19 @@ export function SettingsPage({
 
   return (
     <div className="px-4 pt-3 pb-24 space-y-4">
-      <div className="flex items-center justify-between px-1">
+      <div className="flex items-center gap-2.5 px-1">
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-2xl surface-card text-slate-700 dark:text-slate-200 active:scale-95 transition shrink-0"
+            aria-label="返回"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        )}
         <div>
-          <h1 className="text-lg font-extrabold text-slate-900 dark:text-white">我的 · 设置与数据</h1>
+          <h1 className="text-lg font-extrabold text-slate-900 dark:text-white">设置与数据</h1>
           <p className="text-xs text-slate-400">纯本地零后端架构 · 数据完全掌握在你自己手里</p>
         </div>
       </div>

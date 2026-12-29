@@ -1,16 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpDown, ChevronLeft, ChevronRight, Coffee, Hash, Plus, Receipt, Search, Sparkles, SlidersHorizontal, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ArrowUpDown, ChevronLeft, ChevronRight, Hash, Receipt, Search, Settings, Sparkles, SlidersHorizontal, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, getPreferences } from '../db/database';
+import { db } from '../db/database';
 import type { Transaction } from '../types';
 import { computeBudgetProgress, computePeriodSummary, computeTagSummaries } from '../services/statsService';
 import { formatCategoryDisplayName, sortDailyTransactionsByCategory } from '../services/catalogService';
 import { isPendingReimbursement } from '../services/reimburseService';
-import {
-  computeCaffeineRealtimeSnapshot,
-  formatClockWithDayHint,
-  resolveCaffeineSettings
-} from '../services/drinkService';
 import {
   formatFriendlyDate,
   formatMonthLabel,
@@ -37,7 +32,7 @@ interface TransactionsPageProps {
   onOpenReimburseTab: () => void;
   onOpenAI: () => void;
   onOpenBudgetSettings: () => void;
-  onOpenDrinkModal: (openAdd?: boolean) => void;
+  onOpenSettings: () => void;
 }
 
 export function TransactionsPage({
@@ -50,26 +45,12 @@ export function TransactionsPage({
   onOpenReimburseTab,
   onOpenAI,
   onOpenBudgetSettings,
-  onOpenDrinkModal
+  onOpenSettings
 }: TransactionsPageProps) {
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
-  const drinkLogs = useLiveQuery(() => db.drinkLogs.toArray(), []) ?? [];
-  const prefs = useLiveQuery(() => getPreferences(), []);
-
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  const caffeineSettings = useMemo(() => resolveCaffeineSettings(prefs), [prefs]);
-  const caffeineSnap = useMemo(
-    () => computeCaffeineRealtimeSnapshot(drinkLogs, nowMs, caffeineSettings),
-    [drinkLogs, nowMs, caffeineSettings]
-  );
 
   const [keyword, setKeyword] = useState('');
   const [searchAllMonths, setSearchAllMonths] = useState(false);
@@ -347,6 +328,14 @@ export function TransactionsPage({
           >
             <SlidersHorizontal className="w-4 h-4" />
           </button>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="p-2.5 rounded-2xl surface-card text-slate-600 dark:text-slate-300 active:scale-95 transition"
+            aria-label="打开设置与数据"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
@@ -448,58 +437,6 @@ export function TransactionsPage({
             + 设置本月预算
           </button>
         )}
-      </div>
-
-      {/* 极简轻量化单行咖啡因状态条（点击看实时代谢曲线，右侧 1 秒记一杯） */}
-      <div className="surface-card rounded-2xl px-3.5 py-2 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => onOpenDrinkModal(false)}
-          className="flex-1 min-w-0 flex items-center gap-2 text-left active:opacity-75"
-        >
-          <Coffee
-            className={`w-4 h-4 shrink-0 ${
-              caffeineSnap.bedtimePredictedMg > caffeineSettings.sleepThresholdMg
-                ? 'text-[#E64B35]'
-                : caffeineSnap.currentMg > 0
-                  ? 'text-[#3C5488] dark:text-[#6E88C4]'
-                  : 'text-slate-400'
-            }`}
-          />
-          {caffeineSnap.currentMg >= 1 || caffeineSnap.todayCount > 0 ? (
-            <span className="text-xs text-slate-700 dark:text-slate-200 truncate tabular-nums">
-              残余 <strong className="text-slate-900 dark:text-white">{Math.round(caffeineSnap.currentMg)}mg</strong>
-              <span className="text-slate-400 mx-1">·</span>
-              {caffeineSnap.safeSleepAtMs ? (
-                <span
-                  className={
-                    caffeineSnap.bedtimePredictedMg > caffeineSettings.sleepThresholdMg
-                      ? 'text-[#E64B35] font-semibold'
-                      : 'text-[#00A087] dark:text-[#19B89D] font-semibold'
-                  }
-                >
-                  安睡 {formatClockWithDayHint(caffeineSnap.safeSleepAtMs, nowMs)}
-                </span>
-              ) : (
-                <span className="text-[#00A087] dark:text-[#19B89D] font-semibold">
-                  今日 {caffeineSnap.todayCount} 杯 · 已达安睡
-                </span>
-              )}
-            </span>
-          ) : (
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
-              饮品与咖啡因代谢 · 点击查看 PK 曲线
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => onOpenDrinkModal(true)}
-          className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center gap-0.5 shrink-0 active:scale-95 transition"
-        >
-          <Plus className="w-3 h-3" />
-          1杯
-        </button>
       </div>
 
       {/* 极简轻量化单行待报销提醒条 */}

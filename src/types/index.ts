@@ -415,6 +415,87 @@ export interface WishlistItem {
   updatedAt: number;
 }
 
+export type HRCurveType = 'hammock' | 'downward_slope' | 'elevated' | 'fragmented';
+export type SleepConfounder = 'ddl' | 'exercise' | 'alcohol' | 'illness' | 'stress' | 'late_meal';
+export type SleepSource = 'huawei_img2' | 'huawei_export' | 'manual';
+
+export interface SleepStageSegment {
+  /** 相对入睡开始的偏移分钟（0 ~ totalSleepMinutes） */
+  startMin: number;
+  endMin: number;
+  stage: 'deep' | 'light' | 'rem' | 'awake';
+}
+
+export interface SleepHRPoint {
+  /** 相对入睡开始的偏移分钟 */
+  offsetMin: number;
+  bpm: number;
+}
+
+export interface SleepRecord {
+  id: string;
+  /** 醒来所属日期 YYYY-MM-DD（与华为运动健康「睡眠」日视图日期一致） */
+  date: string;
+  /** 入睡时刻 HH:mm */
+  fallAsleepTime: string;
+  /** 醒来时刻 HH:mm */
+  wakeUpTime: string;
+  /** 实际入睡本地时间戳（毫秒），用于精准对齐入睡瞬间的体内咖啡因残余量 */
+  fallAsleepAt: number;
+  /** 实际醒来本地时间戳（毫秒） */
+  wakeUpAt: number;
+  /** 夜间总睡眠时长（分钟） */
+  totalSleepMinutes: number;
+  /** 各阶段占比（0~100 整数）与时长（分钟） */
+  deepPct: number;
+  lightPct: number;
+  remPct: number;
+  deepMinutes: number;
+  lightMinutes: number;
+  remMinutes: number;
+  /** 夜间清醒次数（图2黄色峰值数） */
+  awakeCount: number;
+  /** 深睡连续性（0~100） */
+  deepContinuity?: number;
+  /** 睡眠客观评分 / 华为评分（0~100） */
+  sleepScore?: number;
+  /** 夜间心率指标（bpm） */
+  minHr?: number;
+  maxHr?: number;
+  avgHr?: number;
+  /** 入睡前 2 小时平均心率（捕捉交感神经降温延迟 / 隐性咖啡因负担） */
+  first2hAvgHr?: number;
+  /** 深睡期平均心率（排除醒来尖峰干扰） */
+  deepSleepAvgHr?: number;
+  /** REM 期平均心率 */
+  remAvgHr?: number;
+  /** 达到最低心率的相对分钟（入睡后多少分钟探底） */
+  hrNadirOffsetMin?: number;
+  /** 最低心率时刻 HH:mm */
+  hrNadirTime?: string;
+  /** 心率降温潜伏期（入睡后多少分钟进入低位恢复区） */
+  hrDipLatencyMin?: number;
+  /** 夜间心率恢复曲线分型（Oura 同款生理分型） */
+  hrCurveType?: HRCurveType;
+  /** 夜间血氧范围（%） */
+  minSpo2?: number;
+  maxSpo2?: number;
+  /** 可选呼吸质量（0~100） */
+  breathingQuality?: number;
+  /** 压缩后的下采样心率点（约 48 个点） */
+  hrSeries?: SleepHRPoint[];
+  /** 压缩后的睡眠分期段落 */
+  stageSegments?: SleepStageSegment[];
+  /** 干扰因子标记 */
+  confounders?: SleepConfounder[];
+  /** 可选主观体感（1~5） */
+  subjectiveFeeling?: number;
+  source: SleepSource;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface TransactionSnapshot {
   transaction: Transaction;
   ledgerEntries: LedgerEntry[];

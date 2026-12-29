@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Archive, ArrowRightLeft, ChevronDown, ChevronRight, ChevronUp, Plus, Sliders, X } from 'lucide-react';
+import { Archive, ArrowRightLeft, ChevronDown, ChevronRight, ChevronUp, Plus, Settings, Sliders, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../db/database';
 import type { Account, AccountSubType, AccountType, Transaction } from '../types';
@@ -38,6 +38,7 @@ interface AssetsPageProps {
     filterTxId?: string | null;
   }) => void;
   onEditTransaction: (tx: Transaction) => void;
+  onOpenSettings: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
@@ -63,6 +64,7 @@ export function AssetsPage({
   onQuickAddReimburse,
   onOpenInvoiceCenter,
   onEditTransaction,
+  onOpenSettings,
   onToast
 }: AssetsPageProps) {
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
@@ -186,60 +188,70 @@ export function AssetsPage({
 
   return (
     <div className="px-4 pt-3 pb-24 space-y-4">
-      {/* 顶部四页签切换：极简纯灰白，告别彩色角标噪点 */}
-      <div className="grid grid-cols-4 bg-slate-200/65 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold gap-1">
+      {/* 顶部四页签切换 + 右上角设置齿轮 */}
+      <div className="flex items-center gap-2">
+        <div className="flex-1 grid grid-cols-4 bg-slate-200/65 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold gap-1">
+          <button
+            type="button"
+            onClick={() => onChangeSubTab('accounts')}
+            className={`py-2 rounded-xl transition whitespace-nowrap ${
+              activeSubTab === 'accounts'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500'
+            }`}
+          >
+            账户
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeSubTab('debts')}
+            className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
+              activeSubTab === 'debts'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500'
+            }`}
+          >
+            借贷
+            {activeDebtCount > 0 && (
+              <span className="text-[10px] font-semibold opacity-60 tabular-nums">{activeDebtCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeSubTab('reimburse')}
+            className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
+              activeSubTab === 'reimburse'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500'
+            }`}
+          >
+            报销
+            {pendingReimburseCount > 0 && (
+              <span className="text-[10px] font-semibold opacity-60 tabular-nums">{pendingReimburseCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeSubTab('items')}
+            className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
+              activeSubTab === 'items'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500'
+            }`}
+          >
+            物品
+            {totalActiveItemsCount > 0 && (
+              <span className="text-[10px] font-semibold opacity-60 tabular-nums">{totalActiveItemsCount}</span>
+            )}
+          </button>
+        </div>
         <button
           type="button"
-          onClick={() => onChangeSubTab('accounts')}
-          className={`py-2 rounded-xl transition whitespace-nowrap ${
-            activeSubTab === 'accounts'
-              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-              : 'text-slate-500'
-          }`}
+          onClick={onOpenSettings}
+          className="p-2.5 rounded-2xl surface-card text-slate-600 dark:text-slate-300 shrink-0 active:scale-95 transition"
+          aria-label="打开设置与数据"
         >
-          账户
-        </button>
-        <button
-          type="button"
-          onClick={() => onChangeSubTab('debts')}
-          className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
-            activeSubTab === 'debts'
-              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-              : 'text-slate-500'
-          }`}
-        >
-          借贷
-          {activeDebtCount > 0 && (
-            <span className="text-[10px] font-semibold opacity-60 tabular-nums">{activeDebtCount}</span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => onChangeSubTab('reimburse')}
-          className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
-            activeSubTab === 'reimburse'
-              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-              : 'text-slate-500'
-          }`}
-        >
-          报销
-          {pendingReimburseCount > 0 && (
-            <span className="text-[10px] font-semibold opacity-60 tabular-nums">{pendingReimburseCount}</span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => onChangeSubTab('items')}
-          className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
-            activeSubTab === 'items'
-              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-              : 'text-slate-500'
-          }`}
-        >
-          物品
-          {totalActiveItemsCount > 0 && (
-            <span className="text-[10px] font-semibold opacity-60 tabular-nums">{totalActiveItemsCount}</span>
-          )}
+          <Settings className="w-4 h-4" />
         </button>
       </div>
 

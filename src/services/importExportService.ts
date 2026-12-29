@@ -1063,6 +1063,66 @@ const BackupDataSchema = z.object({
       })
     )
     .optional(),
+  sleepRecords: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        date: z.string().refine(isValidDateString, '无效日期'),
+        fallAsleepTime: z.string(),
+        wakeUpTime: z.string(),
+        fallAsleepAt: z.number(),
+        wakeUpAt: z.number(),
+        totalSleepMinutes: z.number().int().positive(),
+        deepPct: z.number().min(0).max(100),
+        lightPct: z.number().min(0).max(100),
+        remPct: z.number().min(0).max(100),
+        deepMinutes: z.number().int().nonnegative(),
+        lightMinutes: z.number().int().nonnegative(),
+        remMinutes: z.number().int().nonnegative(),
+        awakeCount: z.number().int().nonnegative(),
+        deepContinuity: z.number().min(0).max(100).optional(),
+        sleepScore: z.number().min(0).max(100).optional(),
+        minHr: z.number().positive().optional(),
+        maxHr: z.number().positive().optional(),
+        avgHr: z.number().positive().optional(),
+        first2hAvgHr: z.number().positive().optional(),
+        deepSleepAvgHr: z.number().positive().optional(),
+        remAvgHr: z.number().positive().optional(),
+        hrNadirOffsetMin: z.number().nonnegative().optional(),
+        hrNadirTime: z.string().optional(),
+        hrDipLatencyMin: z.number().nonnegative().optional(),
+        hrCurveType: z.enum(['hammock', 'downward_slope', 'elevated', 'fragmented']).optional(),
+        minSpo2: z.number().min(50).max(100).optional(),
+        maxSpo2: z.number().min(50).max(100).optional(),
+        breathingQuality: z.number().min(0).max(100).optional(),
+        hrSeries: z
+          .array(
+            z.object({
+              offsetMin: z.number().nonnegative(),
+              bpm: z.number().positive()
+            })
+          )
+          .optional(),
+        stageSegments: z
+          .array(
+            z.object({
+              startMin: z.number().nonnegative(),
+              endMin: z.number().nonnegative(),
+              stage: z.enum(['deep', 'light', 'rem', 'awake'])
+            })
+          )
+          .optional(),
+        confounders: z
+          .array(z.enum(['ddl', 'exercise', 'alcohol', 'illness', 'stress', 'late_meal']))
+          .optional(),
+        subjectiveFeeling: z.number().int().min(1).max(5).optional(),
+        source: z.enum(['huawei_img2', 'huawei_export', 'manual']),
+        note: z.string(),
+        createdAt: z.number(),
+        updatedAt: z.number()
+      })
+    )
+    .optional(),
   preferences: z
     .object({
       theme: z.enum(['light', 'dark', 'system']),
@@ -1106,6 +1166,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     gearItems,
     drinkLogs,
     wishlistItems,
+    sleepRecords,
     preferences
   ] = await Promise.all([
     targetDb.accounts.toArray(),
@@ -1123,6 +1184,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     targetDb.gearItems.toArray(),
     targetDb.drinkLogs.toArray(),
     targetDb.wishlistItems.toArray(),
+    targetDb.sleepRecords.toArray(),
     getPreferences(targetDb)
   ]);
 
@@ -1151,6 +1213,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     gearItems,
     drinkLogs,
     wishlistItems,
+    sleepRecords,
     preferences: nextPrefs
   };
 
@@ -1261,6 +1324,7 @@ export async function restoreBackupJson(
       targetDb.gearItems,
       targetDb.drinkLogs,
       targetDb.wishlistItems,
+      targetDb.sleepRecords,
       targetDb.settings
     ],
     async () => {
@@ -1279,6 +1343,7 @@ export async function restoreBackupJson(
       await targetDb.gearItems.clear();
       await targetDb.drinkLogs.clear();
       await targetDb.wishlistItems.clear();
+      await targetDb.sleepRecords.clear();
 
       if (data.accounts.length > 0) await targetDb.accounts.bulkAdd(data.accounts);
       if (data.categories.length > 0) await targetDb.categories.bulkAdd(data.categories);
@@ -1295,6 +1360,7 @@ export async function restoreBackupJson(
       if (data.gearItems && data.gearItems.length > 0) await targetDb.gearItems.bulkAdd(data.gearItems);
       if (data.drinkLogs && data.drinkLogs.length > 0) await targetDb.drinkLogs.bulkAdd(data.drinkLogs);
       if (data.wishlistItems && data.wishlistItems.length > 0) await targetDb.wishlistItems.bulkAdd(data.wishlistItems);
+      if (data.sleepRecords && data.sleepRecords.length > 0) await targetDb.sleepRecords.bulkAdd(data.sleepRecords);
 
       if (data.preferences) {
         await targetDb.settings.put({ key: 'preferences', value: data.preferences });

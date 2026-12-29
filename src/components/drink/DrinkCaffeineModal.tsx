@@ -49,6 +49,7 @@ import { exportEChartPng, type ExportableEChart } from '../../utils/sciExport';
 interface DrinkCaffeineModalProps {
   isOpen: boolean;
   initialOpenAdd?: boolean;
+  embedded?: boolean;
   isDark: boolean;
   hideAmounts: boolean;
   onClose: () => void;
@@ -67,6 +68,7 @@ function escapeHtml(str: string): string {
 export function DrinkCaffeineModal({
   isOpen,
   initialOpenAdd = false,
+  embedded = false,
   isDark,
   hideAmounts,
   onClose,
@@ -123,7 +125,7 @@ export function DrinkCaffeineModal({
     }
   }, [isOpen, initialOpenAdd]);
 
-  useModalBackHandler(isOpen && !formOpen && !showPresetLibrary, onClose, 'drink_main');
+  useModalBackHandler(!embedded && isOpen && !formOpen && !showPresetLibrary, onClose, 'drink_main');
   useModalBackHandler(isOpen && showPresetLibrary && !formOpen, () => setShowPresetLibrary(false), 'drink_presets');
   useModalBackHandler(isOpen && formOpen, () => setFormOpen(false), 'drink_form');
 
@@ -631,49 +633,78 @@ export function DrinkCaffeineModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center pt-6"
-      onClick={onClose}
+      className={
+        embedded
+          ? 'w-full'
+          : 'fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center pt-6'
+      }
+      onClick={embedded ? undefined : onClose}
     >
       <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-slate-50 dark:bg-slate-950 rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden animate-sheet-up"
+        onClick={embedded ? undefined : (e) => e.stopPropagation()}
+        className={
+          embedded
+            ? 'w-full flex flex-col'
+            : 'w-full max-w-lg bg-slate-50 dark:bg-slate-950 rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden animate-sheet-up'
+        }
       >
         {/* 顶部栏 */}
-        <div className="px-4 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-[#3C5488]/10 dark:bg-[#6E88C4]/20 text-[#3C5488] dark:text-[#6E88C4] flex items-center justify-center shrink-0">
-              <Coffee className="w-4 h-4" />
+        {embedded ? (
+          <div className="px-4 pt-2 pb-1 flex items-center justify-between gap-2">
+            <div className="text-[11px] font-mono text-slate-400">
+              PK Model · t½ = {settings.halfLifeHours}h · Sleep {settings.bedtime} · Safe ≤ {settings.sleepThresholdMg}mg
             </div>
-            <div className="min-w-0">
-              <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                饮品与咖啡因代谢监测
-              </div>
-              <div className="text-[10px] font-mono text-slate-400">
-                PK Model · t½ = {settings.halfLifeHours}h · Sleep {settings.bedtime}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setShowPkSettings((v) => !v)}
-              className={`p-2 rounded-xl transition ${
+              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 transition ${
                 showPkSettings
                   ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  : 'surface-card text-slate-600 dark:text-slate-300'
               }`}
               aria-label="药代参数设置"
             >
-              <SlidersHorizontal className="w-4 h-4" />
-            </button>
-            <button type="button" onClick={onClose} className="p-2 text-slate-400">
-              <X className="w-5 h-5" />
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>参数</span>
             </button>
           </div>
-        </div>
+        ) : (
+          <div className="px-4 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-[#3C5488]/10 dark:bg-[#6E88C4]/20 text-[#3C5488] dark:text-[#6E88C4] flex items-center justify-center shrink-0">
+                <Coffee className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                  饮品与咖啡因代谢监测
+                </div>
+                <div className="text-[10px] font-mono text-slate-400">
+                  PK Model · t½ = {settings.halfLifeHours}h · Sleep {settings.bedtime}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowPkSettings((v) => !v)}
+                className={`p-2 rounded-xl transition ${
+                  showPkSettings
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+                aria-label="药代参数设置"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+              <button type="button" onClick={onClose} className="p-2 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 主滚动内容区 */}
-        <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5 safe-pb">
+        <div className={embedded ? 'px-4 pt-2 pb-28 space-y-3.5' : 'flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5 safe-pb'}>
           {/* 可折叠 PK 生理参数调节条 */}
           {showPkSettings && (
             <div className="surface-card rounded-2xl p-3.5 space-y-3">

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpDown, CalendarClock, ChevronLeft, ChevronRight, Coffee, Download, FileText, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, CalendarClock, ChevronLeft, ChevronRight, Coffee, Download, FileText, Settings, Sparkles, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../db/database';
 import type { Transaction } from '../types';
@@ -51,6 +51,7 @@ interface StatsPageProps {
   onOpenAIAnalysis: (scope: 'month' | 'year', month: string) => void;
   onOpenFixedPlans: () => void;
   onOpenDrinkModal: () => void;
+  onOpenSettings: () => void;
 }
 
 export function StatsPage({
@@ -63,7 +64,8 @@ export function StatsPage({
   onOpenDebtDetail,
   onOpenAIAnalysis,
   onOpenFixedPlans,
-  onOpenDrinkModal
+  onOpenDrinkModal,
+  onOpenSettings
 }: StatsPageProps) {
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
@@ -603,13 +605,22 @@ export function StatsPage({
           <button
             type="button"
             onClick={() => setMetric('income')}
-            className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
+            className={`px-2 py-1.5 rounded-lg whitespace-nowrap transition ${
               metric === 'income' ? 'bg-emerald-500 text-white' : 'text-slate-500'
             }`}
           >
             收入
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="p-2 rounded-xl surface-card text-slate-600 dark:text-slate-300 shrink-0 active:scale-95 transition"
+          aria-label="打开设置与数据"
+        >
+          <Settings className="w-4 h-4" />
+        </button>
       </div>
 
       {/* 极简通透白卡 · 总览数字 + AI 分析入口 */}

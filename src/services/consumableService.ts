@@ -1,15 +1,19 @@
 import { db, type QingJiDB } from '../db/database';
 import type {
+  ConsumableHealthPlan,
   ConsumableItem,
   ConsumableStatus,
   ConsumableTrackingMode,
-  ConsumableUsageLog
+  ConsumableUsageLog,
+  SupplementTimeSlot
 } from '../types';
 import { addDaysToDateString, daysBetween, getLocalDateString, getLocalTimeString, isValidDateString } from '../utils/date';
 import { MAX_AMOUNT_CENTS } from '../utils/money';
 import { createTransaction, generateId } from './ledgerService';
 
 export const CONSUMABLE_TAGS = [
+  '维生素补剂',
+  '药品医疗',
   '护肤美妆',
   '洗护清洁',
   '食品饮品',
@@ -213,6 +217,9 @@ export interface CreateConsumableInput {
   expiryDate?: string;
   totalUnits?: number;
   habitUsesPerWeek?: number;
+  /** 可选：同步到「健康 → 补剂/家庭药箱」 */
+  syncToHealth?: boolean;
+  healthPlan?: ConsumableHealthPlan;
   note?: string;
   /** 可选：同时记一笔真实消费流水 */
   syncTransaction?: boolean;
@@ -265,10 +272,15 @@ export async function createConsumable(
   }
 
   const now = Date.now();
+  const catLabel = input.categoryLabel.trim() || '生活日用';
+  const defaultHealthCat =
+    catLabel === '维生素补剂' || catLabel === '药品医疗' || catLabel === '营养补剂';
+  const syncToHealth =
+    input.syncToHealth !== undefined ? input.syncToHealth : defaultHealthCat;
   const item: ConsumableItem = {
     id: generateId('cons'),
     name,
-    categoryLabel: input.categoryLabel.trim() || '生活日用',
+    categoryLabel: catLabel,
     totalAmountCents: input.totalAmountCents,
     trackingMode: input.trackingMode,
     status,
@@ -280,6 +292,8 @@ export async function createConsumable(
     habitUsesPerWeek: input.habitUsesPerWeek && input.habitUsesPerWeek > 0 ? input.habitUsesPerWeek : undefined,
     usedCount: 0,
     usageLogs: [],
+    syncToHealth: syncToHealth || undefined,
+    healthPlan: syncToHealth ? input.healthPlan : undefined,
     transactionId,
     note: (input.note ?? '').trim(),
     createdAt: now,
@@ -295,7 +309,7 @@ export async function updateConsumable(
   patch: Partial<
     Pick<
       ConsumableItem,
-      'name' | 'categoryLabel' | 'totalAmountCents' | 'trackingMode' | 'purchaseDate' | 'openedDate' | 'finishedDate' | 'expiryDate' | 'totalUnits' | 'remainingPercent' | 'habitUsesPerWeek' | 'note'
+      'name' | 'categoryLabel' | 'totalAmountCents' | 'trackingMode' | 'purchaseDate' | 'openedDate' | 'finishedDate' | 'expiryDate' | 'totalUnits' | 'remainingPercent' | 'habitUsesPerWeek' | 'syncToHealth' | 'healthPlan' | 'note'
     >
   >,
   targetDb: QingJiDB = db
@@ -353,10 +367,10 @@ export async function openConsumable(
   return next;
 }
 
-/** 打卡使用 +N 次（默认 +1） */
+/** 打卡使用 +N 次（默认 +1），可选携带精确时间与时段供健康打卡回溯 */
 export async function logConsumableUsage(
   id: string,
-  options: { date?: string; count?: number; note?: string } = {},
+  options: { date?: string; time?: string; slot?: SupplementTimeSlot; count?: number; note?: string } = {},
   targetDb: QingJiDB = db
 ): Promise<{ item: ConsumableItem; reachedTotalUnits: boolean }> {
   const date = options.date ?? getLocalDateString();
@@ -370,6 +384,8 @@ export async function logConsumableUsage(
   const log: ConsumableUsageLog = {
     id: generateId('ulog'),
     date,
+    time: options.time,
+    slot: options.slot,
     count,
     note: options.note?.trim() || undefined,
     createdAt: Date.now()
@@ -377,11 +393,16 @@ export async function logConsumableUsage(
 
   const nextLogs = [log, ...existing.usageLogs];
   const nextCount = existing.usedCount + count;
+  const nextRemainingPercent =
+    existing.totalUnits && existing.totalUnits > 0
+      ? Math.max(0, Math.min(100, Math.round(((existing.totalUnits - nextCount) / existing.totalUnits) * 100)))
+      : existing.remainingPercent;
   const next: ConsumableItem = {
     ...existing,
     status: existing.status === 'unopened' ? 'in_use' : existing.status,
     openedDate: existing.openedDate ?? date,
     usedCount: nextCount,
+    remainingPercent: nextRemainingPercent,
     usageLogs: nextLogs,
     updatedAt: Date.now()
   };

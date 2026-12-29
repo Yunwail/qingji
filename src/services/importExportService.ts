@@ -966,11 +966,23 @@ const BackupDataSchema = z.object({
           z.object({
             id: z.string().min(1),
             date: z.string().refine(isValidDateString, '无效日期'),
+            time: z.string().optional(),
+            slot: z.enum(['morning', 'noon', 'evening', 'bedtime', 'any']).optional(),
             count: z.number().int().positive(),
             note: z.string().optional(),
             createdAt: z.number()
           })
         ),
+        syncToHealth: z.boolean().optional(),
+        healthPlan: z
+          .object({
+            scheduleType: z.enum(['daily', 'prn']),
+            timesPerDay: z.number().int().positive(),
+            dosePerTime: z.number().int().positive(),
+            unitName: z.string().min(1),
+            timeSlots: z.array(z.enum(['morning', 'noon', 'evening', 'bedtime', 'any']))
+          })
+          .optional(),
         transactionId: z.string().optional(),
         note: z.string(),
         createdAt: z.number(),
@@ -1008,11 +1020,23 @@ const BackupDataSchema = z.object({
           z.object({
             id: z.string().min(1),
             date: z.string().refine(isValidDateString, '无效日期'),
+            time: z.string().optional(),
+            slot: z.enum(['morning', 'noon', 'evening', 'bedtime', 'any']).optional(),
             count: z.number().int().positive(),
             note: z.string().optional(),
             createdAt: z.number()
           })
         ),
+        syncToHealth: z.boolean().optional(),
+        healthPlan: z
+          .object({
+            scheduleType: z.enum(['daily', 'prn']),
+            timesPerDay: z.number().int().positive(),
+            dosePerTime: z.number().int().positive(),
+            unitName: z.string().min(1),
+            timeSlots: z.array(z.enum(['morning', 'noon', 'evening', 'bedtime', 'any']))
+          })
+          .optional(),
         transactionId: z.string().optional(),
         note: z.string(),
         createdAt: z.number(),

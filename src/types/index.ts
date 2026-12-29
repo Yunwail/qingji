@@ -260,10 +260,29 @@ export interface FixedExpensePlan {
 
 export type ConsumableTrackingMode = 'daily' | 'usage';
 export type ConsumableStatus = 'unopened' | 'in_use' | 'finished';
+export type SupplementScheduleType = 'daily' | 'prn';
+export type SupplementTimeSlot = 'morning' | 'noon' | 'evening' | 'bedtime' | 'any';
+
+export interface ConsumableHealthPlan {
+  /** daily: 每日固定计划（计入每日打卡与依从率）；prn: 按需服用（如退烧/止痛/褪黑素，不拉低全勤率） */
+  scheduleType: SupplementScheduleType;
+  /** 每日计划服用次数（1/2/3） */
+  timesPerDay: number;
+  /** 每次服用单位数量（如 1 粒、2 粒，打卡一次自动扣减该数量） */
+  dosePerTime: number;
+  /** 剂量单位（如 粒 / 片 / 袋 / 滴 / 勺 / 喷） */
+  unitName: string;
+  /** 建议服用时段标签 */
+  timeSlots: SupplementTimeSlot[];
+}
 
 export interface ConsumableUsageLog {
   id: string;
   date: string;
+  /** 可选精确打卡时刻 HH:mm（便于按需用药与多次服药回溯） */
+  time?: string;
+  /** 可选关联时段 */
+  slot?: SupplementTimeSlot;
   count: number;
   note?: string;
   createdAt: number;
@@ -283,7 +302,7 @@ export interface ConsumableItem {
   finishedDate?: string;
   /** 可选：保质期/过期日期 YYYY-MM-DD（30天内自动临期提醒） */
   expiryDate?: string;
-  /** 可选：总份数/总次数（如 30 片日抛、20 次私教课） */
+  /** 可选：总份数/总次数（如 30 片日抛、60 粒维生素、20 次私教课） */
   totalUnits?: number;
   /** 可选：当前目测余量百分比 0~100（如 100 / 75 / 50 / 25 / 10），用于反推预计总次数与空瓶日期 */
   remainingPercent?: number;
@@ -292,6 +311,10 @@ export interface ConsumableItem {
   habitUsesPerWeek?: number;
   usedCount: number;
   usageLogs: ConsumableUsageLog[];
+  /** 可选：是否同步到「健康 → 补剂/药箱」参与每日打卡与药箱管理 */
+  syncToHealth?: boolean;
+  /** 可选：同步到健康时的服用计划（每日/按需、频次、每次剂量、时段） */
+  healthPlan?: ConsumableHealthPlan;
   /** 可选：关联消费账单 ID */
   transactionId?: string;
   note: string;

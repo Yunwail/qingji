@@ -22,6 +22,7 @@ import { computeGearMetrics, computeGearOverview, GEAR_STATUS_LABELS } from './g
 import { computeDrinkPeriodSummary } from './drinkService';
 import { computeWishlistOverview } from './wishlistService';
 import { computePersonalHrBaseline, formatSleepDuration } from './sleepService';
+import { computeHealthSupplementsOverview, computeSupplementItemStats } from './supplementService';
 import {
   buildCaffeineSleepPairs,
   estimatePersonalToleranceLine,
@@ -176,6 +177,21 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
     .map((p) => `  - ${p.name}: ${formatMoney(p.amountCents)}/${CYCLE_LABELS[p.cycle]}`);
 
   const consumables = input.consumables ?? [];
+  const syncedSupplements = consumables.filter((c) => c.syncToHealth);
+  const supplementSummaryText = (() => {
+    if (syncedSupplements.length === 0) return '';
+    const ov = computeHealthSupplementsOverview(syncedSupplements);
+    const activeLines = syncedSupplements
+      .filter((c) => c.status === 'in_use')
+      .slice(0, 8)
+      .map((c) => {
+        const st = computeSupplementItemStats(c);
+        return `${c.name}(${
+          st.adherencePct !== null ? `30天依从率${st.adherencePct}%` : `按需近30天${st.dosesInRange}次`
+        }${st.remainingDaysByPlan !== null ? `,剩约${st.remainingDaysByPlan}天` : ''})`;
+      });
+    return `每日计划 ${ov.dailyTotalCount} 项（今日已完成 ${ov.dailyCompletedToday}/${ov.dailyTotalCount}，近30天综合全勤率 ${ov.overallAdherence30d ?? '--'}%，连续全勤 ${ov.overallStreakDays} 天），按需常备药 ${ov.prnCount} 项；在服清单：${activeLines.join('、') || '暂无'}`;
+  })();
   const activeConsumableLines = consumables
     .filter((c) => c.status !== 'unopened')
     .slice(0, 10)
@@ -220,6 +236,7 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
     `【消耗品性价比追踪】${activeConsumableLines.length > 0 ? `\n${activeConsumableLines.join('\n')}` : '暂无'}`,
     `【饮品与咖啡因摄入（近30天）】共 ${drink30.totalCount} 杯，累计咖啡因 ${drink30.totalCaffeineMg}mg（日均 ${drink30.dailyAvgCaffeineMg}mg/天），花费 ${formatMoney(drink30.totalSpendCents)}${drink30.centsPer100MgCaffeine !== null ? `，提神性价比 ${formatMoney(drink30.centsPer100MgCaffeine)}/100mg` : ''}`,
     ...(sleepSummaryText ? [`【睡眠、夜间心率与咖啡因耐受（N-of-1）】${sleepSummaryText}`] : []),
+    ...(supplementSummaryText ? [`【补剂与家庭药箱打卡（近30天）】${supplementSummaryText}`] : []),
     `【冷静心愿单】冷静中 ${wishOverview.coolingCount} 件（预估 ${formatMoney(wishOverview.coolingTotalCents)}），已成功拔草 ${wishOverview.droppedCount} 件累计省下 ${formatMoney(wishOverview.savedByDroppingCents)}`,
     `【待报销垫付】未报销 ${pendingReimburseList.length} 笔（未开票 ${reimburseStageCounts.unbilled} / 等待开票 ${reimburseStageCounts.waiting} / 已提交 ${reimburseStageCounts.submitted}），合计 ${formatMoney(pendingReimburseCents)}`,
     `【借贷概况】待收回(应收) ${formatMoney(receivableCents)}，待归还(应付) ${formatMoney(payableCents)}`

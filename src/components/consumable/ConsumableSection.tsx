@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Flame,
+  HeartPulse,
   Package,
   Play,
   Plus,
@@ -13,7 +14,14 @@ import {
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db/database';
-import type { ConsumableItem, ConsumableStatus, ConsumableTrackingMode } from '../../types';
+import type {
+  ConsumableHealthPlan,
+  ConsumableItem,
+  ConsumableStatus,
+  ConsumableTrackingMode,
+  SupplementScheduleType,
+  SupplementTimeSlot
+} from '../../types';
 import {
   computeConsumableMetrics,
   computeConsumablesOverview,
@@ -30,6 +38,15 @@ import {
   updateConsumable,
   updateConsumableRemainingPercent
 } from '../../services/consumableService';
+import {
+  batchSyncConsumablesToHealth,
+  createDefaultPlanForCategory,
+  isDefaultHealthCategory,
+  resolveHealthPlan,
+  SUPPLEMENT_TIME_SLOT_META,
+  SUPPLEMENT_TIME_SLOT_ORDER,
+  SUPPLEMENT_UNIT_OPTIONS
+} from '../../services/supplementService';
 import { buildCategoryTree } from '../../services/catalogService';
 import { getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
@@ -82,6 +99,18 @@ export function ConsumableSection({
   const [syncTransaction, setSyncTransaction] = useState(false);
   const [accountId, setAccountId] = useState('');
   const [expenseCategoryId, setExpenseCategoryId] = useState('cat_s_daily_goods');
+  // 同步到健康（补剂/家庭药箱）配置
+  const [syncToHealth, setSyncToHealth] = useState(false);
+  const [healthScheduleType, setHealthScheduleType] = useState<SupplementScheduleType>('daily');
+  const [healthTimesPerDay, setHealthTimesPerDay] = useState(1);
+  const [healthDosePerTime, setHealthDosePerTime] = useState(1);
+  const [healthUnitName, setHealthUnitName] = useState('粒');
+  const [healthTimeSlots, setHealthTimeSlots] = useState<SupplementTimeSlot[]>(['morning']);
+
+  // 一键批量勾选同步到健康弹窗
+  const [batchSyncOpen, setBatchSyncOpen] = useState(false);
+  const [batchSyncSelected, setBatchSyncSelected] = useState<Record<string, boolean>>({});
+  const [batchSyncPlans, setBatchSyncPlans] = useState<Record<string, ConsumableHealthPlan>>({});
 
   // 详情 / 耗尽日期确认弹窗
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -95,6 +124,7 @@ export function ConsumableSection({
   }, [activeAccounts, accountId]);
 
   useModalBackHandler(showForm, () => setShowForm(false), 'cons_form');
+  useModalBackHandler(batchSyncOpen, () => setBatchSyncOpen(false), 'cons_batch_sync');
   useModalBackHandler(Boolean(detailId), () => setDetailId(null), 'cons_detail');
   useModalBackHandler(Boolean(finishingItem), () => setFinishingItem(null), 'cons_finish');
 
@@ -134,11 +164,18 @@ export function ConsumableSection({
       setExpiryDate('');
       setNote(repurchaseFrom.note);
       setSyncTransaction(false);
+      setSyncToHealth(Boolean(repurchaseFrom.syncToHealth));
+      const p = resolveHealthPlan(repurchaseFrom);
+      setHealthScheduleType(p.scheduleType);
+      setHealthTimesPerDay(p.timesPerDay);
+      setHealthDosePerTime(p.dosePerTime);
+      setHealthUnitName(p.unitName);
+      setHealthTimeSlots(p.timeSlots);
     } else {
       setName('');
       setCategoryLabel(CONSUMABLE_TAGS[0]);
       setAmountStr('');
-      setTrackingMode('daily');
+      setTrackingMode('usage');
       setTotalUnitsStr('');
       setHabitUsesPerWeek(0);
       setStartImmediately(true);
@@ -147,6 +184,13 @@ export function ConsumableSection({
       setExpiryDate('');
       setNote('');
       setSyncTransaction(false);
+      const isHealthCat = isDefaultHealthCategory(CONSUMABLE_TAGS[0]);
+      setSyncToHealth(isHealthCat);
+      setHealthScheduleType('daily');
+      setHealthTimesPerDay(1);
+      setHealthDosePerTime(1);
+      setHealthUnitName('粒');
+      setHealthTimeSlots(['morning']);
     }
     setShowForm(true);
   };
@@ -165,7 +209,56 @@ export function ConsumableSection({
     setExpiryDate(item.expiryDate ?? '');
     setNote(item.note);
     setSyncTransaction(false);
+    setSyncToHealth(Boolean(item.syncToHealth));
+    const p = resolveHealthPlan(item);
+    setHealthScheduleType(p.scheduleType);
+    setHealthTimesPerDay(p.timesPerDay);
+    setHealthDosePerTime(p.dosePerTime);
+    setHealthUnitName(p.unitName);
+    setHealthTimeSlots(p.timeSlots);
     setShowForm(true);
+  };
+
+  const unsyncedForHealth = useMemo(
+    () => items.filter((i) => !i.syncToHealth && i.status !== 'finished'),
+    [items]
+  );
+
+  const openBatchSyncModal = () => {
+    const sel: Record<string, boolean> = {};
+    const plans: Record<string, ConsumableHealthPlan> = {};
+    for (const item of unsyncedForHealth) {
+      plans[item.id] = createDefaultPlanForCategory(item.categoryLabel, item.name);
+      if (isDefaultHealthCategory(item.categoryLabel) || /维生|药|鱼油|钙|镁|褪黑|益生/.test(item.name)) {
+        sel[item.id] = true;
+      }
+    }
+    setBatchSyncSelected(sel);
+    setBatchSyncPlans(plans);
+    setBatchSyncOpen(true);
+  };
+
+  const handleConfirmBatchSync = async () => {
+    const chosen = unsyncedForHealth.filter((i) => batchSyncSelected[i.id]);
+    if (chosen.length === 0) {
+      onToast('请至少勾选一项要同步的消耗品', 'error');
+      return;
+    }
+    const count = await batchSyncConsumablesToHealth(
+      chosen.map((i) => {
+        const p = batchSyncPlans[i.id] ?? resolveHealthPlan(i);
+        return {
+          id: i.id,
+          scheduleType: p.scheduleType,
+          timesPerDay: p.timesPerDay,
+          dosePerTime: p.dosePerTime,
+          unitName: p.unitName,
+          timeSlots: p.timeSlots
+        };
+      })
+    );
+    setBatchSyncOpen(false);
+    onToast(`已一键同步 ${count} 项到「健康 → 补剂/药箱」`, 'success');
   };
 
   const handleSubmitForm = async (e: React.FormEvent) => {
@@ -173,6 +266,15 @@ export function ConsumableSection({
     try {
       const totalAmountCents = parseAmountToCents(amountStr);
       const totalUnits = totalUnitsStr.trim() ? Number(totalUnitsStr) : undefined;
+      const healthPlan: ConsumableHealthPlan | undefined = syncToHealth
+        ? {
+            scheduleType: healthScheduleType,
+            timesPerDay: healthScheduleType === 'prn' ? 1 : Math.max(1, healthTimesPerDay),
+            dosePerTime: Math.max(1, healthDosePerTime),
+            unitName: healthUnitName.trim() || '粒',
+            timeSlots: healthTimeSlots.length > 0 ? healthTimeSlots : ['any']
+          }
+        : undefined;
       if (editingId) {
         await updateConsumable(editingId, {
           name,
@@ -184,6 +286,8 @@ export function ConsumableSection({
           expiryDate: expiryDate || undefined,
           totalUnits,
           habitUsesPerWeek: habitUsesPerWeek > 0 ? habitUsesPerWeek : undefined,
+          syncToHealth,
+          healthPlan,
           note
         });
         onToast('消耗品信息已更新', 'success');
@@ -199,6 +303,8 @@ export function ConsumableSection({
           expiryDate: expiryDate || undefined,
           totalUnits,
           habitUsesPerWeek: habitUsesPerWeek > 0 ? habitUsesPerWeek : undefined,
+          syncToHealth,
+          healthPlan,
           note,
           syncTransaction,
           accountId: syncTransaction ? accountId : undefined,
@@ -271,14 +377,27 @@ export function ConsumableSection({
               {!hideAmounts && <span className="text-xs font-medium text-slate-400 ml-1">/ 天</span>}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => openCreateForm()}
-            className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            记消耗品
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {unsyncedForHealth.length > 0 && (
+              <button
+                type="button"
+                onClick={openBatchSyncModal}
+                className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1"
+                title="一键勾选药品/维生素同步到健康打卡"
+              >
+                <HeartPulse className="w-3.5 h-3.5 text-emerald-500" />
+                <span>同步健康</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => openCreateForm()}
+              className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
+            >
+              <Plus className="w-4 h-4" />
+              记消耗品
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-center text-xs">
@@ -401,6 +520,11 @@ export function ConsumableSection({
                       <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500">
                         {item.trackingMode === 'usage' ? '按次+按天' : '按天'}
                       </span>
+                      {item.syncToHealth && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+                          已同步健康
+                        </span>
+                      )}
                       <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
                         {item.name}
                       </span>
@@ -689,7 +813,15 @@ export function ConsumableSection({
                   <label className="text-xs text-slate-500">分组标签</label>
                   <select
                     value={categoryLabel}
-                    onChange={(e) => setCategoryLabel(e.target.value)}
+                    onChange={(e) => {
+                      const nextCat = e.target.value;
+                      setCategoryLabel(nextCat);
+                      if (!editingId && isDefaultHealthCategory(nextCat)) {
+                        setSyncToHealth(true);
+                        if (nextCat === '药品医疗') setHealthScheduleType('prn');
+                        else setHealthScheduleType('daily');
+                      }
+                    }}
                     className="mt-1 w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
                   >
                     {CONSUMABLE_TAGS.map((t) => (
@@ -710,6 +842,99 @@ export function ConsumableSection({
                     className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
                   />
                 </div>
+              </div>
+
+              {/* 同步到「健康 → 补剂/家庭药箱」打卡配置 */}
+              <div className="rounded-xl bg-emerald-50/60 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-900/60 p-3 space-y-2.5 text-xs">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <div>
+                    <div className="font-bold text-emerald-800 dark:text-emerald-200">同步到「健康 → 补剂/药箱」</div>
+                    <div className="text-[11px] text-emerald-700/70 dark:text-emerald-300/70">
+                      开启后可在健康页每日打卡、统计依从率并自动扣库存
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={syncToHealth}
+                    onChange={(e) => setSyncToHealth(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-500 shrink-0"
+                  />
+                </label>
+
+                {syncToHealth && (
+                  <div className="space-y-2 pt-1 border-t border-emerald-200/50 dark:border-emerald-900/50">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <select
+                        value={healthScheduleType}
+                        onChange={(e) => setHealthScheduleType(e.target.value as SupplementScheduleType)}
+                        className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold"
+                      >
+                        <option value="daily">每日打卡</option>
+                        <option value="prn">按需服用</option>
+                      </select>
+                      <select
+                        value={healthTimesPerDay}
+                        disabled={healthScheduleType === 'prn'}
+                        onChange={(e) => setHealthTimesPerDay(Number(e.target.value))}
+                        className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold disabled:opacity-40"
+                      >
+                        <option value={1}>每日 1 次</option>
+                        <option value={2}>每日 2 次</option>
+                        <option value={3}>每日 3 次</option>
+                      </select>
+                      <div className="flex items-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-1.5">
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={healthDosePerTime}
+                          onChange={(e) => setHealthDosePerTime(Math.max(1, Number(e.target.value) || 1))}
+                          className="w-full py-1 bg-transparent text-center text-[11px] font-bold outline-none"
+                        />
+                        <select
+                          value={healthUnitName}
+                          onChange={(e) => setHealthUnitName(e.target.value)}
+                          className="bg-transparent text-[10px] font-bold outline-none"
+                        >
+                          {SUPPLEMENT_UNIT_OPTIONS.map((u) => (
+                            <option key={u} value={u}>{u}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    {healthScheduleType === 'daily' && (
+                      <div className="flex flex-wrap gap-1">
+                        {SUPPLEMENT_TIME_SLOT_ORDER.map((s) => {
+                          const active = healthTimeSlots.includes(s);
+                          return (
+                            <button
+                              key={s}
+                              type="button"
+                              onClick={() =>
+                                setHealthTimeSlots((prev) => {
+                                  if (s === 'any') return ['any'];
+                                  const cleaned = prev.filter((x) => x !== 'any');
+                                  if (cleaned.includes(s)) {
+                                    const next = cleaned.filter((x) => x !== s);
+                                    return next.length > 0 ? next : ['any'];
+                                  }
+                                  return [...cleaned, s];
+                                })
+                              }
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                                active
+                                  ? 'bg-emerald-500 text-white'
+                                  : 'bg-white dark:bg-slate-800 text-slate-500'
+                              }`}
+                            >
+                              {SUPPLEMENT_TIME_SLOT_META[s].shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {!editingId && (
@@ -784,6 +1009,99 @@ export function ConsumableSection({
                     <option key={opt.perWeek} value={opt.perWeek}>{opt.label}</option>
                   ))}
                 </select>
+              </div>
+
+              {/* 同步到「健康 → 补剂/家庭药箱」打卡配置 */}
+              <div className="rounded-xl bg-emerald-50/60 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-900/60 p-3 space-y-2.5 text-xs">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <div>
+                    <div className="font-bold text-emerald-800 dark:text-emerald-200">同步到「健康 → 补剂/药箱」</div>
+                    <div className="text-[11px] text-emerald-700/70 dark:text-emerald-300/70">
+                      开启后可在健康页每日打卡、统计依从率并自动扣库存
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={syncToHealth}
+                    onChange={(e) => setSyncToHealth(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-500 shrink-0"
+                  />
+                </label>
+
+                {syncToHealth && (
+                  <div className="space-y-2 pt-1 border-t border-emerald-200/50 dark:border-emerald-900/50">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <select
+                        value={healthScheduleType}
+                        onChange={(e) => setHealthScheduleType(e.target.value as SupplementScheduleType)}
+                        className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold"
+                      >
+                        <option value="daily">每日打卡</option>
+                        <option value="prn">按需服用</option>
+                      </select>
+                      <select
+                        value={healthTimesPerDay}
+                        disabled={healthScheduleType === 'prn'}
+                        onChange={(e) => setHealthTimesPerDay(Number(e.target.value))}
+                        className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold disabled:opacity-40"
+                      >
+                        <option value={1}>每日 1 次</option>
+                        <option value={2}>每日 2 次</option>
+                        <option value={3}>每日 3 次</option>
+                      </select>
+                      <div className="flex items-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-1.5">
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={healthDosePerTime}
+                          onChange={(e) => setHealthDosePerTime(Math.max(1, Number(e.target.value) || 1))}
+                          className="w-full py-1 bg-transparent text-center text-[11px] font-bold outline-none"
+                        />
+                        <select
+                          value={healthUnitName}
+                          onChange={(e) => setHealthUnitName(e.target.value)}
+                          className="bg-transparent text-[10px] font-bold outline-none"
+                        >
+                          {SUPPLEMENT_UNIT_OPTIONS.map((u) => (
+                            <option key={u} value={u}>{u}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    {healthScheduleType === 'daily' && (
+                      <div className="flex flex-wrap gap-1">
+                        {SUPPLEMENT_TIME_SLOT_ORDER.map((s) => {
+                          const active = healthTimeSlots.includes(s);
+                          return (
+                            <button
+                              key={s}
+                              type="button"
+                              onClick={() =>
+                                setHealthTimeSlots((prev) => {
+                                  if (s === 'any') return ['any'];
+                                  const cleaned = prev.filter((x) => x !== 'any');
+                                  if (cleaned.includes(s)) {
+                                    const next = cleaned.filter((x) => x !== s);
+                                    return next.length > 0 ? next : ['any'];
+                                  }
+                                  return [...cleaned, s];
+                                })
+                              }
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                                active
+                                  ? 'bg-emerald-500 text-white'
+                                  : 'bg-white dark:bg-slate-800 text-slate-500'
+                              }`}
+                            >
+                              {SUPPLEMENT_TIME_SLOT_META[s].shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {!editingId && (
@@ -1012,6 +1330,115 @@ export function ConsumableSection({
           </div>
         );
       })()}
+
+      {/* ---------- 一键批量勾选同步到「健康 → 补剂/药箱」弹窗 ---------- */}
+      {batchSyncOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center">
+          <div className="w-full max-w-lg max-h-[85dvh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <div className="text-sm font-extrabold text-slate-900 dark:text-white">一键勾选同步到健康</div>
+                <div className="text-[11px] text-slate-400">勾中的物品会同步进入「健康 → 补剂 / 家庭药箱」共用同一份库存</div>
+              </div>
+              <button type="button" onClick={() => setBatchSyncOpen(false)} className="p-1.5 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+              {unsyncedForHealth.map((item) => {
+                const checked = Boolean(batchSyncSelected[item.id]);
+                const plan = batchSyncPlans[item.id] ?? resolveHealthPlan(item);
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-2xl border p-3 space-y-2 transition ${
+                      checked
+                        ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20'
+                        : 'border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    <label className="flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setBatchSyncSelected((prev) => ({ ...prev, [item.id]: e.target.checked }))
+                        }
+                        className="w-4 h-4 accent-emerald-500 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{item.name}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {item.categoryLabel}
+                          {item.totalUnits ? ` · 共 ${item.totalUnits} 份` : ''}
+                          {item.expiryDate ? ` · 效期 ${item.expiryDate}` : ''}
+                        </div>
+                      </div>
+                    </label>
+                    {checked && (
+                      <div className="pl-6 grid grid-cols-3 gap-1.5 text-[11px]">
+                        <select
+                          value={plan.scheduleType}
+                          onChange={(e) =>
+                            setBatchSyncPlans((prev) => ({
+                              ...prev,
+                              [item.id]: { ...plan, scheduleType: e.target.value as SupplementScheduleType }
+                            }))
+                          }
+                          className="px-2 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                        >
+                          <option value="daily">每日打卡</option>
+                          <option value="prn">按需服用</option>
+                        </select>
+                        <select
+                          value={plan.timesPerDay}
+                          disabled={plan.scheduleType === 'prn'}
+                          onChange={(e) =>
+                            setBatchSyncPlans((prev) => ({
+                              ...prev,
+                              [item.id]: { ...plan, timesPerDay: Number(e.target.value) }
+                            }))
+                          }
+                          className="px-2 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold disabled:opacity-40"
+                        >
+                          <option value={1}>每日 1 次</option>
+                          <option value={2}>每日 2 次</option>
+                          <option value={3}>每日 3 次</option>
+                        </select>
+                        <div className="flex items-center bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2">
+                          <input
+                            type="number"
+                            min={1}
+                            max={20}
+                            value={plan.dosePerTime}
+                            onChange={(e) =>
+                              setBatchSyncPlans((prev) => ({
+                                ...prev,
+                                [item.id]: { ...plan, dosePerTime: Math.max(1, Number(e.target.value) || 1) }
+                              }))
+                            }
+                            className="w-full py-1 bg-transparent text-center font-bold outline-none"
+                          />
+                          <span className="text-[10px] text-slate-400 shrink-0">{plan.unitName}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 safe-pb">
+              <button
+                type="button"
+                onClick={() => void handleConfirmBatchSync()}
+                className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-extrabold"
+              >
+                确认同步到健康（已选 {Object.values(batchSyncSelected).filter(Boolean).length} 项）
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

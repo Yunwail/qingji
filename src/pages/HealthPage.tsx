@@ -1,11 +1,12 @@
-import { Coffee, FlaskConical, Moon, Settings } from 'lucide-react';
+import { Coffee, FlaskConical, Moon, Pill, Settings } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/database';
 import { DrinkCaffeineModal } from '../components/drink/DrinkCaffeineModal';
 import { SleepTab } from '../components/health/SleepTab';
+import { SupplementsTab } from '../components/health/SupplementsTab';
 import { ToleranceTab } from '../components/health/ToleranceTab';
 
-export type HealthSubTab = 'caffeine' | 'sleep' | 'tolerance';
+export type HealthSubTab = 'caffeine' | 'sleep' | 'supplements' | 'tolerance';
 
 interface HealthPageProps {
   activeSubTab: HealthSubTab;
@@ -29,6 +30,8 @@ export function HealthPage({
   onToast
 }: HealthPageProps) {
   const sleepRecords = useLiveQuery(() => db.sleepRecords.toArray(), []) ?? [];
+  const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
+  const syncedSupplementsCount = consumables.filter((c) => c.syncToHealth && c.status === 'in_use').length;
 
   return (
     <div className="pt-3">
@@ -41,7 +44,7 @@ export function HealthPage({
               N-of-1
             </span>
           </h1>
-          <p className="text-[11px] text-slate-400">咖啡因药代动力学 × 华为睡眠与夜间心率档案</p>
+          <p className="text-[11px] text-slate-400">咖啡因代谢 × 华为睡眠心率 × 补剂药箱打卡</p>
         </div>
         <button
           type="button"
@@ -53,9 +56,9 @@ export function HealthPage({
         </button>
       </div>
 
-      {/* 三段式胶囊导航：咖啡因 | 睡眠 | 耐受研究 */}
+      {/* 四段式等宽胶囊导航：咖啡因 | 睡眠 | 补剂 | 耐受 */}
       <div className="px-4 mb-2">
-        <div className="grid grid-cols-3 bg-slate-200/65 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold gap-1">
+        <div className="grid grid-cols-4 bg-slate-200/65 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold gap-1">
           <button
             type="button"
             onClick={() => onChangeSubTab('caffeine')}
@@ -85,6 +88,21 @@ export function HealthPage({
           </button>
           <button
             type="button"
+            onClick={() => onChangeSubTab('supplements')}
+            className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
+              activeSubTab === 'supplements'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500'
+            }`}
+          >
+            <Pill className="w-3.5 h-3.5" />
+            <span>补剂</span>
+            {syncedSupplementsCount > 0 && (
+              <span className="text-[10px] font-mono opacity-60">{syncedSupplementsCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => onChangeSubTab('tolerance')}
             className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
               activeSubTab === 'tolerance'
@@ -93,7 +111,7 @@ export function HealthPage({
             }`}
           >
             <FlaskConical className="w-3.5 h-3.5" />
-            <span>耐受研究</span>
+            <span>耐受</span>
           </button>
         </div>
       </div>
@@ -113,6 +131,11 @@ export function HealthPage({
       {/* Tab 2: 华为睡眠图2双引擎档案 */}
       {activeSubTab === 'sleep' && (
         <SleepTab isDark={isDark} onOpenAISettings={onOpenAISettings} onToast={onToast} />
+      )}
+
+      {/* Tab 3: 维生素补剂 & 家庭药箱每日打卡 */}
+      {activeSubTab === 'supplements' && (
+        <SupplementsTab hideAmounts={hideAmounts} onToast={onToast} />
       )}
 
       {/* Tab 3: N-of-1 咖啡因耐受与个人安睡安全线研究台 */}

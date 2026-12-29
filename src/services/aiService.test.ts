@@ -133,5 +133,18 @@ describe('AI JSON validator & local Chinese fallback parser', () => {
     expect(drafts[5].kind).toBe('repay_in');
     expect(drafts[5].debtId).toBe('debt_zs');
     expect(drafts[5].amountCents).toBe(20000);
+
+    // 7. 冷静心愿单自然语言识别（冷静14天不被误识别为金额 14 元）
+    const wishDrafts = parseChineseTextLocally(
+      '想买索尼降噪耳机1299冷静14天',
+      DEFAULT_ACCOUNTS,
+      DEFAULT_CATEGORIES,
+      '2026-12-29'
+    );
+    expect(wishDrafts).toHaveLength(1);
+    expect(wishDrafts[0].kind).toBe('wishlist');
+    expect(wishDrafts[0].amountCents).toBe(129900);
+    expect(wishDrafts[0].wishlistInfo?.coolingDays).toBe(14);
+    expect(wishDrafts[0].wishlistInfo?.targetType).toBe('gear');
   });
 });

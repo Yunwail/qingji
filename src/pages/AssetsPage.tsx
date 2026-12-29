@@ -16,6 +16,7 @@ import { DebtSection } from '../components/debt/DebtSection';
 import { ReimburseSection } from '../components/reimburse/ReimburseSection';
 import { ConsumableSection } from '../components/consumable/ConsumableSection';
 import { GearSection } from '../components/gear/GearSection';
+import { WishlistSection } from '../components/wishlist/WishlistSection';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
 
 export type AssetsSubTab = 'accounts' | 'debts' | 'reimburse' | 'items';
@@ -70,16 +71,18 @@ export function AssetsPage({
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
   const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
   const gearItems = useLiveQuery(() => db.gearItems.toArray(), []) ?? [];
+  const wishlistItems = useLiveQuery(() => db.wishlistItems.toArray(), []) ?? [];
   const prefs = useLiveQuery(() => getPreferences(), []);
 
-  const [itemsSubView, setItemsSubView] = useState<'gear' | 'consumables'>('gear');
+  const [itemsSubView, setItemsSubView] = useState<'gear' | 'consumables' | 'wishlist'>('gear');
 
   const includeDebts = prefs?.includeDebtsInNetWorth ?? true;
   const activeDebtCount = debts.filter((d) => d.status === 'active').length;
   const pendingReimburseCount = transactions.filter(isPendingReimbursement).length;
   const activeGearCount = gearItems.filter((g) => g.status === 'active').length;
   const inUseConsumableCount = consumables.filter((c) => c.status === 'in_use').length;
-  const totalActiveItemsCount = activeGearCount + inUseConsumableCount;
+  const coolingWishlistCount = wishlistItems.filter((w) => w.status === 'cooling').length;
+  const totalActiveItemsCount = activeGearCount + inUseConsumableCount + coolingWishlistCount;
 
   const netWorth = useMemo(
     () => computeNetWorthSummary(accounts, ledgerEntries, debts, includeDebts),
@@ -261,12 +264,12 @@ export function AssetsPage({
         />
       ) : activeSubTab === 'items' ? (
         <div className="space-y-3.5">
-          {/* 二级双胶囊切换：装备资产 vs 消耗品 */}
-          <div className="grid grid-cols-2 surface-card p-1 rounded-2xl gap-1">
+          {/* 二级三胶囊切换：装备资产 vs 消耗品 vs 冷静心愿 */}
+          <div className="grid grid-cols-3 surface-card p-1 rounded-2xl gap-1">
             <button
               type="button"
               onClick={() => setItemsSubView('gear')}
-              className={`py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+              className={`py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 whitespace-nowrap ${
                 itemsSubView === 'gear'
                   ? 'bg-emerald-500 text-white shadow-sm'
                   : 'text-slate-500 dark:text-slate-400'
@@ -280,7 +283,7 @@ export function AssetsPage({
             <button
               type="button"
               onClick={() => setItemsSubView('consumables')}
-              className={`py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+              className={`py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 whitespace-nowrap ${
                 itemsSubView === 'consumables'
                   ? 'bg-emerald-500 text-white shadow-sm'
                   : 'text-slate-500 dark:text-slate-400'
@@ -291,6 +294,20 @@ export function AssetsPage({
                 <span className="text-[10px] opacity-80 tabular-nums">{inUseConsumableCount}</span>
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => setItemsSubView('wishlist')}
+              className={`py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 whitespace-nowrap ${
+                itemsSubView === 'wishlist'
+                  ? 'bg-emerald-500 text-white shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              冷静心愿
+              {coolingWishlistCount > 0 && (
+                <span className="text-[10px] opacity-80 tabular-nums">{coolingWishlistCount}</span>
+              )}
+            </button>
           </div>
 
           {itemsSubView === 'gear' ? (
@@ -299,8 +316,14 @@ export function AssetsPage({
               onToggleHideAmounts={onToggleHideAmounts}
               onToast={onToast}
             />
-          ) : (
+          ) : itemsSubView === 'consumables' ? (
             <ConsumableSection
+              hideAmounts={hideAmounts}
+              onToggleHideAmounts={onToggleHideAmounts}
+              onToast={onToast}
+            />
+          ) : (
+            <WishlistSection
               hideAmounts={hideAmounts}
               onToggleHideAmounts={onToggleHideAmounts}
               onToast={onToast}

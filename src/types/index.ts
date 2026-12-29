@@ -385,6 +385,36 @@ export interface DrinkLog {
   updatedAt: number;
 }
 
+export type WishlistStatus = 'cooling' | 'purchased' | 'dropped';
+export type WishlistTargetType = 'gear' | 'consumable' | 'expense';
+
+export interface WishlistItem {
+  id: string;
+  name: string;
+  /** 预估价格（整数分） */
+  estimatedPriceCents: number;
+  /** 购买后预计流转目标：装备资产 / 消耗品 / 普通消费 */
+  targetType: WishlistTargetType;
+  categoryLabel?: string;
+  /** 冷静期天数（如 3 / 7 / 14 / 30） */
+  coolingDays: number;
+  /** 可选：预期使用天数（用于试算日均成本，如 730 天 = 2 年） */
+  expectedUseDays?: number;
+  /** 开始冷静日期 YYYY-MM-DD */
+  startDate: string;
+  /** 冷静解禁日期 YYYY-MM-DD */
+  unlockDate: string;
+  status: WishlistStatus;
+  /** 拔草或拿下日期 YYYY-MM-DD */
+  decidedDate?: string;
+  linkedGearId?: string;
+  linkedConsumableId?: string;
+  linkedTransactionId?: string;
+  reason: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface TransactionSnapshot {
   transaction: Transaction;
   ledgerEntries: LedgerEntry[];
@@ -394,7 +424,17 @@ export type AIDraftLinkAction = 'none' | 'drink' | 'gear' | 'consumable';
 
 export interface AIDraftItem {
   id: string;
-  kind: 'expense' | 'income' | 'transfer' | 'refund' | 'lend' | 'borrow' | 'repay_in' | 'repay_out' | 'drink';
+  kind:
+    | 'expense'
+    | 'income'
+    | 'transfer'
+    | 'refund'
+    | 'lend'
+    | 'borrow'
+    | 'repay_in'
+    | 'repay_out'
+    | 'drink'
+    | 'wishlist';
   amountCents: number;
   date: string;
   time?: string;
@@ -425,6 +465,12 @@ export interface AIDraftItem {
     categoryLabel: string;
     trackingMode: ConsumableTrackingMode;
     totalUnits?: number;
+  };
+  wishlistInfo?: {
+    name: string;
+    coolingDays: number;
+    targetType: WishlistTargetType;
+    expectedUseDays?: number;
   };
   note: string;
   confidence: 'high' | 'medium' | 'low';

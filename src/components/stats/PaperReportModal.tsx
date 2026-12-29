@@ -1,10 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Download, Eye, EyeOff, FileText, X } from 'lucide-react';
-import type { Category, GearItem, Transaction } from '../../types';
-import { computePeriodSummary, computeTagSummaries, getEffectiveExpenseCents } from '../../services/statsService';
-import { computeGearOverview } from '../../services/gearService';
-import { isPendingReimbursement } from '../../services/reimburseService';
-import { formatMonthLabel } from '../../utils/date';
+import type { Category, DrinkLog, GearItem, Transaction, WishlistItem } from '../../types';
+import {
+  computePeriodSummary,
+  computeTagSummaries,
+  computeYearlyMonthlyTrend,
+  getEffectiveExpenseCents
+} from '../../services/statsService';
+import { computeGearMetrics, computeGearOverview } from '../../services/gearService';
+import { isPendingReimbursement, isReimbursableExpense } from '../../services/reimburseService';
+import { computeWishlistOverview } from '../../services/wishlistService';
+import { daysBetween, formatMonthLabel, getLocalDateString, getYearPrefix } from '../../utils/date';
 import { formatMoney } from '../../utils/money';
 import { maskAmount } from '../common/PrivacyEyeButton';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
@@ -21,6 +27,8 @@ interface PaperReportModalProps {
   allTransactions: Transaction[];
   categories: Category[];
   gearItems: GearItem[];
+  drinkLogs?: DrinkLog[];
+  wishlistItems?: WishlistItem[];
 }
 
 export function PaperReportModal({
@@ -32,15 +40,32 @@ export function PaperReportModal({
   periodTransactions,
   allTransactions,
   categories,
-  gearItems
+  gearItems,
+  drinkLogs = [],
+  wishlistItems = []
 }: PaperReportModalProps) {
   useModalBackHandler(isOpen, onClose, 'paper_report');
   const [maskForShare, setMaskForShare] = useState(initialHideAmounts);
+  const [reportMode, setReportMode] = useState<'monthly' | 'annual'>(scope === 'year' ? 'annual' : 'monthly');
+
+  useEffect(() => {
+    if (isOpen) {
+      setReportMode(scope === 'year' ? 'annual' : 'monthly');
+    }
+  }, [isOpen, scope]);
+
+  const yearStr = month.slice(0, 4);
 
   const report = useMemo(() => {
-    const summary = computePeriodSummary(periodTransactions, categories);
+    const isAnnual = reportMode === 'annual';
+    const targetTxs = isAnnual
+      ? allTransactions.filter((t) => getYearPrefix(t.date) === yearStr)
+      : periodTransactions;
+
+    const summary = computePeriodSummary(targetTxs, categories);
     const gearOverview = computeGearOverview(gearItems);
-    const tagStats = computeTagSummaries(periodTransactions);
+    const tagStats = computeTagSummaries(targetTxs);
+    const wishOverview = computeWishlistOverview(wishlistItems);
 
     const savingsRate =
       summary.netIncomeCents > 0
@@ -50,28 +75,105 @@ export function PaperReportModal({
     const topParent = summary.expenseParentCategories[0];
     const funCat = summary.expenseParentCategories.find((c) => c.categoryId === 'cat_p_fun');
     const drinkCat = summary.expenseCategories.find((c) => c.categoryId === 'cat_s_fun_drink');
-    const infraCents = periodTransactions
-      .filter((t) =>
-        t.categoryId === 'cat_s_fixed_software' ||
-        t.categoryId === 'cat_s_other_study' ||
-        t.categoryId === 'cat_s_fixed_telecom'
+    const infraCents = targetTxs
+      .filter(
+        (t) =>
+          t.categoryId === 'cat_s_fixed_software' ||
+          t.categoryId === 'cat_s_other_study' ||
+          t.categoryId === 'cat_s_fixed_telecom'
       )
       .reduce((s, t) => s + getEffectiveExpenseCents(t), 0);
 
     const pendingReimburse = allTransactions.filter(isPendingReimbursement);
     const pendingReimburseCents = pendingReimburse.reduce((s, t) => s + t.amountCents, 0);
 
-    const totalTxCount = summary.expenseParentCategories.reduce((s, c) => s + c.count, 0) +
+    // 年度跨模块实证数据（白皮书专属）
+    const yearlyMonthly = computeYearlyMonthlyTrend(yearStr, targetTxs);
+    const peakMonth = yearlyMonthly.reduce(
+      (best, m) => (m.expenseCents > best.expenseCents ? m : best),
+      { label: '-', key: '', expenseCents: 0, incomeCents: 0 }
+    );
+
+    const dayTotals = new Map<string, number>();
+    for (const tx of targetTxs) {
+      const eff = getEffectiveExpenseCents(tx);
+      if (eff !== 0) {
+        dayTotals.set(tx.date, (dayTotals.get(tx.date) ?? 0) + eff);
+      }
+    }
+    let peakDay: { date: string; cents: number } | null = null;
+    let frugalDayCount = 0;
+    for (const [d, cents] of dayTotals.entries()) {
+      if (cents > 0 && (!peakDay || cents > peakDay.cents)) {
+        peakDay = { date: d, cents };
+      }
+      if (cents <= 3000) frugalDayCount += 1;
+    }
+
+    // 年度最值装备 Top 3（在役且日均最低）
+    const topValueGears = gearItems
+      .filter((g) => g.status === 'active')
+      .map((g) => ({ item: g, m: computeGearMetrics(g) }))
+      .filter((x) => x.m.costPerDayCents !== null && x.m.usedDays >= 7)
+      .sort((a, b) => (a.m.costPerDayCents ?? Infinity) - (b.m.costPerDayCents ?? Infinity))
+      .slice(0, 3);
+
+    // 年度饮品与咖啡因实证
+    const yearDrinks = drinkLogs.filter((d) =>
+      isAnnual ? d.date.startsWith(yearStr) : d.date.startsWith(month)
+    );
+    const totalCaffeineMg = yearDrinks.reduce((s, d) => s + d.caffeineMg, 0);
+    const totalDrinkSpendCents = yearDrinks.reduce((s, d) => s + d.priceCents, 0);
+    const drinkDayMg = new Map<string, number>();
+    for (const d of yearDrinks) {
+      drinkDayMg.set(d.date, (drinkDayMg.get(d.date) ?? 0) + d.caffeineMg);
+    }
+    let peakCaffeineDay: { date: string; mg: number } | null = null;
+    for (const [d, mg] of drinkDayMg.entries()) {
+      if (mg > 0 && (!peakCaffeineDay || mg > peakCaffeineDay.mg)) {
+        peakCaffeineDay = { date: d, mg };
+      }
+    }
+
+    // 年度报销战绩与最长等待天数
+    const todayStr = getLocalDateString();
+    const txById = new Map(allTransactions.map((t) => [t.id, t]));
+    const yearReimburseAll = targetTxs.filter(isReimbursableExpense);
+    const settledReimburse = yearReimburseAll.filter((t) => t.reimburseStatus === 'reimbursed');
+    const settledReimburseCents = settledReimburse.reduce((s, t) => s + t.amountCents, 0);
+    let maxWaitDays = 0;
+    for (const r of yearReimburseAll) {
+      const settledTx = r.reimburseTxId ? txById.get(r.reimburseTxId) : undefined;
+      const endDate =
+        r.reimburseStatus === 'reimbursed'
+          ? (settledTx?.date ?? getLocalDateString(new Date(r.updatedAt)))
+          : todayStr;
+      const wait = Math.max(0, daysBetween(r.date, endDate));
+      if (wait > maxWaitDays) maxWaitDays = wait;
+    }
+
+    // 冷静心愿单拔草（年度 / 累计）
+    const yearDroppedWishes = wishlistItems.filter(
+      (w) => w.status === 'dropped' && (!isAnnual || (w.decidedDate ?? w.startDate).startsWith(yearStr))
+    );
+    const yearSavedByDropCents = yearDroppedWishes.reduce((s, w) => s + w.estimatedPriceCents, 0);
+
+    const totalTxCount =
+      summary.expenseParentCategories.reduce((s, c) => s + c.count, 0) +
       summary.incomeParentCategories.reduce((s, c) => s + c.count, 0);
 
     let verdictTag: 'Strong Accept' | 'Minor Revision' | 'Major Revision' = 'Minor Revision';
     let verdictDesc = '收支基本平衡，建议对非刚需类目做小幅微调。';
     if (savingsRate !== null && savingsRate >= 30 && (funCat?.piePercent ?? 0) < 35) {
       verdictTag = 'Strong Accept';
-      verdictDesc = '储蓄率表现优异，消费结构稳健，建议直接录用（Oral Presentation）。';
+      verdictDesc = isAnnual
+        ? '年度储蓄率优异、资产结构稳健，建议评为年度 Oral Presentation（Best Paper Candidate）。'
+        : '储蓄率表现优异，消费结构稳健，建议直接录用（Oral Presentation）。';
     } else if (summary.balanceCents < 0 || (funCat?.piePercent ?? 0) >= 45) {
       verdictTag = 'Major Revision';
-      verdictDesc = '本周期赤字或娱乐消费占比偏高，请作者在下周期提交 Rebuttal 控预算。';
+      verdictDesc = isAnnual
+        ? '年度赤字或享乐类支出占比偏高，请作者在下一年提交详尽预算 Rebuttal。'
+        : '本周期赤字或娱乐消费占比偏高，请作者在下周期提交 Rebuttal 控预算。';
     }
 
     const keywords = [
@@ -81,8 +183,11 @@ export function PaperReportModal({
     if (keywords.length === 0) keywords.push('Personal Finance', 'Local-First Ledger');
 
     return {
+      isAnnual,
       summary,
       gearOverview,
+      wishOverview,
+      tagStats,
       savingsRate,
       topParent,
       funCat,
@@ -90,24 +195,111 @@ export function PaperReportModal({
       infraCents,
       pendingReimburseCount: pendingReimburse.length,
       pendingReimburseCents,
+      peakMonth,
+      peakDay,
+      frugalDayCount,
+      topValueGears,
+      yearDrinkCount: yearDrinks.length,
+      totalCaffeineMg: Math.round(totalCaffeineMg),
+      totalDrinkSpendCents,
+      peakCaffeineDay,
+      settledReimburseCount: settledReimburse.length,
+      settledReimburseCents,
+      maxWaitDays,
+      yearDroppedCount: yearDroppedWishes.length,
+      yearSavedByDropCents,
       totalTxCount,
       verdictTag,
       verdictDesc,
       keywords
     };
-  }, [periodTransactions, allTransactions, categories, gearItems]);
+  }, [reportMode, periodTransactions, allTransactions, yearStr, month, categories, gearItems, drinkLogs, wishlistItems]);
 
   if (!isOpen) return null;
 
-  const yearStr = month.slice(0, 4);
-  const periodTitle = scope === 'month' ? formatMonthLabel(month) : `${yearStr}年度`;
-  const enPeriod = scope === 'month' ? month : yearStr;
+  const periodTitle = report.isAnnual ? `${yearStr}年度` : formatMonthLabel(month);
+  const enPeriod = report.isAnnual ? yearStr : month;
   const fmt = (cents: number, opts?: { showSign?: boolean; compact?: boolean }) =>
     maskAmount(formatMoney(cents, opts), maskForShare);
 
+  const buildAnnualExtraSections = () => {
+    if (!report.isAnnual) return [];
+    const sections: Array<{ title: string; items: string[] }> = [];
+
+    // Section 3: 消费峰值 & 标签事件
+    const sec1Items: string[] = [];
+    if (report.peakMonth.expenseCents > 0) {
+      sec1Items.push(`年度消费最高月：${report.peakMonth.label}（净支出 ${fmt(report.peakMonth.expenseCents)}）`);
+    }
+    if (report.peakDay) {
+      sec1Items.push(`单日最高消费峰值：${report.peakDay.date}（${fmt(report.peakDay.cents)}）`);
+    }
+    if (report.tagStats.length > 0) {
+      const topTags = report.tagStats
+        .slice(0, 3)
+        .map((t) => `#${t.tag} ${fmt(t.netExpenseCents)}`)
+        .join('；');
+      sec1Items.push(`年度专项事件 Top：${topTags}`);
+    }
+    if (sec1Items.length > 0) {
+      sections.push({ title: '3. Expenditure Peaks & Event Cohorts', items: sec1Items });
+    }
+
+    // Section 4: 装备折旧 & 冷静拔草
+    const sec2Items: string[] = [];
+    if (report.topValueGears.length > 0) {
+      const gText = report.topValueGears
+        .map(
+          (g) =>
+            `${g.item.name}（持有 ${g.m.usedDays} 天 · 日均 ${fmt(g.m.costPerDayCents ?? 0)}/天）`
+        )
+        .join('；');
+      sec2Items.push(`年度最值在役装备 Top：${gText}`);
+    }
+    if (report.wishOverview.droppedCount > 0 || report.wishOverview.coolingCount > 0) {
+      sec2Items.push(
+        `冷静心愿单战绩：累计成功拔草 ${report.wishOverview.droppedCount} 件，理智省下 ${fmt(
+          report.wishOverview.savedByDroppingCents
+        )}（当前另有 ${report.wishOverview.coolingCount} 件冷静中）`
+      );
+    }
+    if (sec2Items.length > 0) {
+      sections.push({ title: '4. Durable Gear Depreciation & Impulse Control', items: sec2Items });
+    }
+
+    // Section 5: 咖啡因 & 课题组报销战绩
+    const sec3Items: string[] = [];
+    if (report.yearDrinkCount > 0) {
+      const cokeEquiv = Math.round(report.totalCaffeineMg / 50);
+      const americanoEquiv = Math.round(report.totalCaffeineMg / 180);
+      sec3Items.push(
+        `饮品与咖啡因：共记录 ${report.yearDrinkCount} 杯，累计摄入 ${report.totalCaffeineMg} mg 咖啡因（≈ ${cokeEquiv} 瓶 500ml 无糖可乐 ≈ ${americanoEquiv} 杯瑞幸冰美式）`
+      );
+      if (report.peakCaffeineDay) {
+        sec3Items.push(`年度最猛赶 DDL 日：${report.peakCaffeineDay.date} 单日摄入 ${report.peakCaffeineDay.mg} mg`);
+      }
+    }
+    if (report.settledReimburseCount > 0 || report.pendingReimburseCount > 0) {
+      sec3Items.push(
+        `课题组报销战绩：本年已核销 ${report.settledReimburseCount} 笔（${fmt(
+          report.settledReimburseCents
+        )}），当前待报销 ${report.pendingReimburseCount} 笔（${fmt(
+          report.pendingReimburseCents
+        )}），最长等待纪录 ${report.maxWaitDays} 天`
+      );
+    }
+    if (sec3Items.length > 0) {
+      sections.push({ title: '5. Caffeine Intake & Lab Reimbursement Audit', items: sec3Items });
+    }
+
+    return sections;
+  };
+
+  const annualSections = buildAnnualExtraSections();
+
   const handleExportPng = () => {
     const abstractParts = [
-      `本报告基于本地不可篡改双层流水账本（n = ${report.totalTxCount} 笔有效样本），对 ${periodTitle} 的个人现金流进行了定量评估。实验结果表明，本周期共录得净支出 ${fmt(report.summary.netExpenseCents)}、净收入 ${fmt(report.summary.netIncomeCents)}，实现净结余 ${fmt(report.summary.balanceCents, { showSign: true })}${report.savingsRate !== null ? `（综合储蓄率 ${report.savingsRate}%）` : ''}。`
+      `本报告基于本地不可篡改双层流水账本（n = ${report.totalTxCount} 笔有效样本），对 ${periodTitle} 的个人现金流与生活量化数据进行了实证评估。结果表明，本周期共录得净支出 ${fmt(report.summary.netExpenseCents)}、净收入 ${fmt(report.summary.netIncomeCents)}，实现净结余 ${fmt(report.summary.balanceCents, { showSign: true })}${report.savingsRate !== null ? `（综合储蓄率 ${report.savingsRate}%）` : ''}。`
     ];
     if (report.topParent) {
       abstractParts.push(`主要开销集中在「${report.topParent.name}」（占比 ${report.topParent.piePercent}%）。`);
@@ -131,6 +323,13 @@ export function PaperReportModal({
         value: `${fmt(report.gearOverview.activeDailyCostCents)}/天`
       });
     }
+    if (report.isAnnual && report.wishOverview.savedByDroppingCents > 0) {
+      table1Rows.push({
+        label: `冷静心愿拔草省下 (${report.wishOverview.droppedCount} 件)`,
+        value: fmt(report.wishOverview.savedByDroppingCents),
+        highlight: true
+      });
+    }
 
     const table2Rows = report.summary.expenseParentCategories.slice(0, 6).map((cat) => ({
       name: cat.name,
@@ -144,51 +343,85 @@ export function PaperReportModal({
         yearStr,
         enPeriod,
         periodTitle,
+        customMasthead: report.isAnnual
+          ? 'ANNUAL REVIEW OF PERSONAL SURVIVAL & CASH FLOW'
+          : 'QINGJI TRANS. ON PERSONAL FINANCE',
+        customEnTitle: report.isAnnual
+          ? `A Comprehensive Empirical Whitepaper on Personal Survival in ${yearStr}`
+          : `An Empirical Analysis of Personal Cash Flow in ${enPeriod}`,
         abstractText: abstractParts.join(''),
         table1Rows,
         table2Rows,
+        extraSections: annualSections,
         keywords: report.keywords,
         verdictTag: report.verdictTag,
         verdictDesc: report.verdictDesc
       },
-      `qingji_paper_report_${enPeriod}.png`
+      report.isAnnual ? `qingji_annual_whitepaper_${yearStr}.png` : `qingji_paper_report_${enPeriod}.png`
     );
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center pt-10 px-3 pb-3"
+      className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center pt-8 px-3 pb-3"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl overflow-hidden shadow-2xl max-h-[86dvh] flex flex-col animate-sheet-up"
+        className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl overflow-hidden shadow-2xl max-h-[88dvh] flex flex-col animate-sheet-up"
       >
-        {/* 顶部工具条（截图隐私脱敏开关） */}
-        <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300">
-            <FileText className="w-4 h-4 text-emerald-500" />
-            论文风财务月报（适合直接截图留档）
+        {/* 顶部工具条（月度快报 / 年度白皮书切换 + 保存高清图 + 脱敏开关） */}
+        <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+              <FileText className="w-4 h-4 text-emerald-500 shrink-0" />
+              {report.isAnnual ? `${yearStr} 年度生存白皮书` : '论文风财务快报'}
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportPng}
+                className="px-2.5 py-1 rounded-lg bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 active:scale-95 transition"
+              >
+                <Download className="w-3.5 h-3.5" />
+                保存高清图
+              </button>
+              <button
+                type="button"
+                onClick={() => setMaskForShare((v) => !v)}
+                className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold flex items-center gap-1"
+              >
+                {maskForShare ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                {maskForShare ? '显额' : '脱敏'}
+              </button>
+              <button type="button" onClick={onClose} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-1">
+
+          <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl text-[11px] font-bold gap-1">
             <button
               type="button"
-              onClick={handleExportPng}
-              className="px-2.5 py-1 rounded-lg bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 active:scale-95 transition"
+              onClick={() => setReportMode('monthly')}
+              className={`py-1.5 rounded-lg transition ${
+                reportMode === 'monthly'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-500'
+              }`}
             >
-              <Download className="w-3.5 h-3.5" />
-              保存高清图
+              月度快报 ({month})
             </button>
             <button
               type="button"
-              onClick={() => setMaskForShare((v) => !v)}
-              className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold flex items-center gap-1"
+              onClick={() => setReportMode('annual')}
+              className={`py-1.5 rounded-lg transition ${
+                reportMode === 'annual'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-500'
+              }`}
             >
-              {maskForShare ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-              {maskForShare ? '显额' : '脱敏'}
-            </button>
-            <button type="button" onClick={onClose} className="p-1.5 text-slate-400">
-              <X className="w-5 h-5" />
+              年度白皮书 ({yearStr} Wrapped)
             </button>
           </div>
         </div>
@@ -196,21 +429,29 @@ export function PaperReportModal({
         {/* 论文正文排版区（模仿顶刊黑白极简学术排版 + booktabs 三线表） */}
         <div className="flex-1 overflow-y-auto px-5 py-5 bg-[#FCFCFB] dark:bg-[#121215] text-slate-900 dark:text-slate-100 space-y-4">
           {/* 期刊眉题 */}
-          <div className="flex items-center justify-between text-[9px] tracking-[0.14em] uppercase text-slate-400 border-b border-slate-200 dark:border-slate-800 pb-2 font-mono">
-            <span>QINGJI TRANS. ON PERSONAL FINANCE</span>
+          <div className="flex items-center justify-between text-[9px] tracking-[0.12em] uppercase text-slate-400 border-b border-slate-200 dark:border-slate-800 pb-2 font-mono">
+            <span>
+              {report.isAnnual
+                ? 'ANNUAL REVIEW OF PERSONAL SURVIVAL'
+                : 'QINGJI TRANS. ON PERSONAL FINANCE'}
+            </span>
             <span>VOL. {yearStr} · LOCAL</span>
           </div>
 
           {/* 论文标题与作者 */}
           <div className="text-center space-y-1.5 pt-1">
             <h2
-              className="text-[17px] leading-snug font-extrabold text-slate-900 dark:text-white tracking-tight"
+              className="text-[16px] leading-snug font-extrabold text-slate-900 dark:text-white tracking-tight"
               style={{ fontFamily: 'Georgia, "Noto Serif SC", "Songti SC", serif' }}
             >
-              An Empirical Analysis of Personal Cash Flow in {enPeriod}
+              {report.isAnnual
+                ? `A Comprehensive Empirical Whitepaper on Personal Survival in ${yearStr}`
+                : `An Empirical Analysis of Personal Cash Flow in ${enPeriod}`}
             </h2>
             <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-              {periodTitle}个人财务实证分析报告
+              {report.isAnnual
+                ? `${yearStr} 年度个人生存与现金流实证白皮书`
+                : `${periodTitle}个人财务实证分析报告`}
             </div>
             <div className="text-[11px] text-slate-400 pt-0.5">
               Principal Investigator (Self) · Local IndexedDB Research Lab
@@ -227,7 +468,7 @@ export function PaperReportModal({
             </div>
             <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300 text-justify">
               本报告基于本地不可篡改双层流水账本（n = {report.totalTxCount} 笔有效样本），对{' '}
-              <strong>{periodTitle}</strong> 的个人现金流进行了定量评估。实验结果表明，本周期共录得净支出{' '}
+              <strong>{periodTitle}</strong> 的个人现金流与生活量化数据进行了定量评估。实验结果表明，本周期共录得净支出{' '}
               <strong className="text-slate-900 dark:text-white">{fmt(report.summary.netExpenseCents)}</strong>
               、净收入{' '}
               <strong className="text-slate-900 dark:text-white">{fmt(report.summary.netIncomeCents)}</strong>
@@ -295,11 +536,21 @@ export function PaperReportModal({
                     </td>
                   </tr>
                 )}
+                {report.isAnnual && report.wishOverview.savedByDroppingCents > 0 && (
+                  <tr>
+                    <td className="py-1.5 text-slate-600 dark:text-slate-300">
+                      冷静心愿拔草省下 ({report.wishOverview.droppedCount} 件)
+                    </td>
+                    <td className="py-1.5 text-right font-bold text-[#00A087] dark:text-[#19B89D]">
+                      {fmt(report.wishOverview.savedByDroppingCents)}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
 
-          {/* Table 2: 前 5 支出大类分布 (NPG 配色微条) */}
+          {/* Table 2: 前 6 支出大类分布 (NPG 配色微条) */}
           {report.summary.expenseParentCategories.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200 text-center">
@@ -337,6 +588,23 @@ export function PaperReportModal({
               </table>
             </div>
           )}
+
+          {/* 年度白皮书跨模块实证章节 */}
+          {annualSections.map((sec) => (
+            <div key={sec.title} className="space-y-1.5 pt-1">
+              <div className="text-[11px] font-extrabold text-slate-800 dark:text-slate-100 border-b border-slate-200 dark:border-slate-800 pb-1 font-mono">
+                {sec.title}
+              </div>
+              <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {sec.items.map((line, i) => (
+                  <li key={i} className="flex items-start gap-1.5">
+                    <span className="text-slate-400 shrink-0">•</span>
+                    <span>{line}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
 
           {/* Keywords */}
           <div className="text-[11px] text-slate-500 dark:text-slate-400">

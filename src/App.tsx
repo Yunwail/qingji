@@ -69,9 +69,9 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // 监听全量账本变更指纹（含发票附件、抬头与饮品记录），用于防抖自动静默云备份
+  // 监听全量账本变更指纹（含发票附件、抬头、饮品与心愿单），用于防抖自动静默云备份
   const dataFingerprint = useLiveQuery(async () => {
-    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems, invoices, invoiceHeaders, drinkLogs] =
+    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems, invoices, invoiceHeaders, drinkLogs, wishlistItems] =
       await Promise.all([
         db.transactions.toArray(),
         db.debts.toArray(),
@@ -83,7 +83,8 @@ export default function App() {
         db.gearItems.toArray(),
         db.invoices.toArray(),
         db.invoiceHeaders.toArray(),
-        db.drinkLogs.toArray()
+        db.drinkLogs.toArray(),
+        db.wishlistItems.toArray()
       ]);
     const maxTxUpdated = txs.reduce((m, t) => Math.max(m, t.updatedAt), 0);
     const maxDebtUpdated = debts.reduce((m, d) => Math.max(m, d.updatedAt), 0);
@@ -93,7 +94,8 @@ export default function App() {
     const maxInvUpdated = invoices.reduce((m, i) => Math.max(m, i.updatedAt), 0);
     const maxHdrUpdated = invoiceHeaders.reduce((m, h) => Math.max(m, h.updatedAt), 0);
     const maxDrinkUpdated = drinkLogs.reduce((m, d) => Math.max(m, d.updatedAt), 0);
-    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}|${invoices.length}:${maxInvUpdated}|${invoiceHeaders.length}:${maxHdrUpdated}|${drinkLogs.length}:${maxDrinkUpdated}`;
+    const maxWishUpdated = wishlistItems.reduce((m, w) => Math.max(m, w.updatedAt), 0);
+    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}|${invoices.length}:${maxInvUpdated}|${invoiceHeaders.length}:${maxHdrUpdated}|${drinkLogs.length}:${maxDrinkUpdated}|${wishlistItems.length}:${maxWishUpdated}`;
   }, []);
 
   const prevFingerprintRef = useRef<string | null>(null);

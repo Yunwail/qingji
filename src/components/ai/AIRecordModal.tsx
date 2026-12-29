@@ -24,6 +24,7 @@ import { addDebtRepayment, createDebt } from '../../services/debtService';
 import { createDrinkLog } from '../../services/drinkService';
 import { createGearItem } from '../../services/gearService';
 import { createConsumable } from '../../services/consumableService';
+import { createWishlistItem } from '../../services/wishlistService';
 import { REIMBURSE_CATEGORY_ID, REIMBURSE_STAGE_LABELS, REIMBURSE_STAGES } from '../../services/reimburseService';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
@@ -200,9 +201,29 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
     let drinkCount = 0;
     let gearCount = 0;
     let consCount = 0;
+    let wishCount = 0;
 
     try {
       for (const d of drafts) {
+        if (d.kind === 'wishlist') {
+          const info = d.wishlistInfo ?? {
+            name: d.note || '心愿物品',
+            coolingDays: 7,
+            targetType: 'gear' as const
+          };
+          await createWishlistItem({
+            name: info.name,
+            estimatedPriceCents: d.amountCents,
+            targetType: info.targetType,
+            coolingDays: info.coolingDays,
+            expectedUseDays: info.expectedUseDays,
+            startDate: d.date,
+            reason: d.note
+          });
+          wishCount += 1;
+          continue;
+        }
+
         if (d.kind === 'drink') {
           const info = d.drinkInfo ?? {
             name: d.note || '饮品',
@@ -322,6 +343,7 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
       if (drinkCount > 0) summaryParts.push(`${drinkCount} 杯咖啡因`);
       if (gearCount > 0) summaryParts.push(`${gearCount} 件装备`);
       if (consCount > 0) summaryParts.push(`${consCount} 件消耗品`);
+      if (wishCount > 0) summaryParts.push(`${wishCount} 件冷静心愿`);
 
       onToast(`成功入账：${summaryParts.join(' · ')}`, 'success');
       setText('');
@@ -513,6 +535,7 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
               const isDebtKind = d.kind === 'lend' || d.kind === 'borrow';
               const isRepayKind = d.kind === 'repay_in' || d.kind === 'repay_out';
               const isPureDrink = d.kind === 'drink';
+              const isWishlist = d.kind === 'wishlist';
               const isReimburse = d.kind === 'expense' && d.categoryId === REIMBURSE_CATEGORY_ID;
 
               return (
@@ -554,6 +577,7 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
                       <option value="repay_in">收回借款</option>
                       <option value="repay_out">归还借款</option>
                       <option value="drink">仅记饮品/咖啡因 (0元)</option>
+                      <option value="wishlist">加入冷静心愿单</option>
                     </select>
 
                     <div className="flex items-center gap-1.5">
@@ -602,7 +626,28 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
                       className="text-xs px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 outline-none"
                     />
 
-                    {isPureDrink ? (
+                    {isWishlist ? (
+                      <div className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs">
+                        <span className="text-slate-400 shrink-0">冷静</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={365}
+                          value={d.wishlistInfo?.coolingDays ?? 7}
+                          onChange={(e) =>
+                            updateDraft(d.id, {
+                              wishlistInfo: {
+                                name: d.wishlistInfo?.name ?? d.note,
+                                targetType: d.wishlistInfo?.targetType ?? 'gear',
+                                coolingDays: Math.max(1, Number(e.target.value) || 7)
+                              }
+                            })
+                          }
+                          className="w-12 font-mono font-bold bg-transparent outline-none text-center"
+                        />
+                        <span className="text-slate-400">天</span>
+                      </div>
+                    ) : isPureDrink ? (
                       <input
                         type="time"
                         value={d.time ?? '12:00'}
@@ -669,7 +714,7 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
                       </select>
                     )}
 
-                    {!isPureDrink && (
+                    {!isPureDrink && !isWishlist && (
                       <select
                         value={d.accountId ?? ''}
                         onChange={(e) => updateDraft(d.id, { accountId: e.target.value || null })}
@@ -690,7 +735,7 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
                       onChange={(e) => updateDraft(d.id, { note: e.target.value })}
                       placeholder="备注"
                       className={`text-xs px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 outline-none ${
-                        isPureDrink ? 'col-span-2' : ''
+                        isPureDrink || isWishlist ? 'col-span-2' : ''
                       }`}
                     />
                   </div>

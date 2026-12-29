@@ -18,7 +18,8 @@ import {
   type InvoiceHeader,
   type LedgerEntry,
   type SettingRecord,
-  type Transaction
+  type Transaction,
+  type WishlistItem
 } from '../types';
 
 export const DEFAULT_ACCOUNTS: Account[] = [
@@ -247,6 +248,7 @@ export class QingJiDB extends Dexie {
   consumables!: Table<ConsumableItem, string>;
   gearItems!: Table<GearItem, string>;
   drinkLogs!: Table<DrinkLog, string>;
+  wishlistItems!: Table<WishlistItem, string>;
   settings!: Table<SettingRecord, string>;
 
   constructor(name = 'QingJiLedgerDB') {
@@ -341,6 +343,25 @@ export class QingJiDB extends Dexie {
       consumables: 'id, status, openedDate, createdAt',
       gearItems: 'id, status, purchaseDate, createdAt',
       drinkLogs: 'id, date, consumedAt, category, linkedTransactionId, createdAt',
+      settings: 'key'
+    });
+    // v7 增量新增购买冷静期 / 心愿单表
+    this.version(7).stores({
+      accounts: 'id, sortOrder',
+      categories: 'id, type, sortOrder',
+      transactions: 'id, date, type, categoryId, accountId, debtId, importBatchId, externalTradeNo',
+      ledgerEntries: 'id, transactionId, accountId, date',
+      debts: 'id, direction, status, dueDate',
+      debtRepayments: 'id, debtId, date',
+      budgets: 'id, month',
+      importBatches: 'id, createdAt',
+      invoices: 'id, transactionId, status, issueDate, createdAt',
+      invoiceHeaders: 'id, createdAt',
+      fixedPlans: 'id, cycle, createdAt',
+      consumables: 'id, status, openedDate, createdAt',
+      gearItems: 'id, status, purchaseDate, createdAt',
+      drinkLogs: 'id, date, consumedAt, category, linkedTransactionId, createdAt',
+      wishlistItems: 'id, status, unlockDate, createdAt',
       settings: 'key'
     });
   }

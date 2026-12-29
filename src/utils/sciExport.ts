@@ -38,9 +38,12 @@ export interface PaperReportExportPayload {
   yearStr: string;
   enPeriod: string;
   periodTitle: string;
+  customEnTitle?: string;
+  customMasthead?: string;
   abstractText: string;
   table1Rows: Array<{ label: string; value: string; highlight?: boolean }>;
   table2Rows: Array<{ name: string; count: number; value: string; share: string }>;
+  extraSections?: Array<{ title: string; items: string[] }>;
   keywords: string[];
   verdictTag: 'Strong Accept' | 'Minor Revision' | 'Major Revision';
   verdictDesc: string;
@@ -83,6 +86,17 @@ export function exportPaperReportPng(payload: PaperReportExportPayload, fileName
   mctx.font = `400 19px ${sansFont}`;
   const verdictLines = wrapMixedText(mctx, payload.verdictDesc, contentW - 210);
 
+  const wrappedSections = (payload.extraSections ?? []).map((sec) => {
+    mctx.font = `400 18px ${sansFont}`;
+    const wrappedItems = sec.items.map((it) => wrapMixedText(mctx, `• ${it}`, contentW - 12));
+    return { title: sec.title, wrappedItems };
+  });
+  const extraSectionsH = wrappedSections.reduce(
+    (sum, s) =>
+      sum + 46 + s.wrappedItems.reduce((acc, lines) => acc + lines.length * 27 + 6, 0) + 12,
+    0
+  );
+
   const table1H = 44 + payload.table1Rows.length * 42 + 24;
   const table2H = payload.table2Rows.length > 0 ? 52 + 44 + payload.table2Rows.length * 40 + 24 : 0;
   const totalH =
@@ -93,6 +107,7 @@ export function exportPaperReportPng(payload: PaperReportExportPayload, fileName
     36 +
     table1H +
     table2H +
+    extraSectionsH +
     52 + // keywords
     Math.max(88, verdictLines.length * 28 + 46) +
     64; // bottom padding
@@ -116,7 +131,7 @@ export function exportPaperReportPng(payload: PaperReportExportPayload, fileName
   ctx.font = `600 14px ${monoFont}`;
   ctx.fillStyle = '#94A3B8';
   ctx.textAlign = 'left';
-  ctx.fillText('QINGJI TRANS. ON PERSONAL FINANCE', padX, y);
+  ctx.fillText(payload.customMasthead ?? 'QINGJI TRANS. ON PERSONAL FINANCE', padX, y);
   ctx.textAlign = 'right';
   ctx.fillText(`VOL. ${payload.yearStr} · LOCAL`, W - padX, y);
   y += 14;
@@ -131,8 +146,12 @@ export function exportPaperReportPng(payload: PaperReportExportPayload, fileName
   y += 48;
   ctx.textAlign = 'center';
   ctx.fillStyle = '#0F172A';
-  ctx.font = `700 29px ${serifFont}`;
-  ctx.fillText(`An Empirical Analysis of Personal Cash Flow in ${payload.enPeriod}`, W / 2, y);
+  ctx.font = `700 27px ${serifFont}`;
+  ctx.fillText(
+    payload.customEnTitle ?? `An Empirical Analysis of Personal Cash Flow in ${payload.enPeriod}`,
+    W / 2,
+    y
+  );
 
   y += 34;
   ctx.fillStyle = '#475569';
@@ -259,6 +278,27 @@ export function exportPaperReportPng(payload: PaperReportExportPayload, fileName
       }
     }
     drawRule(y, 2.2);
+  }
+
+  // 跨模块实证章节（年度白皮书专属）
+  for (const sec of wrappedSections) {
+    y += 38;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#0F172A';
+    ctx.font = `700 18px ${sansFont}`;
+    ctx.fillText(sec.title, padX, y);
+    y += 8;
+    drawRule(y, 1.0, '#CBD5E1');
+    y += 24;
+    ctx.font = `400 18px ${sansFont}`;
+    ctx.fillStyle = '#334155';
+    for (const lines of sec.wrappedItems) {
+      for (const l of lines) {
+        ctx.fillText(l, padX + 4, y);
+        y += 27;
+      }
+      y += 6;
+    }
   }
 
   // Keywords

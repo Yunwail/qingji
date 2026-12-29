@@ -1040,6 +1040,29 @@ const BackupDataSchema = z.object({
       })
     )
     .optional(),
+  wishlistItems: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        name: z.string().min(1),
+        estimatedPriceCents: z.number().int().positive(),
+        targetType: z.enum(['gear', 'consumable', 'expense']),
+        categoryLabel: z.string().optional(),
+        coolingDays: z.number().int().positive(),
+        expectedUseDays: z.number().int().positive().optional(),
+        startDate: z.string().refine(isValidDateString, '无效日期'),
+        unlockDate: z.string().refine(isValidDateString, '无效日期'),
+        status: z.enum(['cooling', 'purchased', 'dropped']),
+        decidedDate: z.string().optional(),
+        linkedGearId: z.string().optional(),
+        linkedConsumableId: z.string().optional(),
+        linkedTransactionId: z.string().optional(),
+        reason: z.string(),
+        createdAt: z.number(),
+        updatedAt: z.number()
+      })
+    )
+    .optional(),
   preferences: z
     .object({
       theme: z.enum(['light', 'dark', 'system']),
@@ -1082,6 +1105,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     consumables,
     gearItems,
     drinkLogs,
+    wishlistItems,
     preferences
   ] = await Promise.all([
     targetDb.accounts.toArray(),
@@ -1098,6 +1122,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     targetDb.consumables.toArray(),
     targetDb.gearItems.toArray(),
     targetDb.drinkLogs.toArray(),
+    targetDb.wishlistItems.toArray(),
     getPreferences(targetDb)
   ]);
 
@@ -1125,6 +1150,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     consumables,
     gearItems,
     drinkLogs,
+    wishlistItems,
     preferences: nextPrefs
   };
 
@@ -1234,6 +1260,7 @@ export async function restoreBackupJson(
       targetDb.consumables,
       targetDb.gearItems,
       targetDb.drinkLogs,
+      targetDb.wishlistItems,
       targetDb.settings
     ],
     async () => {
@@ -1251,6 +1278,7 @@ export async function restoreBackupJson(
       await targetDb.consumables.clear();
       await targetDb.gearItems.clear();
       await targetDb.drinkLogs.clear();
+      await targetDb.wishlistItems.clear();
 
       if (data.accounts.length > 0) await targetDb.accounts.bulkAdd(data.accounts);
       if (data.categories.length > 0) await targetDb.categories.bulkAdd(data.categories);
@@ -1266,6 +1294,7 @@ export async function restoreBackupJson(
       if (data.consumables && data.consumables.length > 0) await targetDb.consumables.bulkAdd(data.consumables);
       if (data.gearItems && data.gearItems.length > 0) await targetDb.gearItems.bulkAdd(data.gearItems);
       if (data.drinkLogs && data.drinkLogs.length > 0) await targetDb.drinkLogs.bulkAdd(data.drinkLogs);
+      if (data.wishlistItems && data.wishlistItems.length > 0) await targetDb.wishlistItems.bulkAdd(data.wishlistItems);
 
       if (data.preferences) {
         await targetDb.settings.put({ key: 'preferences', value: data.preferences });

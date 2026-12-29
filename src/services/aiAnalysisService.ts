@@ -7,7 +7,8 @@ import type {
   DrinkLog,
   FixedExpensePlan,
   GearItem,
-  Transaction
+  Transaction,
+  WishlistItem
 } from '../types';
 import { formatMoney } from '../utils/money';
 import { formatMonthLabel, getMonthPrefix, getYearPrefix, shiftMonth } from '../utils/date';
@@ -18,6 +19,7 @@ import { computeFixedPlanSummary, CYCLE_LABELS } from './fixedPlanService';
 import { computeConsumableMetrics } from './consumableService';
 import { computeGearMetrics, computeGearOverview, GEAR_STATUS_LABELS } from './gearService';
 import { computeDrinkPeriodSummary } from './drinkService';
+import { computeWishlistOverview } from './wishlistService';
 
 export interface AnalysisChatMessage {
   id: string;
@@ -37,6 +39,7 @@ export interface FinancialSnapshotInput {
   consumables?: ConsumableItem[];
   gearItems?: GearItem[];
   drinkLogs?: DrinkLog[];
+  wishlistItems?: WishlistItem[];
 }
 
 export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
@@ -78,6 +81,7 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
     submitted: pendingReimburseList.filter((t) => getReimburseStage(t) === 'submitted').length
   };
   const drink30 = computeDrinkPeriodSummary(input.drinkLogs ?? [], 30);
+  const wishOverview = computeWishlistOverview(input.wishlistItems ?? []);
 
   let receivableCents = 0;
   let payableCents = 0;
@@ -169,6 +173,7 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
     `【装备资产折旧】在役 ${gearOverview.activeCount} 件，总投入 ${formatMoney(gearOverview.activeTotalInvestedCents)}，合计日均 ${formatMoney(gearOverview.activeDailyCostCents)}/天${gearLines.length > 0 ? `\n${gearLines.join('\n')}` : ''}`,
     `【消耗品性价比追踪】${activeConsumableLines.length > 0 ? `\n${activeConsumableLines.join('\n')}` : '暂无'}`,
     `【饮品与咖啡因摄入（近30天）】共 ${drink30.totalCount} 杯，累计咖啡因 ${drink30.totalCaffeineMg}mg（日均 ${drink30.dailyAvgCaffeineMg}mg/天），花费 ${formatMoney(drink30.totalSpendCents)}${drink30.centsPer100MgCaffeine !== null ? `，提神性价比 ${formatMoney(drink30.centsPer100MgCaffeine)}/100mg` : ''}`,
+    `【冷静心愿单】冷静中 ${wishOverview.coolingCount} 件（预估 ${formatMoney(wishOverview.coolingTotalCents)}），已成功拔草 ${wishOverview.droppedCount} 件累计省下 ${formatMoney(wishOverview.savedByDroppingCents)}`,
     `【待报销垫付】未报销 ${pendingReimburseList.length} 笔（未开票 ${reimburseStageCounts.unbilled} / 等待开票 ${reimburseStageCounts.waiting} / 已提交 ${reimburseStageCounts.submitted}），合计 ${formatMoney(pendingReimburseCents)}`,
     `【借贷概况】待收回(应收) ${formatMoney(receivableCents)}，待归还(应付) ${formatMoney(payableCents)}`
   ];

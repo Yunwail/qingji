@@ -70,6 +70,8 @@ export function StatsPage({
   const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
   const ledgerEntries = useLiveQuery(() => db.ledgerEntries.toArray(), []) ?? [];
   const gearItems = useLiveQuery(() => db.gearItems.toArray(), []) ?? [];
+  const drinkLogs = useLiveQuery(() => db.drinkLogs.toArray(), []) ?? [];
+  const wishlistItems = useLiveQuery(() => db.wishlistItems.toArray(), []) ?? [];
   const prefs = useLiveQuery(() => getPreferences(), []);
   const scholarMode = prefs?.scholarMode ?? true;
   const accMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
@@ -1441,7 +1443,7 @@ export function StatsPage({
           </div>
         </div>
       )}
-      {/* 论文风月度财务实证报告抽屉 */}
+      {/* 论文风月度财务实证报告 & 年度生存白皮书抽屉 */}
       <PaperReportModal
         isOpen={paperReportOpen}
         onClose={() => setPaperReportOpen(false)}
@@ -1452,6 +1454,8 @@ export function StatsPage({
         allTransactions={transactions}
         categories={categories}
         gearItems={gearItems}
+        drinkLogs={drinkLogs}
+        wishlistItems={wishlistItems}
       />
     </div>
   );

@@ -7,7 +7,8 @@ import type {
   Category,
   Debt,
   DrinkCategory,
-  ReimburseStage
+  ReimburseStage,
+  WishlistTargetType
 } from '../types';
 import {
   addDaysToDateString,
@@ -103,9 +104,19 @@ const RawConsumableInfoSchema = z
   .optional()
   .nullable();
 
+const RawWishlistInfoSchema = z
+  .object({
+    name: z.string().min(1),
+    coolingDays: z.number().int().positive().optional(),
+    targetType: z.enum(['gear', 'consumable', 'expense']).optional(),
+    expectedUseDays: z.number().int().positive().optional().nullable()
+  })
+  .optional()
+  .nullable();
+
 const RawAIItemSchema = z.object({
   kind: z
-    .enum(['expense', 'income', 'transfer', 'refund', 'lend', 'borrow', 'repay_in', 'repay_out', 'drink'])
+    .enum(['expense', 'income', 'transfer', 'refund', 'lend', 'borrow', 'repay_in', 'repay_out', 'drink', 'wishlist'])
     .default('expense'),
   amount: z.union([z.number(), z.string()]).optional().default(0),
   date: z.string().optional(),
@@ -126,6 +137,7 @@ const RawAIItemSchema = z.object({
   drinkInfo: RawDrinkInfoSchema,
   gearInfo: RawGearInfoSchema,
   consumableInfo: RawConsumableInfoSchema,
+  wishlistInfo: RawWishlistInfoSchema,
   note: z.string().optional().nullable(),
   confidence: z.enum(['high', 'medium', 'low']).optional()
 });
@@ -173,7 +185,8 @@ function resolveCategoryId(
     kind === 'borrow' ||
     kind === 'repay_in' ||
     kind === 'repay_out' ||
-    kind === 'drink'
+    kind === 'drink' ||
+    kind === 'wishlist'
   ) {
     return undefined;
   }
@@ -423,9 +436,9 @@ export function sanitizeAndValidateAIJson(
       warnings.push('日期格式已自动回退为今天，请核对');
     }
 
-    const note = (item.note ?? '').trim() || item.drinkInfo?.name || 'AI 识别记账';
+    const note = (item.note ?? '').trim() || item.wishlistInfo?.name || item.drinkInfo?.name || 'AI 识别记账';
     const accountId =
-      item.kind === 'drink'
+      item.kind === 'drink' || item.kind === 'wishlist'
         ? null
         : resolveAccountId(item.accountId, item.accountName, accounts, defaultAccountId);
     let toAccountId: string | null | undefined = undefined;
@@ -522,6 +535,16 @@ export function sanitizeAndValidateAIJson(
       }
     }
 
+    const wishlistInfo: AIDraftItem['wishlistInfo'] =
+      item.kind === 'wishlist'
+        ? {
+            name: (item.wishlistInfo?.name ?? note).trim(),
+            coolingDays: Math.max(1, Math.min(365, Math.round(item.wishlistInfo?.coolingDays ?? 7))),
+            targetType: (item.wishlistInfo?.targetType ?? 'gear') as WishlistTargetType,
+            expectedUseDays: item.wishlistInfo?.expectedUseDays ?? undefined
+          }
+        : undefined;
+
     drafts.push({
       id: generateId('draft'),
       kind: item.kind,
@@ -541,6 +564,7 @@ export function sanitizeAndValidateAIJson(
       drinkInfo,
       gearInfo,
       consumableInfo,
+      wishlistInfo,
       note,
       confidence: warnings.length > 0 ? 'low' : (item.confidence ?? 'high'),
       warning: warnings.length > 0 ? warnings.join('；') : undefined
@@ -611,7 +635,7 @@ export function parseChineseTextLocally(
       .replace(/\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?/g, ' ')
       .replace(/\d{1,2}月\d{1,2}[日号]?/g, ' ')
       .replace(/\d{1,2}:\d{2}/g, ' ')
-      .replace(/\d+(?:\.\d+)?\s*(?:ml|ML|毫升|mg|MG|毫克|杯|瓶|罐|份)/g, ' ');
+      .replace(/\d+(?:\.\d+)?\s*(?:ml|ML|毫升|mg|MG|毫克|杯|瓶|罐|份|天)/g, ' ');
 
     const amountMatch =
       /(?:[¥￥]|花了?|消费|付了?|支付|收入|赚了?|发了?|借给[^\d]{0,6}|借出[^\d]{0,6}|借入[^\d]{0,6}|还我|还给[^\d]{0,6}|还了[^\d]{0,6}|收回[^\d]{0,6}|退款|退了?|转账|转了?)\s*(\d+(?:\.\d{1,2})?)/.exec(
@@ -667,6 +691,38 @@ export function parseChineseTextLocally(
 
     const isPendingReimburse = /待报销|帮导师|给导师|课题组|垫付|报销(?:未开票|等开票|等待开票|已提交)/.test(seg);
     const isReimburseArrived = !isPendingReimburse && /报销到账|收到报销|报销打款|报销入账/.test(seg);
+    const isWishlistIntent = /想买|心愿单|冷静期|冷静\d+天|草单|打算买/.test(seg);
+
+    if (isWishlistIntent) {
+      const coolMatch = /冷静\s*(\d{1,3})\s*天/.exec(seg);
+      const coolingDays = coolMatch ? Math.max(1, Math.min(365, Number(coolMatch[1]))) : 7;
+      const cleanedWishName = seg
+        .replace(/(想买|打算买|放进|加入|记入|心愿单|冷静期|草单|冷静\d+天|#\S+)/g, '')
+        .replace(/\d+(?:\.\d{1,2})?\s*(?:元|块|块钱)?/g, '')
+        .trim();
+      const targetType: WishlistTargetType = detectConsumableInfo(seg)
+        ? 'consumable'
+        : detectGearInfo(seg, amountCents)
+          ? 'gear'
+          : 'expense';
+
+      drafts.push({
+        id: generateId('draft'),
+        kind: 'wishlist',
+        amountCents,
+        date,
+        accountId: null,
+        tags,
+        wishlistInfo: {
+          name: cleanedWishName.slice(0, 28) || seg.slice(0, 28),
+          coolingDays,
+          targetType
+        },
+        note: cleanedWishName.slice(0, 60) || seg.slice(0, 60),
+        confidence: 'high'
+      });
+      continue;
+    }
 
     if (repayInMatch) {
       kind = 'repay_in';
@@ -889,8 +945,8 @@ function buildSystemPrompt(
     `可用支出二级分类(id:一级/二级): ${expCats}`,
     `可用收入二级分类(id:一级/二级): ${incCats}`,
     `进行中的借贷(id:方向:对方:未结金额): ${activeDebtsText || '无'}`,
-    '请从用户输入（文本或账单/小票图片）中提取所有条目，并智能识别跨模块联动（账户/转账、借贷与还款、待报销及开票进度、装备资产、消耗品、饮料咖啡因摄入、#标签）。只输出严格 JSON：',
-    '{"items":[{"kind":"expense|income|transfer|refund|lend|borrow|repay_in|repay_out|drink","amount":12.50,"date":"YYYY-MM-DD","time":"HH:mm","categoryId":"匹配id","accountId":"匹配id","toAccountId":"转账目标id","person":"对方姓名","debtId":"匹配借贷id","interest":0,"dueDate":"YYYY-MM-DD","reimburseStage":"unbilled|waiting_invoice|submitted","tags":["标签"],"linkAction":"none|drink|gear|consumable","drinkInfo":{"name":"无糖可口可乐 (500ml)","category":"soda_bottled|coffee|milk_tea|tea|energy|caffeine_free","caffeineMg":50,"volumeMl":500},"gearInfo":{"name":"装备名","categoryLabel":"数码手机|电脑办公|自行车/骑行|摄影器材|影音游戏|家电家具|运动户外|其他装备"},"consumableInfo":{"name":"消耗品名","categoryLabel":"护肤洗护|日用替芯|生活日用|营养补剂|宠物消耗","trackingMode":"daily|usage"},"note":"简短备注","confidence":"high|medium|low"}]}',
+    '请从用户输入（文本或账单/小票图片）中提取所有条目，并智能识别跨模块联动（账户/转账、借贷与还款、待报销及开票进度、装备资产、消耗品、冷静心愿单、饮料咖啡因摄入、#标签）。只输出严格 JSON：',
+    '{"items":[{"kind":"expense|income|transfer|refund|lend|borrow|repay_in|repay_out|drink|wishlist","amount":12.50,"date":"YYYY-MM-DD","time":"HH:mm","categoryId":"匹配id","accountId":"匹配id","toAccountId":"转账目标id","person":"对方姓名","debtId":"匹配借贷id","interest":0,"dueDate":"YYYY-MM-DD","reimburseStage":"unbilled|waiting_invoice|submitted","tags":["标签"],"linkAction":"none|drink|gear|consumable","drinkInfo":{"name":"无糖可口可乐 (500ml)","category":"soda_bottled|coffee|milk_tea|tea|energy|caffeine_free","caffeineMg":50,"volumeMl":500},"gearInfo":{"name":"装备名","categoryLabel":"数码手机|电脑办公|自行车/骑行|摄影器材|影音游戏|家电家具|运动户外|其他装备"},"consumableInfo":{"name":"消耗品名","categoryLabel":"护肤洗护|日用替芯|生活日用|营养补剂|宠物消耗","trackingMode":"daily|usage"},"wishlistInfo":{"name":"心愿物品名","coolingDays":7,"targetType":"gear|consumable|expense"},"note":"简短备注","confidence":"high|medium|low"}]}',
     '核心规则：',
     '1) 涉及待报销/帮课题组或导师垫付，categoryId 填 cat_s_other_reimburse，并设置 reimburseStage（未开票 unbilled / 等待开票 waiting_invoice / 已提交报销 submitted）；',
     '2) 别人还我钱用 repay_in、我还别人钱用 repay_out，并尽可能匹配上述进行中的借贷 debtId；',

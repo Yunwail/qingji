@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ensureDatabaseInitialized, QingJiDB } from '../db/database';
+import { ensureDatabaseInitialized, getCustomDrinkPresets, QingJiDB } from '../db/database';
 import {
   buildConsumedTimestamp,
   computeCaffeineRealtimeSnapshot,
@@ -7,12 +7,16 @@ import {
   computeDrinkPeriodSummary,
   computeSingleDoseCaffeineMg,
   createDrinkLog,
+  deleteCustomDrinkPreset,
   deleteDrinkLog,
   DRINK_PRESETS,
   getNextBedtimeTimestamp,
   resolveCaffeineSettings,
+  saveCustomDrinkPreset,
   simulateAdditionalDrink
 } from './drinkService';
+import { createConsumable, logConsumableUsage, undoLastConsumableUsage } from './consumableService';
+import { exportBackupJson, restoreBackupJson } from './importExportService';
 
 describe('drinkService 饮料摄入与咖啡因药代动力学引擎', () => {
   let testDb: QingJiDB;
@@ -128,5 +132,68 @@ describe('drinkService 饮料摄入与咖啡因药代动力学引擎', () => {
 
     await deleteDrinkLog(log2.id, testDb);
     expect(await testDb.drinkLogs.count()).toBe(1);
+  });
+
+  it('支持自定义饮品预设库持久化，以及速溶/浓缩咖啡消耗品打卡双向联动咖啡因与撤回', async () => {
+    // 1. 自定义饮品预设 CRUD + 备份恢复
+    const custom = await saveCustomDrinkPreset(
+      {
+        name: '三顿半 4号冷萃 (1颗)',
+        brand: '三顿半',
+        category: 'coffee',
+        caffeineMg: 90,
+        volumeMl: 300,
+        defaultPriceCents: 600
+      },
+      testDb
+    );
+    expect((await getCustomDrinkPresets(testDb)).length).toBe(1);
+
+    // 2. 新建带咖啡因同步的浓缩咖啡液消耗品
+    const cons = await createConsumable(
+      {
+        name: '永璞闪萃黑咖啡液',
+        categoryLabel: '食品饮品',
+        totalAmountCents: 7900,
+        trackingMode: 'usage',
+        startImmediately: true,
+        purchaseDate: '2026-12-20',
+        totalUnits: 20,
+        caffeineSync: {
+          enabled: true,
+          caffeineMgPerUse: 110,
+          volumeMlPerUse: 250,
+          drinkCategory: 'coffee'
+        }
+      },
+      testDb
+    );
+
+    // 打卡使用 1 颗 -> 自动同步生成 110mg、0元（不重复记账）的 DrinkLog
+    const res1 = await logConsumableUsage(cons.id, { date: '2026-12-29', time: '09:30', count: 1 }, testDb);
+    expect(res1.syncedCaffeineMg).toBe(110);
+    expect(res1.item.usedCount).toBe(1);
+    const drinksAfter = await testDb.drinkLogs.toArray();
+    expect(drinksAfter).toHaveLength(1);
+    expect(drinksAfter[0].caffeineMg).toBe(110);
+    expect(drinksAfter[0].priceCents).toBe(0);
+    expect(drinksAfter[0].linkedConsumableId).toBe(cons.id);
+
+    // 备份恢复保留 customDrinkPresets 与 caffeineSync
+    const backup = await exportBackupJson(testDb);
+    await testDb.consumables.clear();
+    await testDb.drinkLogs.clear();
+    await deleteCustomDrinkPreset(custom.id, testDb);
+    expect((await getCustomDrinkPresets(testDb)).length).toBe(0);
+
+    await restoreBackupJson(backup, testDb);
+    expect((await getCustomDrinkPresets(testDb)).length).toBe(1);
+    const restoredCons = await testDb.consumables.get(cons.id);
+    expect(restoredCons?.caffeineSync?.caffeineMgPerUse).toBe(110);
+
+    // 撤回最近一次消耗品使用 -> 联动删除对应 DrinkLog
+    await undoLastConsumableUsage(cons.id, testDb);
+    expect(await testDb.drinkLogs.count()).toBe(0);
+    expect((await testDb.consumables.get(cons.id))?.usedCount).toBe(0);
   });
 });

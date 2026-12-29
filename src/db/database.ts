@@ -9,6 +9,7 @@ import {
   type Category,
   type CloudSyncConfig,
   type ConsumableItem,
+  type CustomDrinkPreset,
   type Debt,
   type DebtRepayment,
   type DrinkLog,
@@ -634,6 +635,20 @@ export async function saveCloudSyncConfig(
   const next: CloudSyncConfig = { ...current, ...patch };
   await targetDb.settings.put({ key: 'cloudSyncConfig', value: next });
   return next;
+}
+
+export async function getCustomDrinkPresets(targetDb: QingJiDB = db): Promise<CustomDrinkPreset[]> {
+  const rec = await targetDb.settings.get('customDrinkPresets');
+  if (!rec || !Array.isArray(rec.value)) return [];
+  return rec.value as CustomDrinkPreset[];
+}
+
+export async function saveCustomDrinkPresets(
+  presets: CustomDrinkPreset[],
+  targetDb: QingJiDB = db
+): Promise<CustomDrinkPreset[]> {
+  await targetDb.settings.put({ key: 'customDrinkPresets', value: presets });
+  return presets;
 }
 
 export interface StorageHealth {

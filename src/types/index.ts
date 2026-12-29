@@ -276,6 +276,16 @@ export interface ConsumableHealthPlan {
   timeSlots: SupplementTimeSlot[];
 }
 
+export interface ConsumableCaffeineSync {
+  enabled: boolean;
+  /** 每次使用摄入的咖啡因含量（mg），例如 1 颗浓缩液 90mg、1 条速溶 65mg */
+  caffeineMgPerUse: number;
+  /** 每次冲泡/饮用参考容量（ml），例如 250ml */
+  volumeMlPerUse: number;
+  /** 对应饮品分类（默认 coffee） */
+  drinkCategory: DrinkCategory;
+}
+
 export interface ConsumableUsageLog {
   id: string;
   date: string;
@@ -284,6 +294,8 @@ export interface ConsumableUsageLog {
   /** 可选关联时段 */
   slot?: SupplementTimeSlot;
   count: number;
+  /** 若该次使用同步生成了咖啡因记录，保存其 DrinkLog ID 便于撤回联动删除 */
+  linkedDrinkLogId?: string;
   note?: string;
   createdAt: number;
 }
@@ -315,6 +327,8 @@ export interface ConsumableItem {
   syncToHealth?: boolean;
   /** 可选：同步到健康时的服用计划（每日/按需、频次、每次剂量、时段） */
   healthPlan?: ConsumableHealthPlan;
+  /** 可选：速溶咖啡/浓缩咖啡液/茶包等每次使用同步咖啡因摄入的配置 */
+  caffeineSync?: ConsumableCaffeineSync;
   /** 可选：关联消费账单 ID */
   transactionId?: string;
   note: string;
@@ -403,9 +417,23 @@ export interface DrinkLog {
   priceCents: number;
   /** 可选：同步生成的消费交易 ID */
   linkedTransactionId?: string;
+  /** 可选：来自速溶/浓缩液等消耗品打卡联动时对应的消耗品 ID */
+  linkedConsumableId?: string;
   note: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface CustomDrinkPreset {
+  id: string;
+  name: string;
+  brand?: string;
+  category: DrinkCategory;
+  caffeineMg: number;
+  volumeMl: number;
+  defaultPriceCents: number;
+  note?: string;
+  createdAt: number;
 }
 
 export type WishlistStatus = 'cooling' | 'purchased' | 'dropped';

@@ -15,10 +15,12 @@ import {
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db/database';
 import type {
+  ConsumableCaffeineSync,
   ConsumableHealthPlan,
   ConsumableItem,
   ConsumableStatus,
   ConsumableTrackingMode,
+  DrinkCategory,
   SupplementScheduleType,
   SupplementTimeSlot
 } from '../../types';
@@ -106,6 +108,11 @@ export function ConsumableSection({
   const [healthDosePerTime, setHealthDosePerTime] = useState(1);
   const [healthUnitName, setHealthUnitName] = useState('粒');
   const [healthTimeSlots, setHealthTimeSlots] = useState<SupplementTimeSlot[]>(['morning']);
+  // 速溶咖啡 / 浓缩咖啡液 / 茶包：同步咖啡因摄入配置
+  const [caffeineSyncEnabled, setCaffeineSyncEnabled] = useState(false);
+  const [caffeineMgPerUse, setCaffeineMgPerUse] = useState('85');
+  const [caffeineVolPerUse, setCaffeineVolPerUse] = useState('250');
+  const [caffeineDrinkCat, setCaffeineDrinkCat] = useState<DrinkCategory>('coffee');
 
   // 一键批量勾选同步到健康弹窗
   const [batchSyncOpen, setBatchSyncOpen] = useState(false);
@@ -171,6 +178,10 @@ export function ConsumableSection({
       setHealthDosePerTime(p.dosePerTime);
       setHealthUnitName(p.unitName);
       setHealthTimeSlots(p.timeSlots);
+      setCaffeineSyncEnabled(Boolean(repurchaseFrom.caffeineSync?.enabled));
+      setCaffeineMgPerUse(String(repurchaseFrom.caffeineSync?.caffeineMgPerUse ?? 85));
+      setCaffeineVolPerUse(String(repurchaseFrom.caffeineSync?.volumeMlPerUse ?? 250));
+      setCaffeineDrinkCat(repurchaseFrom.caffeineSync?.drinkCategory ?? 'coffee');
     } else {
       setName('');
       setCategoryLabel(CONSUMABLE_TAGS[0]);
@@ -191,6 +202,10 @@ export function ConsumableSection({
       setHealthDosePerTime(1);
       setHealthUnitName('粒');
       setHealthTimeSlots(['morning']);
+      setCaffeineSyncEnabled(false);
+      setCaffeineMgPerUse('85');
+      setCaffeineVolPerUse('250');
+      setCaffeineDrinkCat('coffee');
     }
     setShowForm(true);
   };
@@ -216,6 +231,10 @@ export function ConsumableSection({
     setHealthDosePerTime(p.dosePerTime);
     setHealthUnitName(p.unitName);
     setHealthTimeSlots(p.timeSlots);
+    setCaffeineSyncEnabled(Boolean(item.caffeineSync?.enabled));
+    setCaffeineMgPerUse(String(item.caffeineSync?.caffeineMgPerUse ?? 85));
+    setCaffeineVolPerUse(String(item.caffeineSync?.volumeMlPerUse ?? 250));
+    setCaffeineDrinkCat(item.caffeineSync?.drinkCategory ?? 'coffee');
     setShowForm(true);
   };
 
@@ -275,6 +294,14 @@ export function ConsumableSection({
             timeSlots: healthTimeSlots.length > 0 ? healthTimeSlots : ['any']
           }
         : undefined;
+      const caffeineSync: ConsumableCaffeineSync | undefined = caffeineSyncEnabled
+        ? {
+            enabled: true,
+            caffeineMgPerUse: Math.max(0, Math.round(Number(caffeineMgPerUse) || 0)),
+            volumeMlPerUse: Math.max(0, Math.round(Number(caffeineVolPerUse) || 250)),
+            drinkCategory: caffeineDrinkCat
+          }
+        : undefined;
       if (editingId) {
         await updateConsumable(editingId, {
           name,
@@ -288,6 +315,7 @@ export function ConsumableSection({
           habitUsesPerWeek: habitUsesPerWeek > 0 ? habitUsesPerWeek : undefined,
           syncToHealth,
           healthPlan,
+          caffeineSync,
           note
         });
         onToast('消耗品信息已更新', 'success');
@@ -305,6 +333,7 @@ export function ConsumableSection({
           habitUsesPerWeek: habitUsesPerWeek > 0 ? habitUsesPerWeek : undefined,
           syncToHealth,
           healthPlan,
+          caffeineSync,
           note,
           syncTransaction,
           accountId: syncTransaction ? accountId : undefined,
@@ -328,10 +357,11 @@ export function ConsumableSection({
 
   const handleQuickCheckIn = async (item: ConsumableItem) => {
     try {
-      const { item: updated, reachedTotalUnits } = await logConsumableUsage(item.id, { count: 1 });
+      const { item: updated, reachedTotalUnits, syncedCaffeineMg } = await logConsumableUsage(item.id, { count: 1 });
       const m = computeConsumableMetrics(updated, todayStr);
+      const caffNote = syncedCaffeineMg > 0 ? ` · 已同步 +${syncedCaffeineMg}mg 咖啡因` : '';
       onToast(
-        `已打卡第 ${updated.usedCount} 次${m.costPerUseCents ? ` · 当前 ${formatMoney(m.costPerUseCents)}/次` : ''}`,
+        `已打卡第 ${updated.usedCount} 次${m.costPerUseCents ? ` · ${formatMoney(m.costPerUseCents)}/次` : ''}${caffNote}`,
         'success'
       );
       if (reachedTotalUnits && updated.status === 'in_use') {
@@ -523,6 +553,11 @@ export function ConsumableSection({
                       {item.syncToHealth && (
                         <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
                           已同步健康
+                        </span>
+                      )}
+                      {item.caffeineSync?.enabled && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
+                          ☕ {item.caffeineSync.caffeineMgPerUse}mg/次
                         </span>
                       )}
                       <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
@@ -937,6 +972,67 @@ export function ConsumableSection({
                 )}
               </div>
 
+              {/* 速溶 / 浓缩咖啡液 / 茶包：同步咖啡因摄入到健康代谢曲线 */}
+              <div className="rounded-xl bg-amber-50/60 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-900/60 p-3 space-y-2.5 text-xs">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <div>
+                    <div className="font-bold text-amber-900 dark:text-amber-200">
+                      ☕ 同步咖啡因摄入（速溶 / 浓缩液 / 茶包）
+                    </div>
+                    <div className="text-[11px] text-amber-700/75 dark:text-amber-300/75">
+                      开启后每次点「+1 次」自动同步对应咖啡因至健康代谢曲线（0 元不重复记账）
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={caffeineSyncEnabled}
+                    onChange={(e) => setCaffeineSyncEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-amber-500 shrink-0"
+                  />
+                </label>
+
+                {caffeineSyncEnabled && (
+                  <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-amber-200/60 dark:border-amber-900/50">
+                    <div>
+                      <span className="text-[10px] text-slate-400 block mb-0.5">每次咖啡因(mg)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={600}
+                        value={caffeineMgPerUse}
+                        onChange={(e) => setCaffeineMgPerUse(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block mb-0.5">冲泡容量(ml)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={1500}
+                        value={caffeineVolPerUse}
+                        onChange={(e) => setCaffeineVolPerUse(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block mb-0.5">饮品类型</span>
+                      <select
+                        value={caffeineDrinkCat}
+                        onChange={(e) => setCaffeineDrinkCat(e.target.value as DrinkCategory)}
+                        className="w-full px-1.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold outline-none"
+                      >
+                        <option value="coffee">咖啡</option>
+                        <option value="tea">纯茶</option>
+                        <option value="milk_tea">奶茶</option>
+                        <option value="soda_bottled">碳酸饮料</option>
+                        <option value="energy">功能饮料</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {!editingId && (
                 <label className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs cursor-pointer">
                   <div>
@@ -1100,6 +1196,67 @@ export function ConsumableSection({
                         })}
                       </div>
                     )}
+                  </div>
+                )}
+              </div>
+
+              {/* 速溶 / 浓缩咖啡液 / 茶包：同步咖啡因摄入到健康代谢曲线 */}
+              <div className="rounded-xl bg-amber-50/60 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-900/60 p-3 space-y-2.5 text-xs">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <div>
+                    <div className="font-bold text-amber-900 dark:text-amber-200">
+                      ☕ 同步咖啡因摄入（速溶 / 浓缩液 / 茶包）
+                    </div>
+                    <div className="text-[11px] text-amber-700/75 dark:text-amber-300/75">
+                      开启后每次点「+1 次」自动同步对应咖啡因至健康代谢曲线（0 元不重复记账）
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={caffeineSyncEnabled}
+                    onChange={(e) => setCaffeineSyncEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-amber-500 shrink-0"
+                  />
+                </label>
+
+                {caffeineSyncEnabled && (
+                  <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-amber-200/60 dark:border-amber-900/50">
+                    <div>
+                      <span className="text-[10px] text-slate-400 block mb-0.5">每次咖啡因(mg)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={600}
+                        value={caffeineMgPerUse}
+                        onChange={(e) => setCaffeineMgPerUse(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block mb-0.5">冲泡容量(ml)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={1500}
+                        value={caffeineVolPerUse}
+                        onChange={(e) => setCaffeineVolPerUse(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block mb-0.5">饮品类型</span>
+                      <select
+                        value={caffeineDrinkCat}
+                        onChange={(e) => setCaffeineDrinkCat(e.target.value as DrinkCategory)}
+                        className="w-full px-1.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold outline-none"
+                      >
+                        <option value="coffee">咖啡</option>
+                        <option value="tea">纯茶</option>
+                        <option value="milk_tea">奶茶</option>
+                        <option value="soda_bottled">碳酸饮料</option>
+                        <option value="energy">功能饮料</option>
+                      </select>
+                    </div>
                   </div>
                 )}
               </div>

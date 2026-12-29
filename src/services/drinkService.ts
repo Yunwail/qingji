@@ -1,5 +1,5 @@
-import { db, type QingJiDB } from '../db/database';
-import type { AppPreferences, DrinkCategory, DrinkLog } from '../types';
+import { db, getCustomDrinkPresets, saveCustomDrinkPresets, type QingJiDB } from '../db/database';
+import type { AppPreferences, CustomDrinkPreset, DrinkCategory, DrinkLog } from '../types';
 import {
   addDaysToDateString,
   getLocalDateString,
@@ -1068,6 +1068,8 @@ export interface CreateDrinkLogInput {
   accountId?: string;
   /** 如果是从记账页顺手挂载，直接传入已创建的 transactionId */
   linkedTransactionId?: string;
+  /** 如果是从速溶/浓缩液等消耗品打卡同步，记录来源消耗品 ID */
+  linkedConsumableId?: string;
 }
 
 export async function createDrinkLog(
@@ -1116,6 +1118,7 @@ export async function createDrinkLog(
     volumeMl: Math.max(0, Math.round(input.volumeMl)),
     priceCents,
     linkedTransactionId,
+    linkedConsumableId: input.linkedConsumableId,
     note: input.note?.trim() ?? '',
     createdAt: now,
     updatedAt: now
@@ -1168,4 +1171,64 @@ export async function updateDrinkLog(
 
 export async function deleteDrinkLog(id: string, targetDb: QingJiDB = db): Promise<void> {
   await targetDb.drinkLogs.delete(id);
+}
+
+// ==================== 用户自定义饮品预设库 CRUD ====================
+
+export interface SaveCustomDrinkPresetInput {
+  id?: string;
+  name: string;
+  brand?: string;
+  category: DrinkCategory;
+  caffeineMg: number;
+  volumeMl: number;
+  defaultPriceCents?: number;
+  note?: string;
+}
+
+export async function saveCustomDrinkPreset(
+  input: SaveCustomDrinkPresetInput,
+  targetDb: QingJiDB = db
+): Promise<CustomDrinkPreset> {
+  const name = input.name.trim();
+  if (!name) throw new Error('请输入自定义饮品名称');
+
+  const existingList = await getCustomDrinkPresets(targetDb);
+  const now = Date.now();
+  const normalized: CustomDrinkPreset = {
+    id: input.id || generateId('cdrk'),
+    name,
+    brand: input.brand?.trim() || undefined,
+    category: input.category,
+    caffeineMg: Math.max(0, Math.round(input.caffeineMg)),
+    volumeMl: Math.max(0, Math.round(input.volumeMl)),
+    defaultPriceCents: Math.max(0, Math.round(input.defaultPriceCents ?? 0)),
+    note: input.note?.trim() || undefined,
+    createdAt: now
+  };
+
+  const matchIdx = existingList.findIndex((p) => (input.id ? p.id === input.id : p.name === name));
+  let nextList: CustomDrinkPreset[];
+  if (matchIdx >= 0) {
+    const prev = existingList[matchIdx];
+    normalized.id = prev.id;
+    normalized.createdAt = prev.createdAt;
+    nextList = existingList.map((p, idx) => (idx === matchIdx ? normalized : p));
+  } else {
+    nextList = [normalized, ...existingList];
+  }
+
+  await saveCustomDrinkPresets(nextList, targetDb);
+  return normalized;
+}
+
+export async function deleteCustomDrinkPreset(
+  id: string,
+  targetDb: QingJiDB = db
+): Promise<void> {
+  const existingList = await getCustomDrinkPresets(targetDb);
+  await saveCustomDrinkPresets(
+    existingList.filter((p) => p.id !== id),
+    targetDb
+  );
 }

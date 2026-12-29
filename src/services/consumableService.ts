@@ -1,5 +1,6 @@
 import { db, type QingJiDB } from '../db/database';
 import type {
+  ConsumableCaffeineSync,
   ConsumableHealthPlan,
   ConsumableItem,
   ConsumableStatus,
@@ -10,6 +11,7 @@ import type {
 import { addDaysToDateString, daysBetween, getLocalDateString, getLocalTimeString, isValidDateString } from '../utils/date';
 import { MAX_AMOUNT_CENTS } from '../utils/money';
 import { createTransaction, generateId } from './ledgerService';
+import { createDrinkLog, deleteDrinkLog } from './drinkService';
 
 export const CONSUMABLE_TAGS = [
   '维生素补剂',
@@ -220,6 +222,8 @@ export interface CreateConsumableInput {
   /** 可选：同步到「健康 → 补剂/家庭药箱」 */
   syncToHealth?: boolean;
   healthPlan?: ConsumableHealthPlan;
+  /** 可选：速溶/浓缩咖啡液等使用打卡时自动同步咖啡因摄入 */
+  caffeineSync?: ConsumableCaffeineSync;
   note?: string;
   /** 可选：同时记一笔真实消费流水 */
   syncTransaction?: boolean;
@@ -294,6 +298,7 @@ export async function createConsumable(
     usageLogs: [],
     syncToHealth: syncToHealth || undefined,
     healthPlan: syncToHealth ? input.healthPlan : undefined,
+    caffeineSync: input.caffeineSync?.enabled ? input.caffeineSync : undefined,
     transactionId,
     note: (input.note ?? '').trim(),
     createdAt: now,
@@ -309,7 +314,7 @@ export async function updateConsumable(
   patch: Partial<
     Pick<
       ConsumableItem,
-      'name' | 'categoryLabel' | 'totalAmountCents' | 'trackingMode' | 'purchaseDate' | 'openedDate' | 'finishedDate' | 'expiryDate' | 'totalUnits' | 'remainingPercent' | 'habitUsesPerWeek' | 'syncToHealth' | 'healthPlan' | 'note'
+      'name' | 'categoryLabel' | 'totalAmountCents' | 'trackingMode' | 'purchaseDate' | 'openedDate' | 'finishedDate' | 'expiryDate' | 'totalUnits' | 'remainingPercent' | 'habitUsesPerWeek' | 'syncToHealth' | 'healthPlan' | 'caffeineSync' | 'note'
     >
   >,
   targetDb: QingJiDB = db
@@ -367,13 +372,14 @@ export async function openConsumable(
   return next;
 }
 
-/** 打卡使用 +N 次（默认 +1），可选携带精确时间与时段供健康打卡回溯 */
+/** 打卡使用 +N 次（默认 +1），若开启了咖啡因同步则自动写入饮品与咖啡因代谢曲线（0元不重复记账） */
 export async function logConsumableUsage(
   id: string,
   options: { date?: string; time?: string; slot?: SupplementTimeSlot; count?: number; note?: string } = {},
   targetDb: QingJiDB = db
-): Promise<{ item: ConsumableItem; reachedTotalUnits: boolean }> {
+): Promise<{ item: ConsumableItem; reachedTotalUnits: boolean; syncedCaffeineMg: number }> {
   const date = options.date ?? getLocalDateString();
+  const time = options.time ?? getLocalTimeString();
   const count = options.count ?? 1;
   if (!isValidDateString(date)) throw new Error('打卡日期无效');
   if (!Number.isInteger(count) || count <= 0) throw new Error('使用次数必须为正整数');
@@ -381,12 +387,37 @@ export async function logConsumableUsage(
   const existing = await targetDb.consumables.get(id);
   if (!existing) throw new Error('消耗品记录不存在');
 
+  let linkedDrinkLogId: string | undefined;
+  let syncedCaffeineMg = 0;
+
+  if (existing.caffeineSync?.enabled && existing.caffeineSync.caffeineMgPerUse >= 0) {
+    syncedCaffeineMg = Math.round(existing.caffeineSync.caffeineMgPerUse * count);
+    const syncedVolumeMl = Math.round((existing.caffeineSync.volumeMlPerUse || 250) * count);
+    const drinkLog = await createDrinkLog(
+      {
+        name: count > 1 ? `${existing.name} ×${count}` : existing.name,
+        category: existing.caffeineSync.drinkCategory || 'coffee',
+        date,
+        time,
+        caffeineMg: syncedCaffeineMg,
+        volumeMl: syncedVolumeMl,
+        priceCents: 0, // 整盒购买价已在消耗品/账单记录，此处不重复记支出
+        syncToLedger: false,
+        linkedConsumableId: existing.id,
+        note: options.note?.trim() ? `${options.note.trim()} · 来自消耗品` : '来自消耗品打卡'
+      },
+      targetDb
+    );
+    linkedDrinkLogId = drinkLog.id;
+  }
+
   const log: ConsumableUsageLog = {
     id: generateId('ulog'),
     date,
-    time: options.time,
+    time,
     slot: options.slot,
     count,
+    linkedDrinkLogId,
     note: options.note?.trim() || undefined,
     createdAt: Date.now()
   };
@@ -409,10 +440,10 @@ export async function logConsumableUsage(
   await targetDb.consumables.put(next);
 
   const reachedTotalUnits = Boolean(next.totalUnits && next.usedCount >= next.totalUnits);
-  return { item: next, reachedTotalUnits };
+  return { item: next, reachedTotalUnits, syncedCaffeineMg };
 }
 
-/** 撤回最近一次打卡记录 */
+/** 撤回最近一次打卡记录（若该次同步生成了咖啡因记录，自动联动删除） */
 export async function undoLastConsumableUsage(
   id: string,
   targetDb: QingJiDB = db
@@ -422,10 +453,18 @@ export async function undoLastConsumableUsage(
   if (existing.usageLogs.length === 0) throw new Error('暂无可撤回的使用记录');
 
   const [latest, ...rest] = existing.usageLogs;
+  if (latest.linkedDrinkLogId) {
+    await deleteDrinkLog(latest.linkedDrinkLogId, targetDb);
+  }
   const nextCount = Math.max(0, existing.usedCount - latest.count);
+  const nextRemainingPercent =
+    existing.totalUnits && existing.totalUnits > 0
+      ? Math.max(0, Math.min(100, Math.round(((existing.totalUnits - nextCount) / existing.totalUnits) * 100)))
+      : existing.remainingPercent;
   const next: ConsumableItem = {
     ...existing,
     usedCount: nextCount,
+    remainingPercent: nextRemainingPercent,
     usageLogs: rest,
     updatedAt: Date.now()
   };

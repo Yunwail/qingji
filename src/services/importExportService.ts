@@ -1,6 +1,12 @@
 import Papa from 'papaparse';
 import { z } from 'zod';
-import { db, getPreferences, savePreferences, type QingJiDB } from '../db/database';
+import {
+  db,
+  getCustomDrinkPresets,
+  getPreferences,
+  savePreferences,
+  type QingJiDB
+} from '../db/database';
 import type {
   Account,
   AppPreferences,
@@ -969,6 +975,7 @@ const BackupDataSchema = z.object({
             time: z.string().optional(),
             slot: z.enum(['morning', 'noon', 'evening', 'bedtime', 'any']).optional(),
             count: z.number().int().positive(),
+            linkedDrinkLogId: z.string().optional(),
             note: z.string().optional(),
             createdAt: z.number()
           })
@@ -981,6 +988,14 @@ const BackupDataSchema = z.object({
             dosePerTime: z.number().int().positive(),
             unitName: z.string().min(1),
             timeSlots: z.array(z.enum(['morning', 'noon', 'evening', 'bedtime', 'any']))
+          })
+          .optional(),
+        caffeineSync: z
+          .object({
+            enabled: z.boolean(),
+            caffeineMgPerUse: z.number().nonnegative(),
+            volumeMlPerUse: z.number().int().nonnegative(),
+            drinkCategory: z.enum(['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free'])
           })
           .optional(),
         transactionId: z.string().optional(),
@@ -1023,6 +1038,7 @@ const BackupDataSchema = z.object({
             time: z.string().optional(),
             slot: z.enum(['morning', 'noon', 'evening', 'bedtime', 'any']).optional(),
             count: z.number().int().positive(),
+            linkedDrinkLogId: z.string().optional(),
             note: z.string().optional(),
             createdAt: z.number()
           })
@@ -1035,6 +1051,14 @@ const BackupDataSchema = z.object({
             dosePerTime: z.number().int().positive(),
             unitName: z.string().min(1),
             timeSlots: z.array(z.enum(['morning', 'noon', 'evening', 'bedtime', 'any']))
+          })
+          .optional(),
+        caffeineSync: z
+          .object({
+            enabled: z.boolean(),
+            caffeineMgPerUse: z.number().nonnegative(),
+            volumeMlPerUse: z.number().int().nonnegative(),
+            drinkCategory: z.enum(['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free'])
           })
           .optional(),
         transactionId: z.string().optional(),
@@ -1058,6 +1082,7 @@ const BackupDataSchema = z.object({
         volumeMl: z.number().int().nonnegative(),
         priceCents: z.number().int().nonnegative(),
         linkedTransactionId: z.string().optional(),
+        linkedConsumableId: z.string().optional(),
         note: z.string(),
         createdAt: z.number(),
         updatedAt: z.number()
@@ -1172,6 +1197,21 @@ const BackupDataSchema = z.object({
       })
     )
     .optional(),
+  customDrinkPresets: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        name: z.string().min(1),
+        brand: z.string().optional(),
+        category: z.enum(['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free']),
+        caffeineMg: z.number().nonnegative(),
+        volumeMl: z.number().int().nonnegative(),
+        defaultPriceCents: z.number().int().nonnegative(),
+        note: z.string().optional(),
+        createdAt: z.number()
+      })
+    )
+    .optional(),
   preferences: z
     .object({
       theme: z.enum(['light', 'dark', 'system']),
@@ -1217,6 +1257,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     wishlistItems,
     sleepRecords,
     careRoutines,
+    customDrinkPresets,
     preferences
   ] = await Promise.all([
     targetDb.accounts.toArray(),
@@ -1236,6 +1277,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     targetDb.wishlistItems.toArray(),
     targetDb.sleepRecords.toArray(),
     targetDb.careRoutines.toArray(),
+    getCustomDrinkPresets(targetDb),
     getPreferences(targetDb)
   ]);
 
@@ -1266,6 +1308,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     wishlistItems,
     sleepRecords,
     careRoutines,
+    customDrinkPresets,
     preferences: nextPrefs
   };
 
@@ -1419,6 +1462,9 @@ export async function restoreBackupJson(
 
       if (data.preferences) {
         await targetDb.settings.put({ key: 'preferences', value: data.preferences });
+      }
+      if (data.customDrinkPresets) {
+        await targetDb.settings.put({ key: 'customDrinkPresets', value: data.customDrinkPresets });
       }
     }
   );

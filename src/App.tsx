@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BarChart3, HeartPulse, ListOrdered, Plus, RefreshCw, RotateCcw, Wallet } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useRegisterSW } from 'virtual:pwa-register/react';
-import { db, ensureDatabaseInitialized, getCloudSyncConfig, getPreferences, savePreferences } from './db/database';
+import { db, ensureDatabaseInitialized, getCloudSyncConfig, getCustomDrinkPresets, getPreferences, savePreferences } from './db/database';
 import type { ThemeMode, Transaction, TransactionSnapshot } from './types';
 import { restoreTransactionSnapshot } from './services/ledgerService';
 import { pushBackupToGitHubGist } from './services/cloudSyncService';
@@ -82,9 +82,9 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // 监听全量账本与健康数据变更指纹（含睡眠、饮品、洗护、发票、心愿单），用于防抖自动静默云备份
+  // 监听全量账本与健康数据变更指纹（含睡眠、饮品、自定义饮品、洗护、发票、心愿单），用于防抖自动静默云备份
   const dataFingerprint = useLiveQuery(async () => {
-    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems, invoices, invoiceHeaders, drinkLogs, wishlistItems, sleepRecords, careRoutines] =
+    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems, invoices, invoiceHeaders, drinkLogs, wishlistItems, sleepRecords, careRoutines, customDrinks] =
       await Promise.all([
         db.transactions.toArray(),
         db.debts.toArray(),
@@ -99,7 +99,8 @@ export default function App() {
         db.drinkLogs.toArray(),
         db.wishlistItems.toArray(),
         db.sleepRecords.toArray(),
-        db.careRoutines.toArray()
+        db.careRoutines.toArray(),
+        getCustomDrinkPresets()
       ]);
     const maxTxUpdated = txs.reduce((m, t) => Math.max(m, t.updatedAt), 0);
     const maxDebtUpdated = debts.reduce((m, d) => Math.max(m, d.updatedAt), 0);
@@ -112,7 +113,7 @@ export default function App() {
     const maxWishUpdated = wishlistItems.reduce((m, w) => Math.max(m, w.updatedAt), 0);
     const maxSleepUpdated = sleepRecords.reduce((m, s) => Math.max(m, s.updatedAt), 0);
     const maxCareUpdated = careRoutines.reduce((m, c) => Math.max(m, c.updatedAt), 0);
-    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}|${invoices.length}:${maxInvUpdated}|${invoiceHeaders.length}:${maxHdrUpdated}|${drinkLogs.length}:${maxDrinkUpdated}|${wishlistItems.length}:${maxWishUpdated}|${sleepRecords.length}:${maxSleepUpdated}|${careRoutines.length}:${maxCareUpdated}`;
+    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}|${invoices.length}:${maxInvUpdated}|${invoiceHeaders.length}:${maxHdrUpdated}|${drinkLogs.length}:${maxDrinkUpdated}|${wishlistItems.length}:${maxWishUpdated}|${sleepRecords.length}:${maxSleepUpdated}|${careRoutines.length}:${maxCareUpdated}|${customDrinks.length}`;
   }, []);
 
   const prevFingerprintRef = useRef<string | null>(null);

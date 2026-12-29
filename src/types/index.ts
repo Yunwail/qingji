@@ -15,6 +15,8 @@ export type TransactionType =
   | 'repay_out'
   | 'adjustment';
 
+export type ReimburseStage = 'unbilled' | 'waiting_invoice' | 'submitted';
+
 export type TransactionSource = 'manual' | 'ai' | 'wechat' | 'alipay' | 'jinsha' | 'csv' | 'debt' | 'system';
 
 export type DebtDirection = 'lend' | 'borrow';
@@ -79,6 +81,8 @@ export interface Transaction {
   importBatchId?: string;
   /** 待报销垫付单状态（仅用于 cat_s_other_reimburse 支出单） */
   reimburseStatus?: 'pending' | 'reimbursed';
+  /** 未报销前的细粒度进度标记：unbilled=未开票 / waiting_invoice=等待开票 / submitted=已提交报销 */
+  reimburseStage?: ReimburseStage;
   /** 已报销时关联的报销到账退款流水 ID */
   reimburseTxId?: string;
   /** 稀疏索引：无外部单号时必须为 undefined，有单号时存 "${platform}:${tradeNo}" */

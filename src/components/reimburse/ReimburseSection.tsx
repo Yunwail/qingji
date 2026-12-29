@@ -2,12 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpDown, CheckCircle2, FileText, Paperclip, Plus, Receipt, RotateCcw, Upload, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../../db/database';
-import type { Invoice, Transaction } from '../../types';
+import type { Invoice, ReimburseStage, Transaction } from '../../types';
 import {
+  getReimburseStage,
   isPendingReimbursement,
   isReimbursableExpense,
+  REIMBURSE_STAGE_LABELS,
+  REIMBURSE_STAGES,
   settleReimbursement,
-  undoReimbursement
+  undoReimbursement,
+  updateReimbursementStage
 } from '../../services/reimburseService';
 import { daysBetween, getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
@@ -62,6 +66,7 @@ export function ReimburseSection({
   }, [invoices]);
 
   const [statusFilter, setStatusFilter] = useState<'pending' | 'reimbursed' | 'all'>('pending');
+  const [stageFilter, setStageFilter] = useState<'all' | ReimburseStage>('all');
   const [sortBy, setSortBy] = useState<SortKey>('date_desc');
   const [settlingTx, setSettlingTx] = useState<Transaction | null>(null);
 
@@ -94,22 +99,35 @@ export function ReimburseSection({
     let pendingCount = 0;
     let reimbursedCents = 0;
     let reimbursedCount = 0;
+    const stageCounts: Record<ReimburseStage, number> = {
+      unbilled: 0,
+      waiting_invoice: 0,
+      submitted: 0
+    };
     for (const tx of allReimburseTxs) {
       if (isPendingReimbursement(tx)) {
         pendingCents += tx.amountCents;
         pendingCount += 1;
+        stageCounts[getReimburseStage(tx)] += 1;
       } else {
         reimbursedCents += tx.amountCents;
         reimbursedCount += 1;
       }
     }
-    return { pendingCents, pendingCount, reimbursedCents, reimbursedCount };
+    return { pendingCents, pendingCount, reimbursedCents, reimbursedCount, stageCounts };
   }, [allReimburseTxs]);
 
   const filteredList = useMemo(() => {
     const list = allReimburseTxs.filter((tx) => {
-      if (statusFilter === 'pending') return isPendingReimbursement(tx);
+      if (statusFilter === 'pending') {
+        if (!isPendingReimbursement(tx)) return false;
+        if (stageFilter !== 'all' && getReimburseStage(tx) !== stageFilter) return false;
+        return true;
+      }
       if (statusFilter === 'reimbursed') return !isPendingReimbursement(tx);
+      if (stageFilter !== 'all') {
+        return isPendingReimbursement(tx) && getReimburseStage(tx) === stageFilter;
+      }
       return true;
     });
     return [...list].sort((a, b) => {
@@ -118,7 +136,17 @@ export function ReimburseSection({
       if (sortBy === 'date_asc') return a.date.localeCompare(b.date) || a.createdAt - b.createdAt;
       return b.date.localeCompare(a.date) || b.createdAt - a.createdAt;
     });
-  }, [allReimburseTxs, statusFilter, sortBy]);
+  }, [allReimburseTxs, statusFilter, stageFilter, sortBy]);
+
+  const handleChangeStage = async (tx: Transaction, nextStage: ReimburseStage) => {
+    if (getReimburseStage(tx) === nextStage) return;
+    try {
+      await updateReimbursementStage(tx.id, nextStage);
+      onToast(`已标记为「${REIMBURSE_STAGE_LABELS[nextStage]}」`, 'info');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '更新状态失败', 'error');
+    }
+  };
 
   const openSettleModal = (tx: Transaction) => {
     setSettlingTx(tx);
@@ -209,41 +237,71 @@ export function ReimburseSection({
       </div>
 
       {/* 筛选与排序 */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold">
-          {([
-            { id: 'pending', label: `未报销 (${stats.pendingCount})` },
-            { id: 'reimbursed', label: `已报销 (${stats.reimbursedCount})` },
-            { id: 'all', label: '全部' }
-          ] as const).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setStatusFilter(item.id)}
-              className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
-                statusFilter === item.id
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-500'
-              }`}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold">
+            {([
+              { id: 'pending', label: `未报销 (${stats.pendingCount})` },
+              { id: 'reimbursed', label: `已报销 (${stats.reimbursedCount})` },
+              { id: 'all', label: '全部' }
+            ] as const).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(item.id);
+                  if (item.id === 'reimbursed') setStageFilter('all');
+                }}
+                className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
+                  statusFilter === item.id
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-500'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-2 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+            <ArrowUpDown className="w-3.5 h-3.5 text-emerald-500" />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortKey)}
+              className="bg-transparent outline-none"
             >
-              {item.label}
-            </button>
-          ))}
+              <option value="date_desc">时间新→旧</option>
+              <option value="date_asc">时间旧→新</option>
+              <option value="amount_desc">金额高→低</option>
+              <option value="amount_asc">金额低→高</option>
+            </select>
+          </label>
         </div>
 
-        <label className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-2 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
-          <ArrowUpDown className="w-3.5 h-3.5 text-teal-500" />
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortKey)}
-            className="bg-transparent outline-none"
-          >
-            <option value="date_desc">时间新→旧</option>
-            <option value="date_asc">时间旧→新</option>
-            <option value="amount_desc">金额高→低</option>
-            <option value="amount_asc">金额低→高</option>
-          </select>
-        </label>
+        {/* 细粒度开票与报销进度筛选条 */}
+        {statusFilter !== 'reimbursed' && stats.pendingCount > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {([
+              { id: 'all', label: '全部进度', count: stats.pendingCount },
+              { id: 'unbilled', label: '未开票', count: stats.stageCounts.unbilled },
+              { id: 'waiting_invoice', label: '等待开票', count: stats.stageCounts.waiting_invoice },
+              { id: 'submitted', label: '已提交报销', count: stats.stageCounts.submitted }
+            ] as const).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setStageFilter(item.id)}
+                className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                  stageFilter === item.id
+                    ? 'bg-emerald-500 text-white'
+                    : 'bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {item.label} {item.count > 0 ? item.count : ''}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* 待报销列表 */}
@@ -261,10 +319,18 @@ export function ReimburseSection({
         <div className="space-y-2.5">
           {filteredList.map((tx) => {
             const pending = isPendingReimbursement(tx);
+            const stage = getReimburseStage(tx);
             const waitDays = pending ? Math.max(0, daysBetween(tx.date, todayStr)) : 0;
             const acc = tx.accountId ? accMap.get(tx.accountId) : undefined;
             const linkedInvs = invoicesByTxId.get(tx.id) ?? [];
             const isHighlighted = highlightedTxId === tx.id;
+            const stageBadgeClass = !pending
+              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+              : stage === 'submitted'
+                ? 'bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
+                : stage === 'waiting_invoice'
+                  ? 'bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
             return (
               <div
                 key={tx.id}
@@ -280,14 +346,8 @@ export function ReimburseSection({
                     className="flex-1 min-w-0 text-left"
                   >
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
-                          pending
-                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
-                            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
-                        }`}
-                      >
-                        {pending ? '待报销' : '已报销'}
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${stageBadgeClass}`}>
+                        {pending ? REIMBURSE_STAGE_LABELS[stage] : '已报销'}
                       </span>
                       <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
                         {tx.note || '待报销垫付'}
@@ -340,6 +400,33 @@ export function ReimburseSection({
                     )}
                   </div>
                 </div>
+
+                {/* 手动切换进度条：未开票 / 等待开票 / 已提交报销 */}
+                {pending && (
+                  <div className="grid grid-cols-3 gap-1 bg-slate-50 dark:bg-slate-800/70 p-1 rounded-xl">
+                    {REIMBURSE_STAGES.map((st) => {
+                      const active = stage === st;
+                      return (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => void handleChangeStage(tx, st)}
+                          className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
+                            active
+                              ? st === 'submitted'
+                                ? 'bg-sky-500 text-white shadow-sm'
+                                : st === 'waiting_invoice'
+                                  ? 'bg-amber-500 text-white shadow-sm'
+                                  : 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {REIMBURSE_STAGE_LABELS[st]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* 发票附件定位与上传栏 */}
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">

@@ -1,10 +1,22 @@
 import { db, type QingJiDB } from '../db/database';
-import type { Transaction } from '../types';
+import type { ReimburseStage, Transaction } from '../types';
 import { isValidDateString } from '../utils/date';
 import { MAX_AMOUNT_CENTS } from '../utils/money';
 import { buildLedgerEntriesForTransaction, generateId } from './ledgerService';
 
 export const REIMBURSE_CATEGORY_ID = 'cat_s_other_reimburse';
+
+export const REIMBURSE_STAGE_LABELS: Record<ReimburseStage, string> = {
+  unbilled: '未开票',
+  waiting_invoice: '等待开票',
+  submitted: '已提交报销'
+};
+
+export const REIMBURSE_STAGES: ReimburseStage[] = ['unbilled', 'waiting_invoice', 'submitted'];
+
+export function getReimburseStage(tx: Transaction): ReimburseStage {
+  return tx.reimburseStage ?? 'unbilled';
+}
 
 export function isReimbursableExpense(tx: Transaction): boolean {
   return tx.type === 'expense' && tx.categoryId === REIMBURSE_CATEGORY_ID;
@@ -12,6 +24,46 @@ export function isReimbursableExpense(tx: Transaction): boolean {
 
 export function isPendingReimbursement(tx: Transaction): boolean {
   return isReimbursableExpense(tx) && tx.reimburseStatus !== 'reimbursed';
+}
+
+/**
+ * 手动切换未报销垫付单的开票/报销进度（未开票 / 等待开票 / 已提交报销），
+ * 并同步更新关联发票的提交状态。
+ */
+export async function updateReimbursementStage(
+  expenseTxId: string,
+  stage: ReimburseStage,
+  targetDb: QingJiDB = db
+): Promise<Transaction> {
+  const now = Date.now();
+  return targetDb.transaction('rw', [targetDb.transactions, targetDb.invoices], async () => {
+    const expense = await targetDb.transactions.get(expenseTxId);
+    if (!expense || !isReimbursableExpense(expense)) {
+      throw new Error('待报销记录不存在');
+    }
+    if (expense.reimburseStatus === 'reimbursed') {
+      throw new Error('该笔记录已报销到账，如需改进度请先撤销到账');
+    }
+
+    const updated: Transaction = {
+      ...expense,
+      reimburseStage: stage,
+      updatedAt: now
+    };
+    await targetDb.transactions.put(updated);
+
+    // 同步关联发票状态：已提交报销 -> submitted；未开票/等待开票 -> 若原为 submitted 则退回 unused
+    const linkedInvoices = await targetDb.invoices.where('transactionId').equals(expense.id).toArray();
+    for (const inv of linkedInvoices) {
+      if (stage === 'submitted' && inv.status === 'unused') {
+        await targetDb.invoices.put({ ...inv, status: 'submitted', updatedAt: now });
+      } else if (stage !== 'submitted' && inv.status === 'submitted') {
+        await targetDb.invoices.put({ ...inv, status: 'unused', updatedAt: now });
+      }
+    }
+
+    return updated;
+  });
 }
 
 export interface SettleReimbursementInput {

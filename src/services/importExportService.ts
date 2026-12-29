@@ -819,6 +819,7 @@ const BackupDataSchema = z.object({
       debtId: z.string().optional(),
       importBatchId: z.string().optional(),
       reimburseStatus: z.enum(['pending', 'reimbursed']).optional(),
+      reimburseStage: z.enum(['unbilled', 'waiting_invoice', 'submitted']).optional(),
       reimburseTxId: z.string().optional(),
       externalTradeNo: z.string().optional(),
       importHash: z.string().optional(),

@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { ensureDatabaseInitialized, QingJiDB } from '../db/database';
 import { createTransaction, getAccountCurrentBalance } from './ledgerService';
 import {
+  getReimburseStage,
   isPendingReimbursement,
   REIMBURSE_CATEGORY_ID,
   settleReimbursement,
-  undoReimbursement
+  undoReimbursement,
+  updateReimbursementStage
 } from './reimburseService';
 import { computePeriodSummary } from './statsService';
 import { buildFinancialContextSummary, generateLocalFinancialAnalysis } from './aiAnalysisService';
@@ -117,5 +119,28 @@ describe('Reimbursement lifecycle & AI financial analysis context', () => {
     expect(localReport).toContain('吃喝玩乐');
     expect(localReport).toContain('未报销垫付');
     expect(localReport).toContain('下月分类预算参考');
+  });
+
+  it('supports manual reimbursement stages (unbilled / waiting_invoice / submitted)', async () => {
+    const exp = await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 12000,
+        categoryId: REIMBURSE_CATEGORY_ID,
+        accountId: 'acc_alipay',
+        date: '2026-12-26',
+        note: '实验耗材垫付'
+      },
+      testDb
+    );
+
+    expect(getReimburseStage(exp)).toBe('unbilled');
+
+    const waiting = await updateReimbursementStage(exp.id, 'waiting_invoice', testDb);
+    expect(getReimburseStage(waiting)).toBe('waiting_invoice');
+
+    const submitted = await updateReimbursementStage(exp.id, 'submitted', testDb);
+    expect(getReimburseStage(submitted)).toBe('submitted');
+    expect(isPendingReimbursement(submitted)).toBe(true);
   });
 });

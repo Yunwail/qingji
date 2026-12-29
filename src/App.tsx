@@ -64,28 +64,54 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // 监听账本变更指纹，用于记账/导入/消耗品/装备更新后的防抖自动静默云备份
+  // 监听全量账本变更指纹（含发票附件与抬头），用于防抖自动静默云备份
   const dataFingerprint = useLiveQuery(async () => {
-    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems] = await Promise.all([
-      db.transactions.toArray(),
-      db.debts.toArray(),
-      db.debtRepayments.toArray(),
-      db.accounts.toArray(),
-      db.budgets.toArray(),
-      db.fixedPlans.toArray(),
-      db.consumables.toArray(),
-      db.gearItems.toArray()
-    ]);
+    const [txs, debts, reps, accs, budgets, plans, consumables, gearItems, invoices, invoiceHeaders] =
+      await Promise.all([
+        db.transactions.toArray(),
+        db.debts.toArray(),
+        db.debtRepayments.toArray(),
+        db.accounts.toArray(),
+        db.budgets.toArray(),
+        db.fixedPlans.toArray(),
+        db.consumables.toArray(),
+        db.gearItems.toArray(),
+        db.invoices.toArray(),
+        db.invoiceHeaders.toArray()
+      ]);
     const maxTxUpdated = txs.reduce((m, t) => Math.max(m, t.updatedAt), 0);
     const maxDebtUpdated = debts.reduce((m, d) => Math.max(m, d.updatedAt), 0);
     const maxPlanUpdated = plans.reduce((m, p) => Math.max(m, p.updatedAt), 0);
     const maxConsUpdated = consumables.reduce((m, c) => Math.max(m, c.updatedAt), 0);
     const maxGearUpdated = gearItems.reduce((m, g) => Math.max(m, g.updatedAt), 0);
-    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}`;
+    const maxInvUpdated = invoices.reduce((m, i) => Math.max(m, i.updatedAt), 0);
+    const maxHdrUpdated = invoiceHeaders.reduce((m, h) => Math.max(m, h.updatedAt), 0);
+    return `${txs.length}:${maxTxUpdated}|${debts.length}:${maxDebtUpdated}|${reps.length}|${accs.length}|${budgets.length}|${plans.length}:${maxPlanUpdated}|${consumables.length}:${maxConsUpdated}|${gearItems.length}:${maxGearUpdated}|${invoices.length}:${maxInvUpdated}|${invoiceHeaders.length}:${maxHdrUpdated}`;
   }, []);
 
   const prevFingerprintRef = useRef<string | null>(null);
   const autoBackupTimerRef = useRef<number | null>(null);
+  const pendingCloudSyncRef = useRef(false);
+  const cloudSyncRunningRef = useRef(false);
+
+  const flushAutoCloudBackup = useCallback(async () => {
+    if (!pendingCloudSyncRef.current || cloudSyncRunningRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const conf = await getCloudSyncConfig();
+    if (!conf.enabled || !conf.autoBackup || !conf.token.trim()) {
+      pendingCloudSyncRef.current = false;
+      return;
+    }
+    cloudSyncRunningRef.current = true;
+    try {
+      await pushBackupToGitHubGist({ isAuto: true });
+      pendingCloudSyncRef.current = false;
+    } catch {
+      // 自动静默备份失败保留待同步标记，待下次恢复网络或变更时自动重试；详情已记入 cloudSyncConfig
+    } finally {
+      cloudSyncRunningRef.current = false;
+    }
+  }, []);
 
   useEffect(() => {
     if (!ready || !dataFingerprint) return;
@@ -95,22 +121,14 @@ export default function App() {
     }
     if (prevFingerprintRef.current === dataFingerprint) return;
     prevFingerprintRef.current = dataFingerprint;
+    pendingCloudSyncRef.current = true;
 
     if (autoBackupTimerRef.current) {
       window.clearTimeout(autoBackupTimerRef.current);
     }
 
     autoBackupTimerRef.current = window.setTimeout(() => {
-      void (async () => {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-        const conf = await getCloudSyncConfig();
-        if (!conf.enabled || !conf.autoBackup || !conf.token.trim()) return;
-        try {
-          await pushBackupToGitHubGist({ isAuto: true });
-        } catch {
-          // 自动静默备份失败不弹窗打断记账，错误信息已写入 cloudSyncConfig 供设置页查看
-        }
-      })();
+      void flushAutoCloudBackup();
     }, 6000);
 
     return () => {
@@ -118,7 +136,26 @@ export default function App() {
         window.clearTimeout(autoBackupTimerRef.current);
       }
     };
-  }, [ready, dataFingerprint]);
+  }, [ready, dataFingerprint, flushAutoCloudBackup]);
+
+  // 切后台或恢复联网时，自动补传待同步的云备份（避免刚记完账锁屏或断网漏传）
+  useEffect(() => {
+    if (!ready) return;
+    const handleOnline = () => {
+      void flushAutoCloudBackup();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && pendingCloudSyncRef.current) {
+        void flushAutoCloudBackup();
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [ready, flushAutoCloudBackup]);
 
   // PWA prompt 模式：发现新版本时柔和提示，绝不在记账途中静默刷新
   const {

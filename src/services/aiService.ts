@@ -34,20 +34,28 @@ export interface AIPreset {
 
 export const AI_PRESETS: AIPreset[] = [
   {
+    id: 'deepseek_vision',
+    name: 'DeepSeek 视觉识图（deepseek-flash）',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-flash',
+    supportsVision: true,
+    note: 'DeepSeek 官方多模态视觉模型，支持支付截图 / 小票 / 睡眠截图识图 + 文本快记'
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek 文本推理（deepseek-chat）',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    supportsVision: false,
+    note: '纯文本快记与深度财务分析性价比高（如需识图请切换上方 deepseek-flash）'
+  },
+  {
     id: 'dashscope',
     name: '阿里云百炼（通义千问）',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     defaultModel: 'qwen-vl-plus',
     supportsVision: true,
     note: '支持文本 + 支付截图/小票识图，国内直连稳定'
-  },
-  {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
-    supportsVision: false,
-    note: '纯文本快记性价比高（当前官方模型不支持图片识图）'
   },
   {
     id: 'openrouter',
@@ -75,76 +83,83 @@ export const AI_PRESETS: AIPreset[] = [
   }
 ];
 
-const RawDrinkInfoSchema = z
-  .object({
-    name: z.string().min(1),
-    brand: z.string().optional().nullable(),
-    category: z.enum(['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free']).optional(),
-    caffeineMg: z.number().nonnegative().optional(),
-    volumeMl: z.number().nonnegative().optional()
-  })
-  .optional()
-  .nullable();
+function cleanOptString(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim();
+  if (!t || t.toLowerCase() === 'null' || t.toLowerCase() === 'none' || t.toLowerCase() === 'undefined') {
+    return undefined;
+  }
+  return t;
+}
 
-const RawGearInfoSchema = z
-  .object({
-    name: z.string().min(1),
-    categoryLabel: z.string().optional().nullable()
-  })
-  .optional()
-  .nullable();
+function cleanOptNumber(v: unknown): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string') {
+    const cleaned = v.replace(/[^\d.-]/g, '').trim();
+    if (!cleaned) return undefined;
+    const n = Number(cleaned);
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
 
-const RawConsumableInfoSchema = z
-  .object({
-    name: z.string().min(1),
-    categoryLabel: z.string().optional().nullable(),
-    trackingMode: z.enum(['daily', 'usage']).optional(),
-    totalUnits: z.number().int().positive().optional().nullable()
-  })
-  .optional()
-  .nullable();
+function cleanEnum<T extends string>(v: unknown, allowed: readonly T[]): T | undefined {
+  const s = cleanOptString(v);
+  if (!s) return undefined;
+  return (allowed as readonly string[]).includes(s) ? (s as T) : undefined;
+}
 
-const RawWishlistInfoSchema = z
-  .object({
-    name: z.string().min(1),
-    coolingDays: z.number().int().positive().optional(),
-    targetType: z.enum(['gear', 'consumable', 'expense']).optional(),
-    expectedUseDays: z.number().int().positive().optional().nullable()
-  })
-  .optional()
-  .nullable();
+const VALID_KINDS = [
+  'expense',
+  'income',
+  'transfer',
+  'refund',
+  'lend',
+  'borrow',
+  'repay_in',
+  'repay_out',
+  'drink',
+  'wishlist'
+] as const;
+const VALID_STAGES = ['unbilled', 'waiting_invoice', 'submitted'] as const;
+const VALID_LINK_ACTIONS = ['none', 'drink', 'gear', 'consumable'] as const;
+const VALID_CONFIDENCE = ['high', 'medium', 'low'] as const;
+const VALID_DRINK_CATS = ['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free'] as const;
+const VALID_WISH_TARGETS = ['gear', 'consumable', 'expense'] as const;
 
-const RawAIItemSchema = z.object({
-  kind: z
-    .enum(['expense', 'income', 'transfer', 'refund', 'lend', 'borrow', 'repay_in', 'repay_out', 'drink', 'wishlist'])
-    .default('expense'),
-  amount: z.union([z.number(), z.string()]).optional().default(0),
-  date: z.string().optional(),
-  time: z.string().optional(),
-  categoryId: z.string().optional().nullable(),
-  categoryName: z.string().optional().nullable(),
-  accountId: z.string().optional().nullable(),
-  accountName: z.string().optional().nullable(),
-  toAccountId: z.string().optional().nullable(),
-  toAccountName: z.string().optional().nullable(),
-  person: z.string().optional().nullable(),
-  debtId: z.string().optional().nullable(),
-  interest: z.union([z.number(), z.string()]).optional().nullable(),
-  dueDate: z.string().optional().nullable(),
-  reimburseStage: z.enum(['unbilled', 'waiting_invoice', 'submitted']).optional().nullable(),
-  tags: z.array(z.string()).optional().nullable(),
-  linkAction: z.enum(['none', 'drink', 'gear', 'consumable']).optional().nullable(),
-  drinkInfo: RawDrinkInfoSchema,
-  gearInfo: RawGearInfoSchema,
-  consumableInfo: RawConsumableInfoSchema,
-  wishlistInfo: RawWishlistInfoSchema,
-  note: z.string().optional().nullable(),
-  confidence: z.enum(['high', 'medium', 'low']).optional()
-});
+const RawAIItemSchema = z
+  .object({
+    kind: z.unknown().optional(),
+    amount: z.unknown().optional(),
+    date: z.unknown().optional(),
+    time: z.unknown().optional(),
+    categoryId: z.unknown().optional(),
+    categoryName: z.unknown().optional(),
+    accountId: z.unknown().optional(),
+    accountName: z.unknown().optional(),
+    toAccountId: z.unknown().optional(),
+    toAccountName: z.unknown().optional(),
+    person: z.unknown().optional(),
+    debtId: z.unknown().optional(),
+    interest: z.unknown().optional(),
+    dueDate: z.unknown().optional(),
+    reimburseStage: z.unknown().optional(),
+    tags: z.unknown().optional(),
+    linkAction: z.unknown().optional(),
+    drinkInfo: z.record(z.string(), z.unknown()).optional().nullable(),
+    gearInfo: z.record(z.string(), z.unknown()).optional().nullable(),
+    consumableInfo: z.record(z.string(), z.unknown()).optional().nullable(),
+    wishlistInfo: z.record(z.string(), z.unknown()).optional().nullable(),
+    note: z.unknown().optional(),
+    confidence: z.unknown().optional()
+  })
+  .passthrough();
 
 const RawAIResponseSchema = z.union([
-  z.object({ items: z.array(RawAIItemSchema) }),
-  z.array(RawAIItemSchema)
+  z.object({ items: z.array(RawAIItemSchema) }).passthrough(),
+  z.object({ data: z.array(RawAIItemSchema) }).passthrough(),
+  z.array(RawAIItemSchema),
+  RawAIItemSchema
 ]);
 
 function resolveAccountId(
@@ -408,117 +423,169 @@ export function sanitizeAndValidateAIJson(
 
   const validated = RawAIResponseSchema.safeParse(parsedRaw);
   if (!validated.success) {
-    throw new Error(`AI 返回字段校验失败: ${validated.error.issues[0]?.message ?? '格式不符'}`);
+    const issue = validated.error.issues[0];
+    const pathStr = issue?.path?.length ? ` [${issue.path.join('.')}]` : '';
+    throw new Error(`AI 返回字段校验失败${pathStr}: ${issue?.message ?? '格式不符'}`);
   }
 
-  const rawItems = Array.isArray(validated.data) ? validated.data : validated.data.items;
+  const vData = validated.data;
+  const rawItems = Array.isArray(vData)
+    ? vData
+    : 'items' in vData && Array.isArray(vData.items)
+      ? vData.items
+      : 'data' in vData && Array.isArray(vData.data)
+        ? vData.data
+        : [vData as z.infer<typeof RawAIItemSchema>];
   const defaultAccountId = accounts.find((a) => !a.isArchived)?.id ?? null;
 
   const drafts: AIDraftItem[] = [];
   for (const item of rawItems) {
+    const kind = cleanEnum(item.kind, VALID_KINDS) ?? 'expense';
+    const rawAmount = item.amount;
     let amountCents = 0;
     try {
-      if (item.amount !== undefined && item.amount !== null && String(item.amount).trim() !== '') {
-        amountCents = Math.abs(parseAmountToCents(item.amount));
+      if (typeof rawAmount === 'number' && Number.isFinite(rawAmount)) {
+        amountCents = Math.abs(parseAmountToCents(rawAmount));
+      } else if (typeof rawAmount === 'string') {
+        const cleanedAmt = rawAmount.replace(/[¥￥,\s元块]/g, '').trim();
+        if (cleanedAmt) {
+          amountCents = Math.abs(parseAmountToCents(cleanedAmt));
+        }
       }
     } catch {
       amountCents = 0;
     }
 
     // 除纯饮品(drink，可为 0 元免费自冲)外，其余类型必须金额 > 0
-    if (item.kind !== 'drink' && amountCents <= 0) continue;
+    if (kind !== 'drink' && amountCents <= 0) continue;
 
     const warnings: string[] = [];
+    const rawDate = cleanOptString(item.date);
     let date = todayStr;
-    if (item.date && isValidDateString(item.date)) {
-      date = item.date;
-    } else if (item.date) {
+    if (rawDate && isValidDateString(rawDate)) {
+      date = rawDate;
+    } else if (rawDate) {
       warnings.push('日期格式已自动回退为今天，请核对');
     }
 
-    const note = (item.note ?? '').trim() || item.wishlistInfo?.name || item.drinkInfo?.name || 'AI 识别记账';
+    const rawTime = cleanOptString(item.time);
+    const validTime = rawTime && /^\d{1,2}:\d{2}/.test(rawTime) ? rawTime.slice(0, 5) : undefined;
+
+    const rawWishName = cleanOptString(item.wishlistInfo?.name);
+    const rawDrinkName = cleanOptString(item.drinkInfo?.name);
+    const note = cleanOptString(item.note) || rawWishName || rawDrinkName || 'AI 识别记账';
+
+    const rawAccId = cleanOptString(item.accountId);
+    const rawAccName = cleanOptString(item.accountName);
     const accountId =
-      item.kind === 'drink' || item.kind === 'wishlist'
+      kind === 'drink' || kind === 'wishlist'
         ? null
-        : resolveAccountId(item.accountId, item.accountName, accounts, defaultAccountId);
+        : resolveAccountId(rawAccId, rawAccName, accounts, defaultAccountId);
     let toAccountId: string | null | undefined = undefined;
 
-    if (item.kind === 'transfer') {
-      toAccountId = resolveAccountId(item.toAccountId, item.toAccountName, accounts, null);
+    if (kind === 'transfer') {
+      toAccountId = resolveAccountId(
+        cleanOptString(item.toAccountId),
+        cleanOptString(item.toAccountName),
+        accounts,
+        null
+      );
       if (!toAccountId || toAccountId === accountId) {
         toAccountId = accounts.find((a) => !a.isArchived && a.id !== accountId)?.id ?? null;
         warnings.push('请确认转入账户');
       }
     }
 
-    let categoryId = resolveCategoryId(item.kind, item.categoryId, item.categoryName, note, categories);
-    let reimburseStage: ReimburseStage | undefined = item.reimburseStage ?? undefined;
-    if (item.kind === 'expense' && (categoryId === REIMBURSE_CATEGORY_ID || /待报销|垫付|报销/.test(note))) {
+    let categoryId = resolveCategoryId(
+      kind,
+      cleanOptString(item.categoryId),
+      cleanOptString(item.categoryName),
+      note,
+      categories
+    );
+    let reimburseStage: ReimburseStage | undefined = cleanEnum(item.reimburseStage, VALID_STAGES);
+    if (kind === 'expense' && (categoryId === REIMBURSE_CATEGORY_ID || /待报销|垫付|报销/.test(note))) {
       categoryId = REIMBURSE_CATEGORY_ID;
       reimburseStage = reimburseStage ?? detectReimburseStage(note);
     }
 
-    let person = item.person?.trim() || undefined;
+    let person = cleanOptString(item.person);
     let debtId: string | undefined;
     let interestCents: number | undefined;
-    if (item.kind === 'lend' || item.kind === 'borrow') {
+    if (kind === 'lend' || kind === 'borrow') {
       if (!person) warnings.push('借贷缺少对方姓名，请补充');
-    } else if (item.kind === 'repay_in' || item.kind === 'repay_out') {
-      const matched = matchActiveDebt(debts, item.kind, item.debtId, person);
+    } else if (kind === 'repay_in' || kind === 'repay_out') {
+      const matched = matchActiveDebt(debts, kind, cleanOptString(item.debtId), person);
       if (matched) {
         debtId = matched.id;
         person = matched.person;
       } else {
         warnings.push('未匹配到进行中的借贷，请手动选择对应借贷');
       }
-      if (item.interest !== undefined && item.interest !== null && String(item.interest).trim() !== '') {
+      const interestNum = cleanOptNumber(item.interest);
+      if (interestNum !== undefined && interestNum > 0) {
         try {
-          interestCents = Math.max(0, parseAmountToCents(item.interest));
+          interestCents = Math.max(0, parseAmountToCents(interestNum));
         } catch {
           interestCents = undefined;
         }
       }
     }
 
-    const dueDate = item.dueDate && isValidDateString(item.dueDate) ? item.dueDate : undefined;
-    const tags = normalizeTransactionTags(item.tags ?? undefined);
+    const rawDueDate = cleanOptString(item.dueDate);
+    const dueDate = rawDueDate && isValidDateString(rawDueDate) ? rawDueDate : undefined;
 
-    // 解析扩展联动（咖啡因饮品 / 装备资产 / 消耗品）
-    let drinkInfo: AIDraftItem['drinkInfo'] = item.drinkInfo
+    let rawTagList: string[] | undefined;
+    if (Array.isArray(item.tags)) {
+      rawTagList = item.tags
+        .map((x: unknown) => cleanOptString(x))
+        .filter((t: string | undefined): t is string => Boolean(t));
+    } else if (typeof item.tags === 'string' && item.tags.trim()) {
+      rawTagList = item.tags
+        .split(/[,，\s]+/)
+        .map((x: string) => cleanOptString(x))
+        .filter((t: string | undefined): t is string => Boolean(t));
+    }
+    const tags = normalizeTransactionTags(rawTagList);
+
+    // 解析扩展联动（咖啡因饮品 / 装备资产 / 消耗品），自动忽略空壳子对象
+    let drinkInfo: AIDraftItem['drinkInfo'] = rawDrinkName
       ? {
-          name: item.drinkInfo.name.trim(),
-          brand: item.drinkInfo.brand?.trim() || undefined,
-          category: (item.drinkInfo.category ?? 'coffee') as DrinkCategory,
-          caffeineMg: Math.max(0, Math.round(item.drinkInfo.caffeineMg ?? 0)),
-          volumeMl: Math.max(0, Math.round(item.drinkInfo.volumeMl ?? 450))
+          name: rawDrinkName,
+          brand: cleanOptString(item.drinkInfo?.brand),
+          category: (cleanEnum(item.drinkInfo?.category, VALID_DRINK_CATS) ?? 'coffee') as DrinkCategory,
+          caffeineMg: Math.max(0, Math.round(cleanOptNumber(item.drinkInfo?.caffeineMg) ?? 0)),
+          volumeMl: Math.max(0, Math.round(cleanOptNumber(item.drinkInfo?.volumeMl) ?? 450))
         }
       : undefined;
 
-    let gearInfo: AIDraftItem['gearInfo'] = item.gearInfo
+    const rawGearName = cleanOptString(item.gearInfo?.name);
+    let gearInfo: AIDraftItem['gearInfo'] = rawGearName
       ? {
-          name: item.gearInfo.name.trim(),
-          categoryLabel: item.gearInfo.categoryLabel?.trim() || '数码手机'
+          name: rawGearName,
+          categoryLabel: cleanOptString(item.gearInfo?.categoryLabel) || '数码手机'
         }
       : undefined;
 
-    let consumableInfo: AIDraftItem['consumableInfo'] = item.consumableInfo
+    const rawConsName = cleanOptString(item.consumableInfo?.name);
+    const rawConsUnits = cleanOptNumber(item.consumableInfo?.totalUnits);
+    let consumableInfo: AIDraftItem['consumableInfo'] = rawConsName
       ? {
-          name: item.consumableInfo.name.trim(),
-          categoryLabel: item.consumableInfo.categoryLabel?.trim() || '生活日用',
-          trackingMode: item.consumableInfo.trackingMode ?? 'daily',
-          totalUnits: item.consumableInfo.totalUnits ?? undefined
+          name: rawConsName,
+          categoryLabel: cleanOptString(item.consumableInfo?.categoryLabel) || '生活日用',
+          trackingMode: cleanOptString(item.consumableInfo?.trackingMode) === 'usage' ? 'usage' : 'daily',
+          totalUnits: rawConsUnits && rawConsUnits > 0 ? Math.round(rawConsUnits) : undefined
         }
       : undefined;
 
-    let linkAction: AIDraftLinkAction = item.linkAction ?? 'none';
+    let linkAction: AIDraftLinkAction = cleanEnum(item.linkAction, VALID_LINK_ACTIONS) ?? 'none';
     if (linkAction === 'none') {
-      if (item.kind === 'drink' || drinkInfo) linkAction = 'drink';
+      if (kind === 'drink' || drinkInfo) linkAction = 'drink';
       else if (gearInfo) linkAction = 'gear';
       else if (consumableInfo) linkAction = 'consumable';
     }
 
-    // 兜底自动补全（防止模型标了饮品消费但忘记填 drinkInfo）
-    if (item.kind === 'drink' && !drinkInfo) {
+    if (kind === 'drink' && !drinkInfo) {
       drinkInfo = matchDrinkFromText(note) ?? {
         name: note,
         category: 'coffee',
@@ -526,31 +593,35 @@ export function sanitizeAndValidateAIJson(
         volumeMl: 450
       };
       linkAction = 'drink';
-    } else if (item.kind === 'expense' && linkAction === 'none') {
+    } else if (kind === 'expense' && linkAction === 'none') {
       const autoDrink = matchDrinkFromText(note);
       if (autoDrink) {
         drinkInfo = autoDrink;
         linkAction = 'drink';
-        if (!item.categoryId) categoryId = 'cat_s_fun_drink';
+        if (!cleanOptString(item.categoryId)) categoryId = 'cat_s_fun_drink';
       }
     }
 
+    const rawCoolDays = cleanOptNumber(item.wishlistInfo?.coolingDays);
+    const rawExpUseDays = cleanOptNumber(item.wishlistInfo?.expectedUseDays);
     const wishlistInfo: AIDraftItem['wishlistInfo'] =
-      item.kind === 'wishlist'
+      kind === 'wishlist'
         ? {
-            name: (item.wishlistInfo?.name ?? note).trim(),
-            coolingDays: Math.max(1, Math.min(365, Math.round(item.wishlistInfo?.coolingDays ?? 7))),
-            targetType: (item.wishlistInfo?.targetType ?? 'gear') as WishlistTargetType,
-            expectedUseDays: item.wishlistInfo?.expectedUseDays ?? undefined
+            name: rawWishName ?? note,
+            coolingDays: Math.max(1, Math.min(365, Math.round(rawCoolDays ?? 7))),
+            targetType: (cleanEnum(item.wishlistInfo?.targetType, VALID_WISH_TARGETS) ?? 'gear') as WishlistTargetType,
+            expectedUseDays: rawExpUseDays && rawExpUseDays > 0 ? Math.round(rawExpUseDays) : undefined
           }
         : undefined;
 
+    const rawConf = cleanEnum(item.confidence, VALID_CONFIDENCE);
+
     drafts.push({
       id: generateId('draft'),
-      kind: item.kind,
+      kind,
       amountCents,
       date,
-      time: item.time || (linkAction === 'drink' ? getLocalTimeString() : undefined),
+      time: validTime || (linkAction === 'drink' ? getLocalTimeString() : undefined),
       categoryId,
       accountId,
       toAccountId,
@@ -566,7 +637,7 @@ export function sanitizeAndValidateAIJson(
       consumableInfo,
       wishlistInfo,
       note,
-      confidence: warnings.length > 0 ? 'low' : (item.confidence ?? 'high'),
+      confidence: warnings.length > 0 ? 'low' : (rawConf ?? 'high'),
       warning: warnings.length > 0 ? warnings.join('；') : undefined
     });
   }
@@ -953,7 +1024,7 @@ function buildSystemPrompt(
     '3) 涉及咖啡、奶茶、可乐、瓶装饮料、茶饮、功能饮料：若有花费则 kind="expense" 且 linkAction="drink" 并填 drinkInfo（如无糖可乐500ml=50mg，瑞幸冰美式=180mg，生椰拿铁=120mg，霸王茶姬伯牙绝弦=115mg）；若免费/自冲无花费则 kind="drink"、amount=0、linkAction="drink"；',
     '4) 购买耐用数码/电脑/外设/自行车/相机/家电等可长期折旧的装备时，设置 linkAction="gear" 并填 gearInfo；',
     '5) 购买护肤洗护/日抛/刷头/纸巾/洗衣液/补剂等消耗品时，设置 linkAction="consumable" 并填 consumableInfo；',
-    '6) 文本中的 #标签 去掉#号放入 tags 数组；未提及日期填今天；不要输出任何多余解释。'
+    '6) 文本中的 #标签 去掉#号放入 tags 数组；未提及日期填今天；未涉及的字段直接省略（不要填 null 或空字符串）；不要输出任何多余解释。'
   ].join('\n');
 }
 

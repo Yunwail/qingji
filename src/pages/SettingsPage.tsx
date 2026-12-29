@@ -1076,8 +1076,16 @@ export function SettingsPage({
                   required
                   type="text"
                   value={aiForm.model}
-                  onChange={(e) => setAiForm({ ...aiForm, model: e.target.value })}
-                  placeholder="qwen-vl-plus / deepseek-chat / gpt-4o-mini"
+                  onChange={(e) => {
+                    const nextModel = e.target.value;
+                    const looksVision = /flash|vl|vision|gpt-4o|gemini/i.test(nextModel);
+                    setAiForm({
+                      ...aiForm,
+                      model: nextModel,
+                      supportsVision: looksVision ? true : aiForm.supportsVision
+                    });
+                  }}
+                  placeholder="deepseek-flash / qwen-vl-plus / deepseek-chat / gpt-4o-mini"
                   className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
                 />
               </div>

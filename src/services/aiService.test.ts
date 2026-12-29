@@ -147,4 +147,42 @@ describe('AI JSON validator & local Chinese fallback parser', () => {
     expect(wishDrafts[0].wishlistInfo?.coolingDays).toBe(14);
     expect(wishDrafts[0].wishlistInfo?.targetType).toBe('gear');
   });
+
+  it('tolerates messy LLM vision JSON with nulls, empty strings, empty sub-objects, and bare single object', () => {
+    const deepseekFlashMessyOutput = `{
+      "items": [
+        {
+          "kind": "expense",
+          "amount": "-16.00",
+          "date": "2026-12-29",
+          "time": null,
+          "categoryId": "cat_s_fun_drink",
+          "accountName": "工商银行",
+          "toAccountId": "",
+          "person": null,
+          "reimburseStage": "",
+          "tags": [],
+          "linkAction": "",
+          "drinkInfo": { "name": "", "category": "", "caffeineMg": null, "volumeMl": null },
+          "gearInfo": null,
+          "consumableInfo": {},
+          "note": "校园餐饮 -16.00",
+          "confidence": null
+        }
+      ]
+    }`;
+
+    const drafts = sanitizeAndValidateAIJson(
+      deepseekFlashMessyOutput,
+      DEFAULT_ACCOUNTS,
+      DEFAULT_CATEGORIES,
+      '2026-12-29'
+    );
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].amountCents).toBe(1600);
+    expect(drafts[0].accountId).toBe('acc_bank');
+    expect(drafts[0].linkAction).toBe('none');
+    expect(drafts[0].drinkInfo).toBeUndefined();
+    expect(drafts[0].confidence).toBe('high');
+  });
 });

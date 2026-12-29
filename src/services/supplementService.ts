@@ -8,11 +8,18 @@ import type {
 } from '../types';
 import { addDaysToDateString, daysBetween, getLocalDateString, getLocalTimeString, isValidDateString } from '../utils/date';
 import { generateId } from './ledgerService';
-import { computeConsumableMetrics, logConsumableUsage } from './consumableService';
+import { computeConsumableMetrics, deleteConsumableUsageLog, logConsumableUsage } from './consumableService';
 
 export const HEALTH_CONSUMABLE_CATEGORIES = ['维生素补剂', '药品医疗', '营养补剂'] as const;
 
-export const SUPPLEMENT_UNIT_OPTIONS = ['粒', '片', '袋', '滴', '勺', '喷', '支', 'ml'] as const;
+export const SUPPLEMENT_UNIT_OPTIONS = ['次', '粒', '片', '袋', '滴', '勺', '喷', '支', 'ml'] as const;
+
+/** 根据名称判断是否属于常见「无法数清总次数、只记次数」的药品/外用制剂 */
+export function isLikelyCountOnlyMedicine(name: string): boolean {
+  return /膏|软膏|乳膏|凝胶|眼药水|滴眼|鼻喷|喷雾|糖浆|口服液|滴剂|漱口水|散剂|药水|外用|涂抹|洗液|滴耳/.test(
+    name.trim()
+  );
+}
 
 export const SUPPLEMENT_TIME_SLOT_ORDER: SupplementTimeSlot[] = [
   'morning',
@@ -124,11 +131,17 @@ export interface SupplementItemStats {
   /** 近 rangeDays 天累计服用次数 / 单位量 */
   dosesInRange: number;
   unitsInRange: number;
+  /** 是否为「未知总次数 · 只记次数」模式（未设置 totalUnits） */
+  isCountOnly: boolean;
+  /** 历史累计打卡次数 */
+  totalCheckInTimes: number;
   /** 按计划用量推算的瓶内剩余可服天数（需 totalUnits） */
   remainingDaysByPlan: number | null;
   remainingUnits: number | null;
   /** 按计划单日花费（分） */
   costPerDayByPlanCents: number | null;
+  /** 实际按次成本（分/次，适用于未知总数·只记次数药品） */
+  costPerUseCents: number | null;
   /** 最近一次服用记录 */
   lastLog: ConsumableUsageLog | null;
   expiryStatus: 'none' | 'normal' | 'expiring_soon' | 'expired';
@@ -200,27 +213,38 @@ export function computeSupplementItemStats(
   const adherencePct =
     plan.scheduleType === 'daily' ? Math.round((completedDays / Math.max(1, eligibleDays)) * 100) : null;
 
+  const isCountOnly = !(item.totalUnits && item.totalUnits > 0);
+  const totalCheckInTimes = item.usageLogs.length;
+
   const dailyUnits = plan.timesPerDay * plan.dosePerTime;
-  const remainingUnits = baseMetrics.remainingUnits;
-  const remainingDaysByPlan =
-    plan.scheduleType === 'daily' && remainingUnits !== null && dailyUnits > 0
+  const remainingUnits = isCountOnly ? null : baseMetrics.remainingUnits;
+  const remainingDaysByPlan = isCountOnly
+    ? null
+    : plan.scheduleType === 'daily' && remainingUnits !== null && dailyUnits > 0
       ? Math.floor(remainingUnits / dailyUnits)
       : baseMetrics.estimatedRemainingDays;
 
   let costPerDayByPlanCents: number | null = baseMetrics.costPerDayCents;
-  if (plan.scheduleType === 'daily' && item.totalUnits && item.totalUnits > 0 && dailyUnits > 0) {
+  if (!isCountOnly && plan.scheduleType === 'daily' && item.totalUnits && item.totalUnits > 0 && dailyUnits > 0) {
     const plannedTotalDays = item.totalUnits / dailyUnits;
     costPerDayByPlanCents = Math.round(item.totalAmountCents / Math.max(1, plannedTotalDays));
   }
 
+  const costPerUseCents =
+    totalCheckInTimes > 0
+      ? Math.round(item.totalAmountCents / totalCheckInTimes)
+      : baseMetrics.costPerUseCents;
+
   const sortedLogs = [...item.usageLogs].sort((a, b) =>
-    a.date === b.date ? b.createdAt - a.createdAt : b.date.localeCompare(a.date)
+    a.date === b.date
+      ? (b.time ?? '').localeCompare(a.time ?? '') || b.createdAt - a.createdAt
+      : b.date.localeCompare(a.date)
   );
 
   const needsRestock =
     item.status === 'in_use' &&
-    ((remainingDaysByPlan !== null && remainingDaysByPlan <= 7) ||
-      baseMetrics.needsRestock ||
+    ((!isCountOnly && remainingDaysByPlan !== null && remainingDaysByPlan <= 7) ||
+      (!isCountOnly && baseMetrics.needsRestock) ||
       baseMetrics.expiryStatus === 'expiring_soon' ||
       baseMetrics.expiryStatus === 'expired');
 
@@ -236,9 +260,12 @@ export function computeSupplementItemStats(
     longestStreak,
     dosesInRange,
     unitsInRange,
+    isCountOnly,
+    totalCheckInTimes,
     remainingDaysByPlan,
     remainingUnits,
     costPerDayByPlanCents,
+    costPerUseCents,
     lastLog: sortedLogs[0] ?? null,
     expiryStatus: baseMetrics.expiryStatus,
     daysUntilExpiry: baseMetrics.daysUntilExpiry,
@@ -417,12 +444,18 @@ export function computeHealthSupplementsOverview(
         kind: 'expiring_soon',
         message: `${item.name} 还有 ${st.daysUntilExpiry} 天到期`
       });
-    } else if (item.status === 'in_use' && st.remainingDaysByPlan !== null && st.remainingDaysByPlan <= 7) {
+    } else if (
+      item.status === 'in_use' &&
+      !st.isCountOnly &&
+      st.remainingUnits !== null &&
+      st.remainingDaysByPlan !== null &&
+      st.remainingDaysByPlan <= 7
+    ) {
       alerts.push({
         itemId: item.id,
         name: item.name,
         kind: 'low_stock',
-        message: `${item.name} 预计仅剩 ${st.remainingDaysByPlan} 天（剩 ${st.remainingUnits ?? 0}${st.plan.unitName}）`
+        message: `${item.name} 预计仅剩 ${st.remainingDaysByPlan} 天（剩 ${st.remainingUnits}${st.plan.unitName}）`
       });
     }
   }
@@ -475,6 +508,15 @@ export async function checkInSupplement(
   return res.item;
 }
 
+/** 精准删除某一条补剂/药品打卡记录（支持今日及任意历史日期，自动回退库存与联动咖啡因） */
+export async function deleteSupplementCheckInLog(
+  itemId: string,
+  logId: string,
+  targetDb: QingJiDB = db
+): Promise<ConsumableItem> {
+  return deleteConsumableUsageLog(itemId, logId, targetDb);
+}
+
 /** 撤销指定日期最近一次打卡，并准确回退消耗品库存 */
 export async function undoSupplementCheckInForDate(
   itemId: string,
@@ -484,35 +526,17 @@ export async function undoSupplementCheckInForDate(
   const existing = await targetDb.consumables.get(itemId);
   if (!existing) throw new Error('记录不存在');
 
-  let removeIdx = -1;
+  let removeLogId: string | null = null;
   let bestCreated = -1;
-  for (let i = 0; i < existing.usageLogs.length; i += 1) {
-    if (existing.usageLogs[i].date === dateStr && existing.usageLogs[i].createdAt >= bestCreated) {
-      bestCreated = existing.usageLogs[i].createdAt;
-      removeIdx = i;
+  for (const log of existing.usageLogs) {
+    if (log.date === dateStr && log.createdAt >= bestCreated) {
+      bestCreated = log.createdAt;
+      removeLogId = log.id;
     }
   }
-  if (removeIdx < 0) return existing;
+  if (!removeLogId) return existing;
 
-  const removed = existing.usageLogs[removeIdx];
-  const nextLogs = existing.usageLogs.filter((_, idx) => idx !== removeIdx);
-  const nextUsedCount = Math.max(0, existing.usedCount - removed.count);
-
-  const nextRemainingPercent =
-    existing.totalUnits && existing.totalUnits > 0
-      ? Math.max(0, Math.min(100, Math.round(((existing.totalUnits - nextUsedCount) / existing.totalUnits) * 100)))
-      : existing.remainingPercent;
-
-  const next: ConsumableItem = {
-    ...existing,
-    usedCount: nextUsedCount,
-    usageLogs: nextLogs,
-    remainingPercent: nextRemainingPercent,
-    updatedAt: Date.now()
-  };
-
-  await targetDb.consumables.put(next);
-  return next;
+  return deleteConsumableUsageLog(itemId, removeLogId, targetDb);
 }
 
 /** 一键完成今日所有剩余的每日计划补剂打卡 */
@@ -607,14 +631,25 @@ export function formatScheduleBadge(plan: ConsumableHealthPlan): string {
 }
 
 export function createDefaultPlanForCategory(categoryLabel: string, name = ''): ConsumableHealthPlan {
+  const isCountOnly = isLikelyCountOnlyMedicine(name);
   const isMed =
     categoryLabel === '药品医疗' ||
+    isCountOnly ||
     /布洛芬|止痛|退烧|感冒|消炎|过敏|氯雷他定|创可贴|喷雾|肠胃|褪黑素/.test(name);
+  const unitName = /喷/.test(name)
+    ? '喷'
+    : /滴|眼药水/.test(name)
+      ? '滴'
+      : isCountOnly
+        ? '次'
+        : /片/.test(name)
+          ? '片'
+          : '粒';
   return {
     scheduleType: isMed ? 'prn' : 'daily',
     timesPerDay: 1,
     dosePerTime: 1,
-    unitName: /喷/.test(name) ? '喷' : /片/.test(name) ? '片' : '粒',
+    unitName,
     timeSlots: isMed ? ['any'] : ['morning']
   };
 }

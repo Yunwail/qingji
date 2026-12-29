@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { QingJiDB, ensureDatabaseInitialized } from '../db/database';
-import { createConsumable } from './consumableService';
+import { createConsumable, updateConsumable } from './consumableService';
 import {
   batchSyncConsumablesToHealth,
   buildSupplementHeatmap,
@@ -9,7 +9,10 @@ import {
   checkInSupplement,
   computeHealthSupplementsOverview,
   computeSupplementItemStats,
+  createDefaultPlanForCategory,
+  deleteSupplementCheckInLog,
   getDailyDoseProgress,
+  isLikelyCountOnlyMedicine,
   undoSupplementCheckInForDate,
   unsyncConsumableFromHealth
 } from './supplementService';
@@ -165,6 +168,103 @@ describe('supplementService & Consumables-Health bidirectional sync', () => {
     const ibuAfterUnsync = await testDb.consumables.get(ibuprofen.id);
     expect(ibuAfterUnsync).toBeDefined();
     expect(ibuAfterUnsync?.syncToHealth).toBe(false);
+
+    await testDb.delete();
+  });
+
+  it('supports deleting any single check-in log (including historical & caffeine-linked) and count-only medicines', async () => {
+    const testDb = new QingJiDB(`test_supp_countonly_${Date.now()}_${Math.random()}`);
+    await ensureDatabaseInitialized(testDb);
+
+    expect(isLikelyCountOnlyMedicine('玻璃酸钠滴眼液')).toBe(true);
+    expect(isLikelyCountOnlyMedicine('糠酸莫米松鼻喷雾剂')).toBe(true);
+    expect(isLikelyCountOnlyMedicine('莫匹罗星软膏')).toBe(true);
+    expect(isLikelyCountOnlyMedicine('维生素 D3')).toBe(false);
+
+    expect(createDefaultPlanForCategory('药品医疗', '玻璃酸钠滴眼液').unitName).toBe('滴');
+    expect(createDefaultPlanForCategory('药品医疗', '莫匹罗星软膏').unitName).toBe('次');
+
+    // 1. 未知总数 · 只记次数药品（如滴眼液）
+    const eyeDrops = await createConsumable(
+      {
+        name: '海露滴眼液',
+        categoryLabel: '药品医疗',
+        totalAmountCents: 6000,
+        trackingMode: 'usage',
+        startImmediately: true,
+        purchaseDate: '2026-10-01',
+        openedDate: '2026-10-01',
+        totalUnits: undefined,
+        healthPlan: {
+          scheduleType: 'prn',
+          timesPerDay: 1,
+          dosePerTime: 1,
+          unitName: '次',
+          timeSlots: ['any']
+        }
+      },
+      testDb
+    );
+
+    await checkInSupplement(eyeDrops.id, { date: '2026-10-01', time: '09:00' }, testDb);
+    await checkInSupplement(eyeDrops.id, { date: '2026-10-02', time: '14:30' }, testDb);
+    const after3 = await checkInSupplement(eyeDrops.id, { date: '2026-10-03', time: '21:15' }, testDb);
+
+    const stats3 = computeSupplementItemStats(after3, '2026-10-03', 30);
+    expect(stats3.isCountOnly).toBe(true);
+    expect(stats3.totalCheckInTimes).toBe(3);
+    expect(stats3.remainingUnits).toBeNull();
+    expect(stats3.remainingDaysByPlan).toBeNull();
+    expect(stats3.costPerUseCents).toBe(2000); // 60元 / 3次 = 20元/次
+
+    // 不会为无总数药品误报低库存预警
+    const overview = computeHealthSupplementsOverview([after3], '2026-10-03');
+    expect(overview.alerts.some((a) => a.kind === 'low_stock')).toBe(false);
+
+    // 2. 精准删除中间那条历史打卡（10-02）
+    const oct2Log = after3.usageLogs.find((l) => l.date === '2026-10-02')!;
+    expect(oct2Log).toBeDefined();
+    const afterDeleteMiddle = await deleteSupplementCheckInLog(eyeDrops.id, oct2Log.id, testDb);
+    expect(afterDeleteMiddle.usageLogs).toHaveLength(2);
+    expect(afterDeleteMiddle.usedCount).toBe(2);
+    expect(afterDeleteMiddle.usageLogs.some((l) => l.date === '2026-10-02')).toBe(false);
+
+    const stats2 = computeSupplementItemStats(afterDeleteMiddle, '2026-10-03', 30);
+    expect(stats2.totalCheckInTimes).toBe(2);
+    expect(stats2.costPerUseCents).toBe(3000); // 60元 / 2次 = 30元/次
+
+    // 3. 验证联动咖啡因的单条删除会同步删除 drinkLogs，且把固定总数切换回未知总数可清空 totalUnits
+    const coffeeSupp = await createConsumable(
+      {
+        name: '咖啡因片',
+        categoryLabel: '维生素补剂',
+        totalAmountCents: 3000,
+        trackingMode: 'usage',
+        startImmediately: true,
+        purchaseDate: '2026-10-01',
+        totalUnits: 30,
+        caffeineSync: {
+          enabled: true,
+          caffeineMgPerUse: 100,
+          volumeMlPerUse: 0,
+          drinkCategory: 'coffee'
+        }
+      },
+      testDb
+    );
+    const logged = await checkInSupplement(coffeeSupp.id, { date: '2026-10-03', time: '10:00' }, testDb);
+    expect(logged.usageLogs[0].linkedDrinkLogId).toBeTruthy();
+    expect(await testDb.drinkLogs.count()).toBe(1);
+
+    await deleteSupplementCheckInLog(coffeeSupp.id, logged.usageLogs[0].id, testDb);
+    expect(await testDb.drinkLogs.count()).toBe(0);
+    const afterDelCoffee = (await testDb.consumables.get(coffeeSupp.id))!;
+    expect(afterDelCoffee.usedCount).toBe(0);
+    expect(afterDelCoffee.remainingPercent).toBe(100);
+
+    // 固定总数切换为「未知总数·只记次数」
+    const switched = await updateConsumable(coffeeSupp.id, { totalUnits: undefined }, testDb);
+    expect(switched.totalUnits).toBeUndefined();
 
     await testDb.delete();
   });

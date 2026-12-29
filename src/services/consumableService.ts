@@ -332,11 +332,11 @@ export async function updateConsumable(
     name: patch.name !== undefined ? patch.name.trim() : existing.name,
     expiryDate: patch.expiryDate !== undefined ? (patch.expiryDate || undefined) : existing.expiryDate,
     totalUnits:
-      patch.totalUnits !== undefined
+      'totalUnits' in patch
         ? (patch.totalUnits && patch.totalUnits > 0 ? Math.floor(patch.totalUnits) : undefined)
         : existing.totalUnits,
     habitUsesPerWeek:
-      patch.habitUsesPerWeek !== undefined
+      'habitUsesPerWeek' in patch
         ? (patch.habitUsesPerWeek && patch.habitUsesPerWeek > 0 ? patch.habitUsesPerWeek : undefined)
         : existing.habitUsesPerWeek,
     note: patch.note !== undefined ? patch.note.trim() : existing.note,
@@ -443,6 +443,40 @@ export async function logConsumableUsage(
   return { item: next, reachedTotalUnits, syncedCaffeineMg };
 }
 
+/** 精准删除指定某一条使用/打卡记录，准确回退 usedCount、余量并联动清理咖啡因记录 */
+export async function deleteConsumableUsageLog(
+  id: string,
+  logId: string,
+  targetDb: QingJiDB = db
+): Promise<ConsumableItem> {
+  const existing = await targetDb.consumables.get(id);
+  if (!existing) throw new Error('消耗品记录不存在');
+
+  const target = existing.usageLogs.find((l) => l.id === logId);
+  if (!target) return existing;
+
+  if (target.linkedDrinkLogId) {
+    await deleteDrinkLog(target.linkedDrinkLogId, targetDb);
+  }
+
+  const nextLogs = existing.usageLogs.filter((l) => l.id !== logId);
+  const nextCount = Math.max(0, existing.usedCount - target.count);
+  const nextRemainingPercent =
+    existing.totalUnits && existing.totalUnits > 0
+      ? Math.max(0, Math.min(100, Math.round(((existing.totalUnits - nextCount) / existing.totalUnits) * 100)))
+      : existing.remainingPercent;
+
+  const next: ConsumableItem = {
+    ...existing,
+    usedCount: nextCount,
+    remainingPercent: nextRemainingPercent,
+    usageLogs: nextLogs,
+    updatedAt: Date.now()
+  };
+  await targetDb.consumables.put(next);
+  return next;
+}
+
 /** 撤回最近一次打卡记录（若该次同步生成了咖啡因记录，自动联动删除） */
 export async function undoLastConsumableUsage(
   id: string,
@@ -452,24 +486,7 @@ export async function undoLastConsumableUsage(
   if (!existing) throw new Error('消耗品记录不存在');
   if (existing.usageLogs.length === 0) throw new Error('暂无可撤回的使用记录');
 
-  const [latest, ...rest] = existing.usageLogs;
-  if (latest.linkedDrinkLogId) {
-    await deleteDrinkLog(latest.linkedDrinkLogId, targetDb);
-  }
-  const nextCount = Math.max(0, existing.usedCount - latest.count);
-  const nextRemainingPercent =
-    existing.totalUnits && existing.totalUnits > 0
-      ? Math.max(0, Math.min(100, Math.round(((existing.totalUnits - nextCount) / existing.totalUnits) * 100)))
-      : existing.remainingPercent;
-  const next: ConsumableItem = {
-    ...existing,
-    usedCount: nextCount,
-    remainingPercent: nextRemainingPercent,
-    usageLogs: rest,
-    updatedAt: Date.now()
-  };
-  await targetDb.consumables.put(next);
-  return next;
+  return deleteConsumableUsageLog(id, existing.usageLogs[0].id, targetDb);
 }
 
 /** 更新目测余量百分比（如 100 / 75 / 50 / 25 / 10）用于实时校准剩余天数、总次数与空瓶预测 */

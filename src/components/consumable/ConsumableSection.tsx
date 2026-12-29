@@ -30,6 +30,7 @@ import {
   CONSUMABLE_TAGS,
   createConsumable,
   deleteConsumable,
+  deleteConsumableUsageLog,
   finishConsumable,
   HABIT_FREQUENCY_OPTIONS,
   logConsumableUsage,
@@ -1473,11 +1474,27 @@ export function ConsumableSection({
                 {detailItem.usageLogs.length === 0 ? (
                   <div className="text-xs text-slate-400 py-4 text-center">暂无按次打卡记录</div>
                 ) : (
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-48 overflow-y-auto">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
                     {detailItem.usageLogs.map((log) => (
-                      <div key={log.id} className="py-2 flex items-center justify-between text-xs">
-                        <span className="text-slate-600 dark:text-slate-300">{log.date}</span>
-                        <span className="font-bold text-emerald-600">+{log.count} 次</span>
+                      <div key={log.id} className="py-2 flex items-center justify-between gap-2 text-xs font-mono">
+                        <span className="text-slate-600 dark:text-slate-300">
+                          {log.date}
+                          {log.time ? ` ${log.time}` : ''}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-bold text-emerald-600">+{log.count} 次</span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await deleteConsumableUsageLog(detailItem.id, log.id);
+                              onToast(`已删除 ${log.date} 的打卡记录`, 'info');
+                            }}
+                            className="p-1 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                            aria-label="删除该条记录"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>

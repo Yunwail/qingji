@@ -24,6 +24,7 @@ import type {
   ConsumableHealthPlan,
   ConsumableItem,
   ConsumableStatus,
+  ConsumableUsageLog,
   SupplementScheduleType,
   SupplementTimeSlot
 } from '../../types';
@@ -42,9 +43,11 @@ import {
   computeHealthSupplementsOverview,
   computeSupplementItemStats,
   createDefaultPlanForCategory,
+  deleteSupplementCheckInLog,
   formatScheduleBadge,
   getDailyDoseProgress,
   isDefaultHealthCategory,
+  isLikelyCountOnlyMedicine,
   resolveHealthPlan,
   SUPPLEMENT_TIME_SLOT_META,
   SUPPLEMENT_TIME_SLOT_ORDER,
@@ -108,6 +111,8 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
   const [formDosePerTime, setFormDosePerTime] = useState(1);
   const [formUnitName, setFormUnitName] = useState('粒');
   const [formTimeSlots, setFormTimeSlots] = useState<SupplementTimeSlot[]>(['morning']);
+  const [formCountMode, setFormCountMode] = useState<'fixed_total' | 'count_only'>('fixed_total');
+  const [formCountModeTouched, setFormCountModeTouched] = useState(false);
   const [formTotalUnits, setFormTotalUnits] = useState('60');
   const [formAmountYuan, setFormAmountYuan] = useState('');
   const [formPurchaseDate, setFormPurchaseDate] = useState(todayStr);
@@ -120,6 +125,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
 
   // 单品详情 & 补卡弹窗
   const [detailItemId, setDetailItemId] = useState<string | null>(null);
+  const [showAllDetailLogs, setShowAllDetailLogs] = useState(false);
   const [backfillDate, setBackfillDate] = useState(todayStr);
   const [backfillTime, setBackfillTime] = useState(getLocalTimeString());
 
@@ -199,6 +205,19 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
     () => (detailItemId ? syncedItems.find((i) => i.id === detailItemId) ?? null : null),
     [syncedItems, detailItemId]
   );
+
+  const sortedDetailLogs = useMemo(() => {
+    if (!detailItem) return [];
+    return [...detailItem.usageLogs].sort((a, b) =>
+      a.date === b.date
+        ? (b.time ?? '').localeCompare(a.time ?? '') || b.createdAt - a.createdAt
+        : b.date.localeCompare(a.date)
+    );
+  }, [detailItem]);
+
+  useEffect(() => {
+    setShowAllDetailLogs(false);
+  }, [detailItemId]);
 
   // ==================== 交互操作 ====================
 
@@ -302,6 +321,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
   const openNewForm = (prefill?: ConsumableItem, isRestock = false) => {
     if (prefill && !isRestock) {
       const plan = resolveHealthPlan(prefill);
+      const hasTotal = Boolean(prefill.totalUnits && prefill.totalUnits > 0);
       setEditingItemId(prefill.id);
       setFormName(prefill.name);
       setFormCategory(prefill.categoryLabel === '药品医疗' ? '药品医疗' : '维生素补剂');
@@ -310,7 +330,9 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
       setFormDosePerTime(plan.dosePerTime);
       setFormUnitName(plan.unitName);
       setFormTimeSlots(plan.timeSlots);
-      setFormTotalUnits(prefill.totalUnits ? String(prefill.totalUnits) : '');
+      setFormCountMode(hasTotal ? 'fixed_total' : 'count_only');
+      setFormCountModeTouched(true);
+      setFormTotalUnits(hasTotal ? String(prefill.totalUnits) : '');
       setFormAmountYuan(centsToYuanString(prefill.totalAmountCents));
       setFormPurchaseDate(prefill.purchaseDate);
       setFormStartNow(prefill.status !== 'unopened');
@@ -319,6 +341,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
       setFormNote(prefill.note);
     } else if (prefill && isRestock) {
       const plan = resolveHealthPlan(prefill);
+      const hasTotal = Boolean(prefill.totalUnits && prefill.totalUnits > 0);
       setEditingItemId(null);
       setFormName(prefill.name);
       setFormCategory(prefill.categoryLabel === '药品医疗' ? '药品医疗' : '维生素补剂');
@@ -327,7 +350,9 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
       setFormDosePerTime(plan.dosePerTime);
       setFormUnitName(plan.unitName);
       setFormTimeSlots(plan.timeSlots);
-      setFormTotalUnits(prefill.totalUnits ? String(prefill.totalUnits) : '60');
+      setFormCountMode(hasTotal ? 'fixed_total' : 'count_only');
+      setFormCountModeTouched(true);
+      setFormTotalUnits(hasTotal ? String(prefill.totalUnits) : '');
       setFormAmountYuan(centsToYuanString(prefill.totalAmountCents));
       setFormPurchaseDate(todayStr);
       setFormStartNow(false); // 补货默认囤货未开封，可随时改
@@ -343,6 +368,8 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
       setFormDosePerTime(1);
       setFormUnitName('粒');
       setFormTimeSlots(['morning']);
+      setFormCountMode('fixed_total');
+      setFormCountModeTouched(false);
       setFormTotalUnits('60');
       setFormAmountYuan('');
       setFormPurchaseDate(todayStr);
@@ -375,12 +402,17 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
     setSavingForm(true);
     try {
       const amountCents = formAmountYuan.trim() ? parseAmountToCents(formAmountYuan) : 100;
-      const totalUnits = formTotalUnits.trim() ? Math.max(1, Math.floor(Number(formTotalUnits))) : undefined;
+      const totalUnits =
+        formCountMode === 'count_only'
+          ? undefined
+          : formTotalUnits.trim()
+            ? Math.max(1, Math.floor(Number(formTotalUnits)))
+            : undefined;
       const healthPlan: ConsumableHealthPlan = {
         scheduleType: formScheduleType,
         timesPerDay: formScheduleType === 'prn' ? 1 : Math.max(1, formTimesPerDay),
         dosePerTime: Math.max(1, formDosePerTime),
-        unitName: formUnitName.trim() || '粒',
+        unitName: formUnitName.trim() || (formCountMode === 'count_only' ? '次' : '粒'),
         timeSlots: formTimeSlots.length > 0 ? formTimeSlots : ['any']
       };
 
@@ -437,6 +469,15 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
       onToast(`已补记 ${backfillDate} ${backfillTime} 服用记录`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '补卡失败', 'error');
+    }
+  };
+
+  const handleDeleteSingleLog = async (item: ConsumableItem, log: ConsumableUsageLog) => {
+    try {
+      await deleteSupplementCheckInLog(item.id, log.id);
+      onToast(`已删除 ${log.date}${log.time ? ` ${log.time}` : ''} 的打卡记录`, 'info');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '删除失败', 'error');
     }
   };
 
@@ -700,18 +741,25 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                                 </div>
                                 <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
                                   <span>{formatScheduleBadge(plan)}</span>
-                                  {st?.remainingUnits !== null && st?.remainingUnits !== undefined && (
-                                    <span
-                                      className={
-                                        st.remainingDaysByPlan !== null && st.remainingDaysByPlan <= 7
-                                          ? 'text-amber-600 dark:text-amber-400 font-bold'
-                                          : ''
-                                      }
-                                    >
-                                      剩 {st.remainingUnits}
-                                      {plan.unitName}
-                                      {st.remainingDaysByPlan !== null ? ` (约${st.remainingDaysByPlan}天)` : ''}
+                                  {st?.isCountOnly ? (
+                                    <span>
+                                      累计已用 {st.totalCheckInTimes} 次 · 近30天 {st.dosesInRange} 次
                                     </span>
+                                  ) : (
+                                    st?.remainingUnits !== null &&
+                                    st?.remainingUnits !== undefined && (
+                                      <span
+                                        className={
+                                          st.remainingDaysByPlan !== null && st.remainingDaysByPlan <= 7
+                                            ? 'text-amber-600 dark:text-amber-400 font-bold'
+                                            : ''
+                                        }
+                                      >
+                                        剩 {st.remainingUnits}
+                                        {plan.unitName}
+                                        {st.remainingDaysByPlan !== null ? ` (约${st.remainingDaysByPlan}天)` : ''}
+                                      </span>
+                                    )
                                   )}
                                 </div>
                               </button>
@@ -795,9 +843,11 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                                 ? `上次 ${st.lastLog.date.slice(5)}${st.lastLog.time ? ` ${st.lastLog.time}` : ''}`
                                 : '尚无服用记录'}
                               {' · '}近30天 {st?.dosesInRange ?? 0} 次
-                              {st?.remainingUnits !== null && st?.remainingUnits !== undefined
-                                ? ` · 剩 ${st.remainingUnits}${plan.unitName}`
-                                : ''}
+                              {st?.isCountOnly
+                                ? ` · 累计 ${st.totalCheckInTimes} 次`
+                                : st?.remainingUnits !== null && st?.remainingUnits !== undefined
+                                  ? ` · 剩 ${st.remainingUnits}${plan.unitName}`
+                                  : ''}
                             </div>
                           </button>
 
@@ -926,8 +976,8 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                         <th className="py-2 text-left font-bold">品名</th>
                         <th className="py-2 text-right font-bold">达标/天</th>
                         <th className="py-2 text-right font-bold">依从率</th>
-                        <th className="py-2 text-right font-bold">剩余</th>
-                        <th className="py-2 text-right font-bold">日均</th>
+                        <th className="py-2 text-right font-bold">余量/次数</th>
+                        <th className="py-2 text-right font-bold">日均/次均</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -968,16 +1018,24 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                                 )}
                               </td>
                               <td className="py-2 text-right">
-                                {st.remainingDaysByPlan !== null
-                                  ? `${st.remainingDaysByPlan}天`
-                                  : st.remainingUnits !== null
-                                    ? `${st.remainingUnits}${st.plan.unitName}`
-                                    : '--'}
+                                {st.isCountOnly
+                                  ? `已用${st.totalCheckInTimes}次`
+                                  : st.remainingDaysByPlan !== null
+                                    ? `${st.remainingDaysByPlan}天`
+                                    : st.remainingUnits !== null
+                                      ? `${st.remainingUnits}${st.plan.unitName}`
+                                      : '--'}
                               </td>
                               <td className="py-2 text-right">
-                                {st.costPerDayByPlanCents !== null
-                                  ? maskAmount(formatMoney(st.costPerDayByPlanCents), hideAmounts)
-                                  : '--'}
+                                {st.isCountOnly
+                                  ? st.costPerUseCents !== null
+                                    ? `${maskAmount(formatMoney(st.costPerUseCents), hideAmounts)}/次`
+                                    : st.costPerDayByPlanCents !== null
+                                      ? maskAmount(formatMoney(st.costPerDayByPlanCents), hideAmounts)
+                                      : '--'
+                                  : st.costPerDayByPlanCents !== null
+                                    ? maskAmount(formatMoney(st.costPerDayByPlanCents), hideAmounts)
+                                    : '--'}
                               </td>
                             </tr>
                           );
@@ -1080,9 +1138,15 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                         </div>
                         <div className="text-[11px] font-mono text-slate-400 mt-1">
                           购于 {item.purchaseDate} · {maskAmount(formatMoney(item.totalAmountCents), hideAmounts)}
-                          {st?.costPerDayByPlanCents
-                            ? ` · 日均 ${maskAmount(formatMoney(st.costPerDayByPlanCents), hideAmounts)}`
-                            : ''}
+                          {st?.isCountOnly
+                            ? st.costPerUseCents !== null
+                              ? ` · 单次 ${maskAmount(formatMoney(st.costPerUseCents), hideAmounts)}`
+                              : st.costPerDayByPlanCents
+                                ? ` · 日均 ${maskAmount(formatMoney(st.costPerDayByPlanCents), hideAmounts)}`
+                                : ''
+                            : st?.costPerDayByPlanCents
+                              ? ` · 日均 ${maskAmount(formatMoney(st.costPerDayByPlanCents), hideAmounts)}`
+                              : ''}
                         </div>
                       </button>
 
@@ -1106,8 +1170,8 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                       )}
                     </div>
 
-                    {/* 库存余量条 */}
-                    {item.totalUnits && item.totalUnits > 0 && unitPct !== null && (
+                    {/* 库存余量条 / 未知总数纯计数条 */}
+                    {item.totalUnits && item.totalUnits > 0 && unitPct !== null ? (
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px] font-mono">
                           <span className="text-slate-500">
@@ -1128,6 +1192,20 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                             style={{ width: `${unitPct}%` }}
                           />
                         </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2 flex items-center justify-between text-[11px] font-mono">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          只记次数 · 累计已用{' '}
+                          <strong className="text-slate-900 dark:text-white">{st?.totalCheckInTimes ?? item.usageLogs.length}</strong> 次
+                        </span>
+                        <span className="text-slate-400">
+                          {item.status === 'finished'
+                            ? item.finishedDate
+                              ? `${item.finishedDate.slice(5)} 用完`
+                              : '已用完'
+                            : `近30天 ${st?.dosesInRange ?? 0} 次`}
+                        </span>
                       </div>
                     )}
 
@@ -1151,8 +1229,9 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                           onClick={() => void handlePrnTake(item)}
                           className="flex-1 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
                         >
-                          + 服用 {plan.dosePerTime}
-                          {plan.unitName}
+                          {st?.isCountOnly && plan.unitName === '次'
+                            ? `+ 记录 ${plan.dosePerTime} 次`
+                            : `+ 服用 ${plan.dosePerTime}${plan.unitName}`}
                         </button>
                       ) : (
                         <button
@@ -1345,8 +1424,18 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                     type="text"
                     required
                     value={formName}
-                    onChange={(e) => setFormName(e.target.value)}
-                    placeholder="如：维生素 D3 / 深海鱼油 / 布洛芬"
+                    onChange={(e) => {
+                      const nextName = e.target.value;
+                      setFormName(nextName);
+                      if (!editingItemId && !formCountModeTouched && isLikelyCountOnlyMedicine(nextName)) {
+                        setFormCountMode('count_only');
+                        setFormTotalUnits('');
+                        if (/喷/.test(nextName)) setFormUnitName('喷');
+                        else if (/滴|眼药水/.test(nextName)) setFormUnitName('滴');
+                        else setFormUnitName('次');
+                      }
+                    }}
+                    placeholder="如：维生素 D3 / 眼药水 / 鼻喷 / 布洛芬"
                     className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 font-bold"
                   />
                 </label>
@@ -1357,8 +1446,15 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                     onChange={(e) => {
                       const val = e.target.value as '维生素补剂' | '药品医疗';
                       setFormCategory(val);
-                      if (!editingItemId && val === '药品医疗') setFormScheduleType('prn');
-                      if (!editingItemId && val === '维生素补剂') setFormScheduleType('daily');
+                      if (!editingItemId && val === '药品医疗') {
+                        setFormScheduleType('prn');
+                        if (!formCountModeTouched && formTotalUnits === '60') {
+                          setFormTotalUnits('');
+                        }
+                      }
+                      if (!editingItemId && val === '维生素补剂') {
+                        setFormScheduleType('daily');
+                      }
                     }}
                     className="w-full px-2 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 font-bold"
                   >
@@ -1463,20 +1559,67 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                 </div>
               )}
 
-              {/* 总粒数 + 价格 + 购买日 + 效期 */}
+              {/* 库存计数方式：按固定总数 vs 未知总数只记次数 */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] text-slate-400 block">库存计数方式</span>
+                <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormCountMode('fixed_total');
+                      setFormCountModeTouched(true);
+                      if (formUnitName === '次') setFormUnitName('粒');
+                    }}
+                    className={`py-2 rounded-lg transition ${
+                      formCountMode === 'fixed_total'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    按固定总数扣减
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormCountMode('count_only');
+                      setFormCountModeTouched(true);
+                      setFormTotalUnits('');
+                      if (formUnitName === '粒' || formUnitName === '片') {
+                        setFormUnitName('次');
+                      }
+                    }}
+                    className={`py-2 rounded-lg transition ${
+                      formCountMode === 'count_only'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    未知总数 · 只记次数
+                  </button>
+                </div>
+                {formCountMode === 'count_only' && (
+                  <p className="text-[10px] text-slate-400 leading-relaxed">
+                    适合眼药水、药膏、鼻喷、糖浆等无法数清总次数的药品：每次打卡累计使用次数并自动算单次成本，用完后标记用完即可。
+                  </p>
+                )}
+              </div>
+
+              {/* 总粒数（固定总数模式） + 价格 + 购买日 + 效期 */}
               <div className="grid grid-cols-2 gap-2">
-                <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">整瓶总数量 ({formUnitName})</span>
-                  <input
-                    type="number"
-                    min={1}
-                    value={formTotalUnits}
-                    onChange={(e) => setFormTotalUnits(e.target.value)}
-                    placeholder="如 60"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 font-bold"
-                  />
-                </label>
-                <label className="space-y-1">
+                {formCountMode === 'fixed_total' && (
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-400">整瓶/整盒总数量 ({formUnitName})</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={formTotalUnits}
+                      onChange={(e) => setFormTotalUnits(e.target.value)}
+                      placeholder="如 60（留空则只记次数）"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 font-bold"
+                    />
+                  </label>
+                )}
+                <label className={`space-y-1 ${formCountMode === 'count_only' ? 'col-span-2' : ''}`}>
                   <span className="text-[11px] text-slate-400">购入总价 (元，选填)</span>
                   <input
                     type="number"
@@ -1621,19 +1764,25 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                       </div>
                     </div>
                     <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2">
-                      <div className="text-[10px] text-slate-400">剩余</div>
+                      <div className="text-[10px] text-slate-400">{st?.isCountOnly ? '累计已用' : '剩余'}</div>
                       <div className="text-xs font-extrabold text-slate-900 dark:text-white mt-0.5 font-mono">
-                        {st?.remainingUnits !== null && st?.remainingUnits !== undefined
-                          ? `${st.remainingUnits}${plan.unitName}`
-                          : '--'}
+                        {st?.isCountOnly
+                          ? `${st.totalCheckInTimes} 次`
+                          : st?.remainingUnits !== null && st?.remainingUnits !== undefined
+                            ? `${st.remainingUnits}${plan.unitName}`
+                            : '--'}
                       </div>
                     </div>
                     <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2">
-                      <div className="text-[10px] text-slate-400">日均成本</div>
+                      <div className="text-[10px] text-slate-400">{st?.isCountOnly ? '单次成本' : '日均成本'}</div>
                       <div className="text-xs font-extrabold text-slate-900 dark:text-white mt-0.5 font-mono">
-                        {st?.costPerDayByPlanCents
-                          ? maskAmount(formatMoney(st.costPerDayByPlanCents), hideAmounts)
-                          : '--'}
+                        {st?.isCountOnly
+                          ? st.costPerUseCents !== null
+                            ? maskAmount(formatMoney(st.costPerUseCents), hideAmounts)
+                            : '--'
+                          : st?.costPerDayByPlanCents
+                            ? maskAmount(formatMoney(st.costPerDayByPlanCents), hideAmounts)
+                            : '--'}
                       </div>
                     </div>
                   </div>
@@ -1669,32 +1818,61 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                 </div>
               </div>
 
-              {/* 最近服用记录 */}
+              {/* 最近服用记录（支持任意单条删除） */}
               <div className="space-y-1.5">
-                <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                  最近服用记录（共 {detailItem.usageLogs.length} 次）
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    最近服用记录（共 {sortedDetailLogs.length} 次）
+                  </div>
+                  {sortedDetailLogs.length > 0 && (
+                    <span className="text-[10px] text-slate-400">点击右侧图标可删单条</span>
+                  )}
                 </div>
-                {detailItem.usageLogs.length === 0 ? (
+                {sortedDetailLogs.length === 0 ? (
                   <div className="text-xs text-slate-400 py-4 text-center">暂无打卡记录</div>
                 ) : (
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-100 dark:border-slate-800 overflow-hidden">
-                    {detailItem.usageLogs.slice(0, 15).map((log) => (
-                      <div key={log.id} className="px-3 py-2 flex items-center justify-between text-xs font-mono">
-                        <span>
-                          {log.date}
-                          {log.time ? ` ${log.time}` : ''}
-                        </span>
-                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                          +{log.count}
-                          {resolveHealthPlan(detailItem).unitName}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                  <>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-100 dark:border-slate-800 overflow-hidden">
+                      {(showAllDetailLogs ? sortedDetailLogs : sortedDetailLogs.slice(0, 25)).map((log) => (
+                        <div
+                          key={log.id}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs font-mono"
+                        >
+                          <span className="text-slate-700 dark:text-slate-200">
+                            {log.date}
+                            {log.time ? ` ${log.time}` : ''}
+                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                              +{log.count}
+                              {resolveHealthPlan(detailItem).unitName}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteSingleLog(detailItem, log)}
+                              className="p-1 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                              aria-label="删除该条打卡记录"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    {sortedDetailLogs.length > 25 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllDetailLogs((v) => !v)}
+                        className="w-full py-1.5 text-[11px] font-bold text-slate-500 hover:text-slate-700 dark:text-slate-400"
+                      >
+                        {showAllDetailLogs ? '收起历史记录' : `展开全部 ${sortedDetailLogs.length} 条记录`}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
 
-              {/* 管理动作：补货 / 空瓶耗尽 / 移出健康 */}
+              {/* 管理动作：补货 / 标为用完 / 移出健康 */}
               <div className="grid grid-cols-3 gap-2 pt-1 text-xs font-bold">
                 <button
                   type="button"
@@ -1714,12 +1892,12 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                     onClick={async () => {
                       await finishConsumable(detailItem.id, todayStr);
                       setDetailItemId(null);
-                      onToast(`已将「${detailItem.name}」标记为空瓶耗尽`, 'info');
+                      onToast(`已将「${detailItem.name}」标记为用完`, 'info');
                     }}
                     className="py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1"
                   >
                     <Archive className="w-3.5 h-3.5" />
-                    <span>标为空瓶</span>
+                    <span>标为用完</span>
                   </button>
                 )}
                 <button

@@ -23,10 +23,10 @@ interface AIAnalysisModalProps {
 }
 
 const QUICK_QUESTIONS = [
+  '🎓 请以 Reviewer #2 顶会审稿人身份锐评我这个周期的账单',
   '分析我这个周期的消费结构，哪些地方花多了？',
   '对比上个周期，消费有哪些明显变化？',
-  '帮我给下个月定一份合理的分类预算',
-  '我的「吃喝玩乐」占比合理吗？有什么省钱建议？'
+  '帮我给下个月定一份合理的分类预算'
 ];
 
 /** 安全渲染含 **加粗** 的回复文本（不使用 dangerouslySetInnerHTML） */

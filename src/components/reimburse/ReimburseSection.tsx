@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpDown, CheckCircle2, FileText, Paperclip, Plus, Receipt, RotateCcw, Upload, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../../db/database';
+import { db, getPreferences } from '../../db/database';
 import type { Invoice, Transaction } from '../../types';
 import {
   isPendingReimbursement,
@@ -9,7 +9,7 @@ import {
   settleReimbursement,
   undoReimbursement
 } from '../../services/reimburseService';
-import { getLocalDateString } from '../../utils/date';
+import { daysBetween, getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
 import { MoneyDisplay } from '../common/MoneyDisplay';
@@ -45,6 +45,9 @@ export function ReimburseSection({
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const invoices = useLiveQuery(() => db.invoices.toArray(), []) ?? [];
+  const prefs = useLiveQuery(() => getPreferences(), []);
+  const scholarMode = prefs?.scholarMode ?? true;
+  const todayStr = getLocalDateString();
   const activeAccounts = accounts.filter((a) => !a.isArchived);
   const accMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
   const invoicesByTxId = useMemo(() => {
@@ -139,7 +142,12 @@ export function ReimburseSection({
         date: settleDate,
         note: settleNote
       });
-      onToast('报销已到账！已自动计入收款账户并冲减待报销净支出', 'success');
+      onToast(
+        scholarMode
+          ? '报销款到账！恭喜课题组还钱了 🎉'
+          : '报销已到账！已自动计入收款账户并冲减待报销净支出',
+        'success'
+      );
       setSettlingTx(null);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败', 'error');
@@ -253,6 +261,7 @@ export function ReimburseSection({
         <div className="space-y-2.5">
           {filteredList.map((tx) => {
             const pending = isPendingReimbursement(tx);
+            const waitDays = pending ? Math.max(0, daysBetween(tx.date, todayStr)) : 0;
             const acc = tx.accountId ? accMap.get(tx.accountId) : undefined;
             const linkedInvs = invoicesByTxId.get(tx.id) ?? [];
             const isHighlighted = highlightedTxId === tx.id;
@@ -260,10 +269,8 @@ export function ReimburseSection({
               <div
                 key={tx.id}
                 onClick={() => isHighlighted && onClearHighlightedTx?.()}
-                className={`bg-white dark:bg-slate-900 rounded-2xl p-3.5 border shadow-sm space-y-2.5 transition ${
-                  isHighlighted
-                    ? 'border-emerald-500 ring-2 ring-emerald-400/50'
-                    : 'border-slate-100 dark:border-slate-800'
+                className={`surface-card rounded-2xl p-3.5 space-y-2.5 transition ${
+                  isHighlighted ? 'ring-2 ring-emerald-400/70' : ''
                 }`}
               >
                 <div className="flex items-center justify-between gap-3">
@@ -272,7 +279,7 @@ export function ReimburseSection({
                     onClick={() => onEditTransaction(tx)}
                     className="flex-1 min-w-0 text-left"
                   >
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span
                         className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
                           pending
@@ -286,8 +293,25 @@ export function ReimburseSection({
                         {tx.note || '待报销垫付'}
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-1">
-                      {tx.date} · {acc?.name ?? '账户'}
+                    <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-1.5 flex-wrap">
+                      <span>{tx.date} · {acc?.name ?? '账户'}</span>
+                      {pending && (
+                        <span
+                          className={`px-1.5 py-0.2 rounded font-semibold ${
+                            waitDays >= 60
+                              ? 'bg-rose-50 dark:bg-rose-950 text-rose-500'
+                              : waitDays >= 30
+                                ? 'bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-400'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {scholarMode && waitDays >= 60
+                            ? `已垫付 ${waitDays} 天 · 记得催报销`
+                            : scholarMode && waitDays >= 30
+                              ? `财务处排队中 · ${waitDays}天`
+                              : `已垫付 ${waitDays} 天`}
+                        </span>
+                      )}
                     </div>
                   </button>
 

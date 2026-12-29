@@ -203,6 +203,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   theme: 'system',
   includeDebtsInNetWorth: true,
   hideAmounts: false,
+  scholarMode: true,
   lastBackupAt: null,
   lastBackupTxCount: 0
 };

@@ -466,6 +466,8 @@ export interface MonthlyCalendarStats {
   days: CalendarDayCell[];
   elapsedDays: number;
   zeroSpendDays: number;
+  /** 低消费省钱日（单日净支出 <= 30元，更贴合校园食堂日常） */
+  frugalDays: number;
   totalExpenseCents: number;
   dailyAvgExpenseCents: number;
   maxExpenseDay: { date: string; day: number; amountCents: number } | null;
@@ -510,6 +512,7 @@ export function computeMonthlyCalendarStats(
   const days: CalendarDayCell[] = [];
   let elapsedDays = 0;
   let zeroSpendDays = 0;
+  let frugalDays = 0;
   let totalExpenseCents = 0;
   let maxExpenseDay: { date: string; day: number; amountCents: number } | null = null;
 
@@ -523,6 +526,7 @@ export function computeMonthlyCalendarStats(
     if (!isFuture) {
       elapsedDays += 1;
       if (isZeroSpend) zeroSpendDays += 1;
+      if (b.expenseCents <= 3000) frugalDays += 1;
     }
     totalExpenseCents += b.expenseCents;
 
@@ -559,6 +563,7 @@ export function computeMonthlyCalendarStats(
     days,
     elapsedDays,
     zeroSpendDays,
+    frugalDays,
     totalExpenseCents,
     dailyAvgExpenseCents,
     maxExpenseDay

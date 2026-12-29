@@ -689,6 +689,22 @@ export function SettingsPage({
           />
         </label>
 
+        <label className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 cursor-pointer">
+          <div>
+            <div className="text-sm font-semibold">科研人彩蛋模式</div>
+            <div className="text-[11px] text-slate-400">开启续命咖啡折算、财务处排队天数、论文风月报与趣味提示</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={prefs?.scholarMode ?? true}
+            onChange={async (e) => {
+              await savePreferences({ scholarMode: e.target.checked });
+              onToast(e.target.checked ? '已开启科研人彩蛋模式 🎓' : '已切换为纯商务模式', 'info');
+            }}
+            className="w-4 h-4 accent-emerald-500"
+          />
+        </label>
+
         <button
           type="button"
           onClick={() => setActiveDrawer('harmony')}

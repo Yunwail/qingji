@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpDown, CalendarClock, ChevronLeft, ChevronRight, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, CalendarClock, ChevronLeft, ChevronRight, FileText, Sparkles, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/database';
+import { db, getPreferences } from '../db/database';
 import type { Transaction } from '../types';
 import {
   computeMonthlyDailyTrend,
@@ -17,6 +17,7 @@ import { DynamicIcon } from '../components/common/DynamicIcon';
 import { MoneyDisplay } from '../components/common/MoneyDisplay';
 import { maskAmount, PrivacyEyeButton } from '../components/common/PrivacyEyeButton';
 import { StatsInsightsSection } from '../components/stats/StatsInsightsSection';
+import { PaperReportModal } from '../components/stats/PaperReportModal';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
 
 type DrillSortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
@@ -57,6 +58,9 @@ export function StatsPage({
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
   const ledgerEntries = useLiveQuery(() => db.ledgerEntries.toArray(), []) ?? [];
+  const gearItems = useLiveQuery(() => db.gearItems.toArray(), []) ?? [];
+  const prefs = useLiveQuery(() => getPreferences(), []);
+  const scholarMode = prefs?.scholarMode ?? true;
   const accMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
   const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
@@ -64,6 +68,7 @@ export function StatsPage({
   const [metric, setMetric] = useState<'expense' | 'income'>('expense');
   const [levelMode, setLevelMode] = useState<'parent' | 'leaf'>('parent');
   const [statsTab, setStatsTab] = useState<'breakdown' | 'calendar' | 'trend'>('breakdown');
+  const [paperReportOpen, setPaperReportOpen] = useState(false);
 
   // 三级下钻状态（按 ID 保存，编辑账单后自动从最新 summary 实时刷新金额与列表）
   const [drillParentId, setDrillParentId] = useState<string | null>(null);
@@ -476,23 +481,33 @@ export function StatsPage({
           </div>
         </div>
 
-        <div className="grid grid-cols-5 gap-2">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => onOpenAIAnalysis(scope, month)}
-            className="col-span-3 py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.99] transition"
+            className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.99] transition whitespace-nowrap"
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            AI 财务分析对话
+            AI 财务分析
           </button>
           <button
             type="button"
             onClick={onOpenFixedPlans}
-            className="col-span-2 py-2.5 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.99] transition"
+            className="py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.99] transition whitespace-nowrap shrink-0"
           >
             <CalendarClock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-            固定支出规划
+            固定规划
           </button>
+          {scholarMode && (
+            <button
+              type="button"
+              onClick={() => setPaperReportOpen(true)}
+              className="py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.99] transition whitespace-nowrap shrink-0"
+            >
+              <FileText className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+              论文月报
+            </button>
+          )}
         </div>
       </div>
 
@@ -665,6 +680,7 @@ export function StatsPage({
             month={month}
             isDark={isDark}
             hideAmounts={hideAmounts}
+            scholarMode={scholarMode}
             allTransactions={transactions}
             periodTransactions={periodTxs}
             categories={categories}
@@ -685,6 +701,7 @@ export function StatsPage({
             month={month}
             isDark={isDark}
             hideAmounts={hideAmounts}
+            scholarMode={scholarMode}
             allTransactions={transactions}
             periodTransactions={periodTxs}
             categories={categories}
@@ -710,6 +727,7 @@ export function StatsPage({
           month={month}
           isDark={isDark}
           hideAmounts={hideAmounts}
+          scholarMode={scholarMode}
           allTransactions={transactions}
           periodTransactions={periodTxs}
           categories={categories}
@@ -961,6 +979,18 @@ export function StatsPage({
           </div>
         </div>
       )}
+      {/* 论文风月度财务实证报告抽屉 */}
+      <PaperReportModal
+        isOpen={paperReportOpen}
+        onClose={() => setPaperReportOpen(false)}
+        scope={scope}
+        month={month}
+        initialHideAmounts={hideAmounts}
+        periodTransactions={periodTxs}
+        allTransactions={transactions}
+        categories={categories}
+        gearItems={gearItems}
+      />
     </div>
   );
 }

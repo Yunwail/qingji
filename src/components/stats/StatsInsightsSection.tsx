@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, ChevronRight, Hash, Leaf, TrendingUp, X } from 'lucide-react';
+import { CalendarDays, ChevronRight, Coffee, Hash, Leaf, TrendingUp, X } from 'lucide-react';
 import type { Account, Category, LedgerEntry, Transaction } from '../../types';
 import {
   computeMonthlyCalendarStats,
@@ -21,6 +21,7 @@ interface StatsInsightsSectionProps {
   month: string;
   isDark: boolean;
   hideAmounts: boolean;
+  scholarMode?: boolean;
   allTransactions: Transaction[];
   periodTransactions: Transaction[];
   categories: Category[];
@@ -55,6 +56,7 @@ export function StatsInsightsSection({
   month,
   isDark,
   hideAmounts,
+  scholarMode = true,
   allTransactions,
   periodTransactions,
   categories,
@@ -285,6 +287,39 @@ export function StatsInsightsSection({
     [selectedTag, tagStats]
   );
 
+  // 4. 科研人消费换算尺（续命燃料、科研基建、食堂/美式折算）
+  const scholarMetrics = useMemo(() => {
+    let totalExpCents = 0;
+    let drinkCount = 0;
+    let drinkCents = 0;
+    let infraCents = 0;
+    for (const tx of periodTransactions) {
+      const eff = getEffectiveExpenseCents(tx);
+      if (eff === 0) continue;
+      totalExpCents += eff;
+      if (tx.categoryId === 'cat_s_fun_drink') {
+        if (eff > 0) drinkCount += 1;
+        drinkCents += eff;
+      }
+      if (
+        tx.categoryId === 'cat_s_fixed_software' ||
+        tx.categoryId === 'cat_s_other_study' ||
+        tx.categoryId === 'cat_s_fixed_telecom'
+      ) {
+        infraCents += eff;
+      }
+    }
+    const positiveTotal = Math.max(0, totalExpCents);
+    return {
+      totalExpCents: positiveTotal,
+      drinkCount,
+      drinkCents: Math.max(0, drinkCents),
+      infraCents: Math.max(0, infraCents),
+      canteenMeals: Math.round(positiveTotal / 1500), // 按 ¥15/顿食堂餐折算
+      icedAmericanos: Math.round(positiveTotal / 990) // 按 ¥9.9/杯冰美式折算
+    };
+  }, [periodTransactions]);
+
   const handleTxClick = (tx: Transaction) => {
     if (tx.debtId) {
       onOpenDebtDetail(tx.debtId);
@@ -306,16 +341,16 @@ export function StatsInsightsSection({
             </div>
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
               <Leaf className="w-3 h-3" />
-              零消费 {calendarStats.zeroSpendDays} 天
+              省钱日(≤¥30) {calendarStats.frugalDays} 天
             </span>
           </div>
 
           {/* 日历 KPI 摘要 */}
           <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 dark:bg-slate-800/60 rounded-xl py-2 px-2">
             <div>
-              <div className="text-[10px] text-slate-400">零消费打卡</div>
+              <div className="text-[10px] text-slate-400">省钱日 (≤¥30)</div>
               <div className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-                {calendarStats.zeroSpendDays} / {calendarStats.elapsedDays} 天
+                {calendarStats.frugalDays} / {calendarStats.elapsedDays} 天
               </div>
             </div>
             <div className="border-x border-slate-200/70 dark:border-slate-700/70">
@@ -511,8 +546,9 @@ export function StatsInsightsSection({
       </div>
       )}
 
-      {/* ==================== 模块 2：专项事件 #标签 汇总 ==================== */}
+      {/* ==================== 模块 2：专项事件 #标签 汇总 + 科研消费换算尺 ==================== */}
       {(section === 'all' || section === 'tags') && (
+      <>
       <div className="surface-card rounded-[22px] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
@@ -593,6 +629,39 @@ export function StatsInsightsSection({
           </div>
         )}
       </div>
+
+      {/* 科研人专属消费换算尺（极简轻量化，不打扰主统计） */}
+      {scholarMode && scholarMetrics.totalExpCents > 0 && (
+        <div className="surface-card rounded-[22px] p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Coffee className="w-4 h-4 text-emerald-500" />
+              科研人消费换算尺
+            </div>
+            <span className="text-[11px] text-slate-400">{scope === 'month' ? '本月' : '本年'}换算</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5">
+              <div className="text-[11px] text-slate-400">续命饮品（奶茶/咖啡）</div>
+              <div className="font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                {scholarMetrics.drinkCount} 笔 · {maskAmount(formatMoney(scholarMetrics.drinkCents), hideAmounts)}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5">
+              <div className="text-[11px] text-slate-400">科研基建（软件/学习/网费）</div>
+              <div className="font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                {maskAmount(formatMoney(scholarMetrics.infraCents), hideAmounts)}
+              </div>
+            </div>
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
+            {hideAmounts
+              ? '已开启隐私隐藏，展开金额后可查看食堂与咖啡折算'
+              : `本周期总花销 ≈ ${scholarMetrics.canteenMeals} 顿食堂饭（按 ¥15/顿） ≈ ${scholarMetrics.icedAmericanos} 杯冰美式（按 ¥9.9/杯）`}
+          </div>
+        </div>
+      )}
+      </>
       )}
 
       {/* ---------- 日历某日详细账单抽屉 ---------- */}

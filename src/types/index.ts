@@ -159,6 +159,8 @@ export interface AppPreferences {
   theme: ThemeMode;
   includeDebtsInNetWorth: boolean;
   hideAmounts?: boolean;
+  /** 科研人/研究生小巧思彩蛋开关（默认开启，可随时关闭恢复纯商务风） */
+  scholarMode?: boolean;
   lastBackupAt: number | null;
   lastBackupTxCount: number;
 }

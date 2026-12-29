@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRightLeft, Calendar, Hash, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../../db/database';
+import { db, getPreferences } from '../../db/database';
 import type { Transaction, TransactionSnapshot } from '../../types';
 import {
   createTransaction,
@@ -47,6 +47,8 @@ export function RecordModal({
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const allTxs = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
+  const prefs = useLiveQuery(() => getPreferences(), []);
+  const scholarMode = prefs?.scholarMode ?? true;
 
   const [tab, setTab] = useState<RecordTabType>(defaultTab);
   const [expression, setExpression] = useState('');
@@ -313,7 +315,19 @@ export function RecordModal({
         } catch {
           // ignore
         }
-        onToast(keepOpen ? '已记一笔，请继续' : '记账成功', 'success');
+        let successToast = keepOpen ? '已记一笔，请继续' : '记账成功';
+        if (scholarMode && !keepOpen) {
+          if (tab === 'expense' && categoryId === 'cat_s_fun_drink') {
+            successToast = '续命燃料 +1，愿今天实验一次跑通 ☕';
+          } else if (tab === 'expense' && categoryId === 'cat_s_other_reimburse') {
+            successToast = '已记入待报销清单，祝财务处早日打款 🧾';
+          } else if (tab === 'expense' && categoryId === 'cat_s_fixed_software') {
+            successToast = '科研基建 +1，生产力拉满 ⚡';
+          } else if (tab === 'income' && (categoryId === 'cat_s_inc_stipend' || categoryId === 'cat_s_inc_bonus')) {
+            successToast = '经费到账！科研动力 +100% 🎓';
+          }
+        }
+        onToast(successToast, 'success');
         if (keepOpen) {
           setExpression('');
           setNote('');

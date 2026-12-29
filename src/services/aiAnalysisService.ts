@@ -192,6 +192,73 @@ export function generateLocalFinancialAnalysis(input: FinancialSnapshotInput, us
   const summary = computePeriodSummary(periodTxs, categories);
   const { metrics, periodLabel } = snapshot;
 
+  const isReviewerMode = /reviewer|审稿|锐评|论文|rebuttal/i.test(userQuestion);
+  if (isReviewerMode) {
+    if (metrics.netExpenseCents === 0 && metrics.netIncomeCents === 0) {
+      return `🎓 **Reviewer #2 审稿意见（${periodLabel}）**\n\n**Decision: Desk Reject**\n当前周期尚无任何实验数据（账单记录），请补充至少几笔真实消费后再投稿审稿！`;
+    }
+    const savingsRate =
+      metrics.netIncomeCents > 0 ? Math.round((metrics.balanceCents / metrics.netIncomeCents) * 100) : null;
+    const funCat = summary.expenseParentCategories.find((c) => c.categoryId === 'cat_p_fun');
+    const drinkCat = summary.expenseCategories.find((c) => c.categoryId === 'cat_s_fun_drink');
+    const snackCat = summary.expenseCategories.find((c) => c.categoryId === 'cat_s_fun_snack');
+    const topParent = summary.expenseParentCategories[0];
+
+    const verdict =
+      savingsRate !== null && savingsRate >= 30 && (funCat?.piePercent ?? 0) < 35
+        ? 'Strong Accept（财务表现优异，经费健康！）'
+        : metrics.balanceCents >= 0 && (funCat?.piePercent ?? 0) < 45
+          ? 'Weak Accept / Minor Revision（整体可控，小修即可）'
+          : 'Major Revision（建议下月提交 Rebuttal 控制非刚需支出）';
+
+    const strengths: string[] = [];
+    if (metrics.balanceCents > 0) {
+      strengths.push(
+        `本周期实现正结余 ${formatMoney(metrics.balanceCents, { showSign: true })}${savingsRate !== null ? `（储蓄率 ${savingsRate}%）` : ''}，财务模型具备正向收敛趋势。`
+      );
+    }
+    if (metrics.prevExpenseCents > 0 && metrics.netExpenseCents < metrics.prevExpenseCents) {
+      strengths.push(
+        `相较基线期（上期 ${formatMoney(metrics.prevExpenseCents)}），净支出下降 ${formatMoney(metrics.prevExpenseCents - metrics.netExpenseCents)}，消融实验效果显著。`
+      );
+    }
+    if (strengths.length === 0) {
+      strengths.push('账目记录规范清晰，数据可复现性达到 100%（本地 IndexedDB 零丢失）。');
+    }
+
+    const weaknesses: string[] = [];
+    if (funCat && funCat.piePercent >= 30) {
+      weaknesses.push(
+        `Table 1 显示「吃喝玩乐」占比高达 **${funCat.piePercent}%**（${formatMoney(funCat.netCents)}，共 ${funCat.count} 笔），作者声称在理性消费的说法缺乏充分实证支撑。`
+      );
+    }
+    if (drinkCat && drinkCat.count >= 5) {
+      weaknesses.push(
+        `续命燃料依赖度偏高：本周期共摄入 **${drinkCat.count} 笔奶茶/咖啡**（${formatMoney(drinkCat.netCents)}），建议检查是否存在超参数（糖分/咖啡因）过拟合。`
+      );
+    }
+    if (snackCat && snackCat.count >= 5) {
+      weaknesses.push(`零食甜品出现 **${snackCat.count} 笔**（${formatMoney(snackCat.netCents)}），疑似赶 DDL 期间存在显著情绪化投喂偏差。`);
+    }
+    if (metrics.pendingReimburseCents > 0) {
+      weaknesses.push(
+        `尚有 **${metrics.pendingReimburseCount} 笔垫付（${formatMoney(metrics.pendingReimburseCents)}）**滞留报销流程，现金流存在明显外部延迟瓶颈。`
+      );
+    }
+    if (weaknesses.length === 0 && topParent) {
+      weaknesses.push(`最大支出项集中在「${topParent.name}」（${formatMoney(topParent.netCents)}，${topParent.piePercent}%），下周期可重点做预算敏感性分析。`);
+    }
+
+    return [
+      `🎓 **Reviewer #2 审稿意见 · ${periodLabel}**`,
+      `\n**Summary**\n本周期共录得净支出 **${formatMoney(metrics.netExpenseCents)}**、净收入 **${formatMoney(metrics.netIncomeCents)}**、净结余 **${formatMoney(metrics.balanceCents, { showSign: true })}**${topParent ? `，第一大支出类目为「${topParent.name}」（${topParent.piePercent}%）` : ''}。`,
+      `\n**Strengths**\n${strengths.map((s) => `- ${s}`).join('\n')}`,
+      `\n**Weaknesses & Questions for Authors**\n${weaknesses.map((w) => `- ${w}`).join('\n')}`,
+      `\n**Overall Recommendation**\n- **Decision**: ${verdict}`,
+      `\n> 💡 配置大模型 API Key 后，Reviewer #2 还能结合你的具体备注与装备列表进行更深度的多轮 Rebuttal 辩论！`
+    ].join('\n');
+  }
+
   const lines: string[] = [`📊 **${periodLabel} 本地财务诊断**（基于本机真实账本数据）`];
 
   if (metrics.netExpenseCents === 0 && metrics.netIncomeCents === 0) {
@@ -274,8 +341,11 @@ export async function askOnlineAIFinancialAnalyst(params: {
   }
 
   const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const isReviewerPrompt = /reviewer|审稿|锐评|rebuttal/i.test(question);
   const systemPrompt = [
-    '你是一位理性、贴心、严谨的个人财务分析顾问，正在帮助用户分析他自己的记账数据。',
+    isReviewerPrompt
+      ? '你现在扮演一位幽默、毒舌但专业严谨的顶会审稿人（Reviewer #2），请严格按顶会审稿格式（Summary / Strengths / Weaknesses & Questions / Overall Decision: Strong Accept 或 Minor Revision 或 Major Revision）锐评用户的真实账单数据。可以恰当使用科研梗（如基线对比、消融实验、过拟合、Rebuttal、财务处报销延迟等），但所有数字必须 100% 源自下方真实数据，绝不编造，语气让科研人会心一笑且给出实用省钱建议。'
+      : '你是一位理性、贴心、严谨的个人财务分析顾问，正在帮助用户分析他自己的记账数据。',
     '请严格基于下面提供的真实统计数据回答，不要编造不存在的交易或金额；回答要简洁有条理、分点给出具体数字和可执行建议，使用中文。',
     '',
     '=== 用户当前周期真实财务数据 ===',

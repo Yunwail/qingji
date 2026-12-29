@@ -13,10 +13,12 @@ export interface FixedPlanTemplate {
 
 export const FIXED_PLAN_TEMPLATES: FixedPlanTemplate[] = [
   { name: '学费 / 住宿费', cycle: 'yearly', categoryId: 'cat_s_other_study', placeholderYuan: '8000' },
-  { name: '健身房会员', cycle: 'yearly', categoryId: 'cat_s_fixed_fitness', placeholderYuan: '1500' },
-  { name: '手机话费', cycle: 'monthly', categoryId: 'cat_s_fixed_telecom', placeholderYuan: '39' },
+  { name: 'AI 会员 / API 额度', cycle: 'monthly', categoryId: 'cat_s_fixed_software', placeholderYuan: '140' },
+  { name: 'GPU 算力 / 云服务器', cycle: 'monthly', categoryId: 'cat_s_fixed_software', placeholderYuan: '100' },
   { name: '网络加速器', cycle: 'monthly', categoryId: 'cat_s_fixed_software', placeholderYuan: '15' },
-  { name: '软件 / AI 订阅', cycle: 'monthly', categoryId: 'cat_s_fixed_software', placeholderYuan: '30' },
+  { name: '学术存储 (Zotero/网盘)', cycle: 'yearly', categoryId: 'cat_s_fixed_software', placeholderYuan: '150' },
+  { name: '健身房会员', cycle: 'yearly', categoryId: 'cat_s_fixed_fitness', placeholderYuan: '1500' },
+  { name: '手机话费 / 校园网', cycle: 'monthly', categoryId: 'cat_s_fixed_telecom', placeholderYuan: '39' },
   { name: '房租水电', cycle: 'monthly', categoryId: 'cat_s_fixed_housing', placeholderYuan: '1500' }
 ];
 

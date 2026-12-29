@@ -56,6 +56,8 @@ import { getLocalDateString, getLocalTimeString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { maskAmount } from '../common/PrivacyEyeButton';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { CareRoutinesSection } from './CareRoutinesSection';
+import { computeCareRoutinesOverview } from '../../services/careRoutineService';
 
 interface SupplementsTabProps {
   hideAmounts: boolean;
@@ -68,8 +70,11 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
       () => db.consumables.toArray().then((l) => l.sort((a, b) => b.updatedAt - a.updatedAt)),
       []
     ) ?? [];
+  const careRoutines = useLiveQuery(() => db.careRoutines.toArray(), []) ?? [];
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts]);
+  const careOverview = useMemo(() => computeCareRoutinesOverview(careRoutines), [careRoutines]);
+  const careAttentionCount = careOverview.overdueCount + careOverview.dueTodayCount;
 
   const todayStr = getLocalDateString();
   const syncedItems = useMemo(() => allConsumables.filter((i) => i.syncToHealth), [allConsumables]);
@@ -83,7 +88,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
       });
   }, [allConsumables]);
 
-  const [subView, setSubView] = useState<'checkin' | 'cabinet'>('checkin');
+  const [subView, setSubView] = useState<'checkin' | 'laundry' | 'cabinet'>('checkin');
   const [cabinetStatus, setCabinetStatus] = useState<ConsumableStatus>('in_use');
   const [heatmapTarget, setHeatmapTarget] = useState<string>('all');
   const [selectedHeatDate, setSelectedHeatDate] = useState<string | null>(null);
@@ -451,53 +456,74 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
 
   return (
     <div className="px-4 pt-2 pb-28 space-y-4">
-      {/* 顶部双视角切换（今日打卡 | 家庭药箱）+ 快捷入口 */}
-      <div className="flex items-center justify-between gap-2">
+      {/* 顶部三视角切换（补剂 | 洗护 | 药箱）+ 快捷入口 */}
+      <div className="flex items-center justify-between gap-1.5">
         <div className="flex bg-slate-200/65 dark:bg-slate-800 p-0.5 rounded-xl text-xs font-bold shrink-0">
           <button
             type="button"
             onClick={() => setSubView('checkin')}
-            className={`px-3 py-1.5 rounded-lg transition ${
+            className={`px-2.5 py-1.5 rounded-lg transition whitespace-nowrap ${
               subView === 'checkin'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-500'
             }`}
           >
-            今日打卡
+            补剂打卡
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubView('laundry')}
+            className={`px-2.5 py-1.5 rounded-lg transition flex items-center gap-1 whitespace-nowrap ${
+              subView === 'laundry'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500'
+            }`}
+          >
+            <span>洗护</span>
+            {careAttentionCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-mono leading-none">
+                {careAttentionCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
             onClick={() => setSubView('cabinet')}
-            className={`px-3 py-1.5 rounded-lg transition flex items-center gap-1 ${
+            className={`px-2.5 py-1.5 rounded-lg transition flex items-center gap-1 whitespace-nowrap ${
               subView === 'cabinet'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-500'
             }`}
           >
-            <span>家庭药箱</span>
-            <span className="text-[10px] font-mono opacity-65">{syncedItems.length}</span>
+            <span>药箱</span>
+            {syncedItems.length > 0 && <span className="text-[10px] font-mono opacity-65">{syncedItems.length}</span>}
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={openImportModal}
-            className="px-2.5 py-1.5 rounded-xl surface-card text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 active:scale-95 transition"
-          >
-            <Import className="w-3.5 h-3.5 text-emerald-500" />
-            <span>勾选同步</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openNewForm()}
-            className="px-2.5 py-1.5 rounded-xl bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-0.5 active:scale-95 transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>新增</span>
-          </button>
-        </div>
+        {subView !== 'laundry' && (
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={openImportModal}
+              className="px-2 py-1.5 rounded-xl surface-card text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 active:scale-95 transition whitespace-nowrap"
+            >
+              <Import className="w-3.5 h-3.5 text-emerald-500" />
+              <span>同步</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openNewForm()}
+              className="px-2 py-1.5 rounded-xl bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-0.5 active:scale-95 transition whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>新增</span>
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* ==================== 视角 B：洗衣 / 内裤 / 袜子周期打卡 ==================== */}
+      {subView === 'laundry' && <CareRoutinesSection onToast={onToast} />}
 
       {/* ==================== 视角 A：今日打卡 + 打卡统计 ==================== */}
       {subView === 'checkin' && (

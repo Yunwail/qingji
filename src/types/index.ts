@@ -519,6 +519,34 @@ export interface SleepRecord {
   updatedAt: number;
 }
 
+export interface CareRoutineLog {
+  id: string;
+  /** 打卡日期 YYYY-MM-DD */
+  date: string;
+  /** 打卡时刻 HH:mm */
+  time: string;
+  /** 精确时间戳（毫秒），用于精准计算距上次多久 */
+  doneAt: number;
+  note?: string;
+}
+
+export interface CareRoutineItem {
+  id: string;
+  name: string;
+  /** 图标标识（如 shirt / socks / sparkles / bed / droplets） */
+  icon: string;
+  /** 建议周期（天），超过该天数触发「隔太久」提醒 */
+  intervalDays: number;
+  /** 最近打卡时间戳（毫秒，冗余缓存便于快速排序，由 logs 计算同步） */
+  lastDoneAt?: number;
+  logs: CareRoutineLog[];
+  isArchived: boolean;
+  sortOrder: number;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface TransactionSnapshot {
   transaction: Transaction;
   ledgerEntries: LedgerEntry[];

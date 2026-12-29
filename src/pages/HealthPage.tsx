@@ -1,6 +1,7 @@
 import { Coffee, FlaskConical, Moon, Pill, Settings, Sparkles } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/database';
+import { computeCareRoutinesOverview } from '../services/careRoutineService';
 import { DrinkCaffeineModal } from '../components/drink/DrinkCaffeineModal';
 import { SleepTab } from '../components/health/SleepTab';
 import { SupplementsTab } from '../components/health/SupplementsTab';
@@ -30,8 +31,8 @@ export function HealthPage({
   onToast
 }: HealthPageProps) {
   const sleepRecords = useLiveQuery(() => db.sleepRecords.toArray(), []) ?? [];
-  const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
-  const syncedSupplementsCount = consumables.filter((c) => c.syncToHealth && c.status === 'in_use').length;
+  const careRoutines = useLiveQuery(() => db.careRoutines.toArray(), []) ?? [];
+  const careOverdueCount = computeCareRoutinesOverview(careRoutines).overdueCount;
 
   return (
     <div className="pt-3">
@@ -44,7 +45,7 @@ export function HealthPage({
               N-of-1
             </span>
           </h1>
-          <p className="text-[11px] text-slate-400 truncate">咖啡因代谢 × 华为睡眠心率 × 补剂药箱</p>
+          <p className="text-[11px] text-slate-400 truncate">咖啡因代谢 × 华为睡眠 × 补剂洗护打卡</p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <button
@@ -99,16 +100,16 @@ export function HealthPage({
           <button
             type="button"
             onClick={() => onChangeSubTab('supplements')}
-            className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
+            className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap relative ${
               activeSubTab === 'supplements'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-500'
             }`}
           >
             <Pill className="w-3.5 h-3.5" />
-            <span>补剂</span>
-            {syncedSupplementsCount > 0 && (
-              <span className="text-[10px] font-mono opacity-60">{syncedSupplementsCount}</span>
+            <span>打卡</span>
+            {careOverdueCount > 0 && (
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" title="有洗护项目超期未洗" />
             )}
           </button>
           <button

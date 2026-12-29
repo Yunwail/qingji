@@ -5,6 +5,7 @@ import {
   type AIConfig,
   type AppPreferences,
   type Budget,
+  type CareRoutineItem,
   type Category,
   type CloudSyncConfig,
   type ConsumableItem,
@@ -251,6 +252,7 @@ export class QingJiDB extends Dexie {
   drinkLogs!: Table<DrinkLog, string>;
   wishlistItems!: Table<WishlistItem, string>;
   sleepRecords!: Table<SleepRecord, string>;
+  careRoutines!: Table<CareRoutineItem, string>;
   settings!: Table<SettingRecord, string>;
 
   constructor(name = 'QingJiLedgerDB') {
@@ -386,6 +388,27 @@ export class QingJiDB extends Dexie {
       sleepRecords: 'id, date, fallAsleepAt, createdAt',
       settings: 'key'
     });
+    // v9 增量新增个人洗护/洗衣周期打卡提醒表
+    this.version(9).stores({
+      accounts: 'id, sortOrder',
+      categories: 'id, type, sortOrder',
+      transactions: 'id, date, type, categoryId, accountId, debtId, importBatchId, externalTradeNo',
+      ledgerEntries: 'id, transactionId, accountId, date',
+      debts: 'id, direction, status, dueDate',
+      debtRepayments: 'id, debtId, date',
+      budgets: 'id, month',
+      importBatches: 'id, createdAt',
+      invoices: 'id, transactionId, status, issueDate, createdAt',
+      invoiceHeaders: 'id, createdAt',
+      fixedPlans: 'id, cycle, createdAt',
+      consumables: 'id, status, openedDate, createdAt',
+      gearItems: 'id, status, purchaseDate, createdAt',
+      drinkLogs: 'id, date, consumedAt, category, linkedTransactionId, createdAt',
+      wishlistItems: 'id, status, unlockDate, createdAt',
+      sleepRecords: 'id, date, fallAsleepAt, createdAt',
+      careRoutines: 'id, sortOrder, createdAt',
+      settings: 'key'
+    });
   }
 }
 
@@ -401,7 +424,7 @@ export async function ensureDatabaseInitialized(targetDb: QingJiDB = db): Promis
   const run = async () => {
     await targetDb.transaction(
       'rw',
-      [targetDb.accounts, targetDb.categories, targetDb.transactions, targetDb.budgets, targetDb.settings],
+      [targetDb.accounts, targetDb.categories, targetDb.transactions, targetDb.budgets, targetDb.careRoutines, targetDb.settings],
       async () => {
         const accountCount = await targetDb.accounts.count();
         if (accountCount === 0) {
@@ -476,6 +499,52 @@ export async function ensureDatabaseInitialized(targetDb: QingJiDB = db): Promis
         const cloudConf = await targetDb.settings.get('cloudSyncConfig');
         if (!cloudConf) {
           await targetDb.settings.put({ key: 'cloudSyncConfig', value: DEFAULT_CLOUD_SYNC_CONFIG });
+        }
+        const careSeeded = await targetDb.settings.get('careRoutinesSeeded');
+        if (!careSeeded) {
+          const existingCare = await targetDb.careRoutines.count();
+          if (existingCare === 0) {
+            const now = Date.now();
+            await targetDb.careRoutines.bulkPut([
+              {
+                id: 'care_underwear',
+                name: '洗内裤',
+                icon: 'droplets',
+                intervalDays: 1,
+                logs: [],
+                isArchived: false,
+                sortOrder: 1,
+                note: '建议每日换洗',
+                createdAt: now,
+                updatedAt: now
+              },
+              {
+                id: 'care_socks',
+                name: '洗袜子',
+                icon: 'footprints',
+                intervalDays: 2,
+                logs: [],
+                isArchived: false,
+                sortOrder: 2,
+                note: '建议 1–2 天清洗一次',
+                createdAt: now,
+                updatedAt: now
+              },
+              {
+                id: 'care_clothes',
+                name: '洗衣服',
+                icon: 'shirt',
+                intervalDays: 4,
+                logs: [],
+                isArchived: false,
+                sortOrder: 3,
+                note: '常规衣物清洗周期',
+                createdAt: now,
+                updatedAt: now
+              }
+            ]);
+          }
+          await targetDb.settings.put({ key: 'careRoutinesSeeded', value: true });
         }
       }
     );

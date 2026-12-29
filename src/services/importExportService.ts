@@ -1147,6 +1147,31 @@ const BackupDataSchema = z.object({
       })
     )
     .optional(),
+  careRoutines: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        name: z.string().min(1),
+        icon: z.string(),
+        intervalDays: z.number().int().positive(),
+        lastDoneAt: z.number().optional(),
+        logs: z.array(
+          z.object({
+            id: z.string().min(1),
+            date: z.string().refine(isValidDateString, '无效日期'),
+            time: z.string(),
+            doneAt: z.number(),
+            note: z.string().optional()
+          })
+        ),
+        isArchived: z.boolean(),
+        sortOrder: z.number(),
+        note: z.string(),
+        createdAt: z.number(),
+        updatedAt: z.number()
+      })
+    )
+    .optional(),
   preferences: z
     .object({
       theme: z.enum(['light', 'dark', 'system']),
@@ -1191,6 +1216,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     drinkLogs,
     wishlistItems,
     sleepRecords,
+    careRoutines,
     preferences
   ] = await Promise.all([
     targetDb.accounts.toArray(),
@@ -1209,6 +1235,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     targetDb.drinkLogs.toArray(),
     targetDb.wishlistItems.toArray(),
     targetDb.sleepRecords.toArray(),
+    targetDb.careRoutines.toArray(),
     getPreferences(targetDb)
   ]);
 
@@ -1238,6 +1265,7 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
     drinkLogs,
     wishlistItems,
     sleepRecords,
+    careRoutines,
     preferences: nextPrefs
   };
 
@@ -1349,6 +1377,7 @@ export async function restoreBackupJson(
       targetDb.drinkLogs,
       targetDb.wishlistItems,
       targetDb.sleepRecords,
+      targetDb.careRoutines,
       targetDb.settings
     ],
     async () => {
@@ -1368,6 +1397,7 @@ export async function restoreBackupJson(
       await targetDb.drinkLogs.clear();
       await targetDb.wishlistItems.clear();
       await targetDb.sleepRecords.clear();
+      await targetDb.careRoutines.clear();
 
       if (data.accounts.length > 0) await targetDb.accounts.bulkAdd(data.accounts);
       if (data.categories.length > 0) await targetDb.categories.bulkAdd(data.categories);
@@ -1385,6 +1415,7 @@ export async function restoreBackupJson(
       if (data.drinkLogs && data.drinkLogs.length > 0) await targetDb.drinkLogs.bulkAdd(data.drinkLogs);
       if (data.wishlistItems && data.wishlistItems.length > 0) await targetDb.wishlistItems.bulkAdd(data.wishlistItems);
       if (data.sleepRecords && data.sleepRecords.length > 0) await targetDb.sleepRecords.bulkAdd(data.sleepRecords);
+      if (data.careRoutines && data.careRoutines.length > 0) await targetDb.careRoutines.bulkAdd(data.careRoutines);
 
       if (data.preferences) {
         await targetDb.settings.put({ key: 'preferences', value: data.preferences });

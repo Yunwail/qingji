@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Download, Eye, EyeOff, FileText, X } from 'lucide-react';
-import type { Category, DrinkLog, GearItem, Transaction, WishlistItem } from '../../types';
+import type { Category, DrinkLog, GearItem, SleepRecord, Transaction, WishlistItem } from '../../types';
 import {
   computePeriodSummary,
   computeTagSummaries,
@@ -10,6 +10,7 @@ import {
 import { computeGearMetrics, computeGearOverview } from '../../services/gearService';
 import { isPendingReimbursement, isReimbursableExpense } from '../../services/reimburseService';
 import { computeWishlistOverview } from '../../services/wishlistService';
+import { computePersonalHrBaseline, formatSleepDuration } from '../../services/sleepService';
 import { daysBetween, formatMonthLabel, getLocalDateString, getYearPrefix } from '../../utils/date';
 import { formatMoney } from '../../utils/money';
 import { maskAmount } from '../common/PrivacyEyeButton';
@@ -29,6 +30,7 @@ interface PaperReportModalProps {
   gearItems: GearItem[];
   drinkLogs?: DrinkLog[];
   wishlistItems?: WishlistItem[];
+  sleepRecords?: SleepRecord[];
 }
 
 export function PaperReportModal({
@@ -42,7 +44,8 @@ export function PaperReportModal({
   categories,
   gearItems,
   drinkLogs = [],
-  wishlistItems = []
+  wishlistItems = [],
+  sleepRecords = []
 }: PaperReportModalProps) {
   useModalBackHandler(isOpen, onClose, 'paper_report');
   const [maskForShare, setMaskForShare] = useState(initialHideAmounts);
@@ -158,6 +161,20 @@ export function PaperReportModal({
     );
     const yearSavedByDropCents = yearDroppedWishes.reduce((s, w) => s + w.estimatedPriceCents, 0);
 
+    // 睡眠与夜间心率生理档案（年度 / 当月）
+    const periodSleeps = sleepRecords.filter((s) =>
+      isAnnual ? s.date.startsWith(yearStr) : s.date.startsWith(month)
+    );
+    const avgSleepMin =
+      periodSleeps.length > 0
+        ? Math.round(periodSleeps.reduce((sum, s) => sum + s.totalSleepMinutes, 0) / periodSleeps.length)
+        : null;
+    const avgDeepPct =
+      periodSleeps.length > 0
+        ? Math.round(periodSleeps.reduce((sum, s) => sum + s.deepPct, 0) / periodSleeps.length)
+        : null;
+    const hrBase = computePersonalHrBaseline(periodSleeps);
+
     const totalTxCount =
       summary.expenseParentCategories.reduce((s, c) => s + c.count, 0) +
       summary.incomeParentCategories.reduce((s, c) => s + c.count, 0);
@@ -208,12 +225,16 @@ export function PaperReportModal({
       maxWaitDays,
       yearDroppedCount: yearDroppedWishes.length,
       yearSavedByDropCents,
+      sleepCount: periodSleeps.length,
+      avgSleepMin,
+      avgDeepPct,
+      baselineMinHr: hrBase.baselineMinHr,
       totalTxCount,
       verdictTag,
       verdictDesc,
       keywords
     };
-  }, [reportMode, periodTransactions, allTransactions, yearStr, month, categories, gearItems, drinkLogs, wishlistItems]);
+  }, [reportMode, periodTransactions, allTransactions, yearStr, month, categories, gearItems, drinkLogs, wishlistItems, sleepRecords]);
 
   if (!isOpen) return null;
 
@@ -279,6 +300,15 @@ export function PaperReportModal({
         sec3Items.push(`年度最猛赶 DDL 日：${report.peakCaffeineDay.date} 单日摄入 ${report.peakCaffeineDay.mg} mg`);
       }
     }
+    if (report.sleepCount > 0 && report.avgSleepMin !== null && report.avgDeepPct !== null) {
+      sec3Items.push(
+        `睡眠与心率生理档案（n = ${report.sleepCount} 晚）：平均夜间睡眠 ${formatSleepDuration(
+          report.avgSleepMin
+        )}，平均深睡占比 ${report.avgDeepPct}%${
+          report.baselineMinHr !== null ? `，夜间静息心率基线 ${report.baselineMinHr} bpm` : ''
+        }`
+      );
+    }
     if (report.settledReimburseCount > 0 || report.pendingReimburseCount > 0) {
       sec3Items.push(
         `课题组报销战绩：本年已核销 ${report.settledReimburseCount} 笔（${fmt(
@@ -289,7 +319,7 @@ export function PaperReportModal({
       );
     }
     if (sec3Items.length > 0) {
-      sections.push({ title: '5. Caffeine Intake & Lab Reimbursement Audit', items: sec3Items });
+      sections.push({ title: '5. Caffeine, Sleep Physiology & Lab Audit', items: sec3Items });
     }
 
     return sections;

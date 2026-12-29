@@ -74,6 +74,7 @@ export function StatsPage({
   const gearItems = useLiveQuery(() => db.gearItems.toArray(), []) ?? [];
   const drinkLogs = useLiveQuery(() => db.drinkLogs.toArray(), []) ?? [];
   const wishlistItems = useLiveQuery(() => db.wishlistItems.toArray(), []) ?? [];
+  const sleepRecords = useLiveQuery(() => db.sleepRecords.toArray(), []) ?? [];
   const prefs = useLiveQuery(() => getPreferences(), []);
   const scholarMode = prefs?.scholarMode ?? true;
   const accMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
@@ -1467,6 +1468,7 @@ export function StatsPage({
         gearItems={gearItems}
         drinkLogs={drinkLogs}
         wishlistItems={wishlistItems}
+        sleepRecords={sleepRecords}
       />
     </div>
   );

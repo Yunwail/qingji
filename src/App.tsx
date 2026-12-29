@@ -364,6 +364,7 @@ export default function App() {
               hideAmounts={hideAmounts}
               onOpenSettings={() => openSettings(null)}
               onOpenAISettings={() => openSettings('ai')}
+              onOpenAIAnalysis={() => setAiAnalysisState({ open: true, scope: 'month', month })}
               onToast={(m, v) => showToast(m, v)}
             />
           )}

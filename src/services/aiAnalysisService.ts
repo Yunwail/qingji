@@ -7,6 +7,7 @@ import type {
   DrinkLog,
   FixedExpensePlan,
   GearItem,
+  SleepRecord,
   Transaction,
   WishlistItem
 } from '../types';
@@ -20,6 +21,12 @@ import { computeConsumableMetrics } from './consumableService';
 import { computeGearMetrics, computeGearOverview, GEAR_STATUS_LABELS } from './gearService';
 import { computeDrinkPeriodSummary } from './drinkService';
 import { computeWishlistOverview } from './wishlistService';
+import { computePersonalHrBaseline, formatSleepDuration } from './sleepService';
+import {
+  buildCaffeineSleepPairs,
+  estimatePersonalToleranceLine,
+  formatPValueText
+} from './toleranceService';
 
 export interface AnalysisChatMessage {
   id: string;
@@ -40,6 +47,9 @@ export interface FinancialSnapshotInput {
   gearItems?: GearItem[];
   drinkLogs?: DrinkLog[];
   wishlistItems?: WishlistItem[];
+  sleepRecords?: SleepRecord[];
+  caffeineHalfLifeHours?: number;
+  caffeineSleepThresholdMg?: number;
 }
 
 export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
@@ -82,6 +92,42 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
   };
   const drink30 = computeDrinkPeriodSummary(input.drinkLogs ?? [], 30);
   const wishOverview = computeWishlistOverview(input.wishlistItems ?? []);
+  const sleepRecords = input.sleepRecords ?? [];
+  const halfLife = input.caffeineHalfLifeHours ?? 5.0;
+  const thresholdMg = input.caffeineSleepThresholdMg ?? 50;
+  const sleepPairs = buildCaffeineSleepPairs(sleepRecords, input.drinkLogs ?? [], halfLife);
+  const toleranceEst = estimatePersonalToleranceLine({
+    allSleepRecords: sleepRecords,
+    pairs: sleepPairs,
+    currentThresholdMg: thresholdMg
+  });
+  const hrBaseline = computePersonalHrBaseline(sleepRecords);
+  const recent14Sleep = [...sleepRecords].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 14);
+  const sleepSummaryText = (() => {
+    if (recent14Sleep.length === 0) return '';
+    const avgMin = Math.round(recent14Sleep.reduce((s, r) => s + r.totalSleepMinutes, 0) / recent14Sleep.length);
+    const avgDeep = Math.round(recent14Sleep.reduce((s, r) => s + r.deepPct, 0) / recent14Sleep.length);
+    const avgAwake = (recent14Sleep.reduce((s, r) => s + r.awakeCount, 0) / recent14Sleep.length).toFixed(1);
+    const curveCounts = recent14Sleep.reduce(
+      (acc, r) => {
+        if (r.hrCurveType) acc[r.hrCurveType] = (acc[r.hrCurveType] ?? 0) + 1;
+        return acc;
+      },
+      {} as Record<string, number>
+    );
+    const curveDesc = [
+      curveCounts.hammock ? `吊床型${curveCounts.hammock}晚` : '',
+      curveCounts.downward_slope ? `缓降斜坡${curveCounts.downward_slope}晚` : '',
+      curveCounts.elevated ? `高位平台${curveCounts.elevated}晚` : '',
+      curveCounts.fragmented ? `锯齿波动${curveCounts.fragmented}晚` : ''
+    ]
+      .filter(Boolean)
+      .join('、');
+    const domStr = toleranceEst.dominantSignal
+      ? `；最敏感指标「${toleranceEst.dominantSignal.label}」(r=${toleranceEst.dominantSignal.r > 0 ? '+' : ''}${toleranceEst.dominantSignal.r.toFixed(2)}, ${formatPValueText(toleranceEst.dominantSignal.pValue)})`
+      : '';
+    return `共 ${sleepRecords.length} 晚（近14晚均时长 ${formatSleepDuration(avgMin)}，均深睡 ${avgDeep}%，均清醒 ${avgAwake} 次${hrBaseline.baselineMinHr !== null ? `，静息最低心率基线 ${hrBaseline.baselineMinHr} bpm` : ''}${curveDesc ? `，心率恢复型：${curveDesc}` : ''}）；个人咖啡因耐受估算 C_tol ≈ ${toleranceEst.estimatedToleranceMg}mg（${toleranceEst.phenotypeLabel}，干净样本 n=${toleranceEst.cleanN}${domStr}）`;
+  })();
 
   let receivableCents = 0;
   let payableCents = 0;
@@ -173,6 +219,7 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
     `【装备资产折旧】在役 ${gearOverview.activeCount} 件，总投入 ${formatMoney(gearOverview.activeTotalInvestedCents)}，合计日均 ${formatMoney(gearOverview.activeDailyCostCents)}/天${gearLines.length > 0 ? `\n${gearLines.join('\n')}` : ''}`,
     `【消耗品性价比追踪】${activeConsumableLines.length > 0 ? `\n${activeConsumableLines.join('\n')}` : '暂无'}`,
     `【饮品与咖啡因摄入（近30天）】共 ${drink30.totalCount} 杯，累计咖啡因 ${drink30.totalCaffeineMg}mg（日均 ${drink30.dailyAvgCaffeineMg}mg/天），花费 ${formatMoney(drink30.totalSpendCents)}${drink30.centsPer100MgCaffeine !== null ? `，提神性价比 ${formatMoney(drink30.centsPer100MgCaffeine)}/100mg` : ''}`,
+    ...(sleepSummaryText ? [`【睡眠、夜间心率与咖啡因耐受（N-of-1）】${sleepSummaryText}`] : []),
     `【冷静心愿单】冷静中 ${wishOverview.coolingCount} 件（预估 ${formatMoney(wishOverview.coolingTotalCents)}），已成功拔草 ${wishOverview.droppedCount} 件累计省下 ${formatMoney(wishOverview.savedByDroppingCents)}`,
     `【待报销垫付】未报销 ${pendingReimburseList.length} 笔（未开票 ${reimburseStageCounts.unbilled} / 等待开票 ${reimburseStageCounts.waiting} / 已提交 ${reimburseStageCounts.submitted}），合计 ${formatMoney(pendingReimburseCents)}`,
     `【借贷概况】待收回(应收) ${formatMoney(receivableCents)}，待归还(应付) ${formatMoney(payableCents)}`

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Loader2, Send, Sparkles, Trash2, User, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, getAIConfig } from '../../db/database';
+import { db, getAIConfig, getPreferences } from '../../db/database';
 import type { AIConfig } from '../../types';
 import {
   askOnlineAIFinancialAnalyst,
@@ -23,9 +23,9 @@ interface AIAnalysisModalProps {
 }
 
 const QUICK_QUESTIONS = [
+  '☕ 结合我的睡眠与夜间心率，分析咖啡因耐受度与最晚饮用时间',
   '🎓 请以 Reviewer #2 顶会审稿人身份锐评我这个周期的账单',
   '分析我这个周期的消费结构，哪些地方花多了？',
-  '对比上个周期，消费有哪些明显变化？',
   '帮我给下个月定一份合理的分类预算'
 ];
 
@@ -63,6 +63,8 @@ export function AIAnalysisModal({
   const gearItems = useLiveQuery(() => db.gearItems.toArray(), []) ?? [];
   const drinkLogs = useLiveQuery(() => db.drinkLogs.toArray(), []) ?? [];
   const wishlistItems = useLiveQuery(() => db.wishlistItems.toArray(), []) ?? [];
+  const sleepRecords = useLiveQuery(() => db.sleepRecords.toArray(), []) ?? [];
+  const prefs = useLiveQuery(() => getPreferences(), []);
 
   const [aiConfig, setAiConfig] = useState<AIConfig | null>(null);
   const [messages, setMessages] = useState<AnalysisChatMessage[]>([]);
@@ -92,9 +94,12 @@ export function AIAnalysisModal({
       consumables,
       gearItems,
       drinkLogs,
-      wishlistItems
+      wishlistItems,
+      sleepRecords,
+      caffeineHalfLifeHours: prefs?.caffeineHalfLifeHours ?? 5.0,
+      caffeineSleepThresholdMg: prefs?.caffeineSleepThresholdMg ?? 50
     }),
-    [scope, month, transactions, categories, budgets, debts, fixedPlans, consumables, gearItems, drinkLogs, wishlistItems]
+    [scope, month, transactions, categories, budgets, debts, fixedPlans, consumables, gearItems, drinkLogs, wishlistItems, sleepRecords, prefs]
   );
 
   const snapshot = useMemo(() => buildFinancialContextSummary(snapshotInput), [snapshotInput]);

@@ -16,6 +16,7 @@ import { maskAmount } from '../common/PrivacyEyeButton';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
 
 interface StatsInsightsSectionProps {
+  section?: 'all' | 'calendar' | 'trend' | 'tags';
   scope: 'month' | 'year';
   month: string;
   isDark: boolean;
@@ -49,6 +50,7 @@ function formatCompactYuanCell(cents: number): string {
 }
 
 export function StatsInsightsSection({
+  section = 'all',
   scope,
   month,
   isDark,
@@ -103,6 +105,7 @@ export function StatsInsightsSection({
   );
 
   useEffect(() => {
+    if (section !== 'all' && section !== 'trend') return;
     let disposed = false;
     let chart: { dispose: () => void; resize: () => void } | null = null;
 
@@ -253,7 +256,7 @@ export function StatsInsightsSection({
       window.removeEventListener('resize', handleResize);
       chart?.dispose();
     };
-  }, [trendTab, multiMonthCmp, netWorthTrend, isDark, hideAmounts]);
+  }, [section, trendTab, multiMonthCmp, netWorthTrend, isDark, hideAmounts]);
 
   // 3. 专项事件 #标签 汇总
   const [tagScope, setTagScope] = useState<'all' | 'period'>('all');
@@ -294,15 +297,12 @@ export function StatsInsightsSection({
   return (
     <div className="space-y-4">
       {/* ==================== 模块 3：月度消费日历 & 零消费日打卡 ==================== */}
-      {scope === 'month' && (
+      {(section === 'all' || section === 'calendar') && scope === 'month' && (
         <div className="surface-card rounded-[22px] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="w-1 h-4 rounded-full bg-emerald-500 shrink-0" />
-              <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <CalendarDays className="w-4 h-4 text-emerald-500" />
-                月度消费日历
-              </div>
+            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <CalendarDays className="w-4 h-4 text-emerald-500" />
+              月度消费日历
             </div>
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
               <Leaf className="w-3 h-3" />
@@ -402,14 +402,12 @@ export function StatsInsightsSection({
       )}
 
       {/* ==================== 模块 4：长期收支对比 & 储蓄率 & 净资产趋势 ==================== */}
+      {(section === 'all' || section === 'trend') && (
       <div className="surface-card rounded-[22px] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="w-1 h-4 rounded-full bg-sky-500 shrink-0" />
-            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <TrendingUp className="w-4 h-4 text-sky-500" />
-              长期财务趋势
-            </div>
+          <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <TrendingUp className="w-4 h-4 text-emerald-500" />
+            长期财务趋势
           </div>
           <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
             {([6, 12] as const).map((r) => (
@@ -511,16 +509,15 @@ export function StatsInsightsSection({
 
         <div ref={trendChartRef} className="w-full h-56" />
       </div>
+      )}
 
       {/* ==================== 模块 2：专项事件 #标签 汇总 ==================== */}
+      {(section === 'all' || section === 'tags') && (
       <div className="surface-card rounded-[22px] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="w-1 h-4 rounded-full bg-indigo-500 shrink-0" />
-            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
-              <Hash className="w-4 h-4 text-indigo-500" />
-              专项事件标签汇总
-            </div>
+          <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
+            <Hash className="w-4 h-4 text-slate-500" />
+            专项事件标签汇总
           </div>
           <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
             <button
@@ -588,7 +585,7 @@ export function StatsInsightsSection({
                     </div>
                   </div>
                   <div className="h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-700 overflow-hidden">
-                    <div className="h-full rounded-full bg-indigo-500" style={{ width: `${barPct}%` }} />
+                    <div className="h-full rounded-full bg-emerald-500" style={{ width: `${barPct}%` }} />
                   </div>
                 </button>
               );
@@ -596,6 +593,7 @@ export function StatsInsightsSection({
           </div>
         )}
       </div>
+      )}
 
       {/* ---------- 日历某日详细账单抽屉 ---------- */}
       {selectedDay && (

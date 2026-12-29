@@ -41,64 +41,30 @@
   scrollbar-width: none;
 }
 
-/* Apple / Sure 极致克制卡片质感：去硬边框，用柔光微阴影与极细描边拉开呼吸感 */
+/* 钱迹 / Sure 极简通透白卡：极轻微阴影 + 细描边，干净不沉重 */
 .surface-card {
   background-color: #ffffff;
-  border: 1px solid rgba(15, 23, 42, 0.045);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 6px 20px rgba(15, 23, 42, 0.035);
+  border: 1px solid rgba(15, 23, 42, 0.055);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.025), 0 2px 10px rgba(15, 23, 42, 0.022);
 }
 
 .dark .surface-card {
   background-color: #151518;
   border: 1px solid rgba(255, 255, 255, 0.065);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
 }
 
-/* 统一哑光黑曜石 Hero 总览卡片：沉稳克制，右上角用极淡单色微光区分模块信号 */
-.hero-obsidian {
-  position: relative;
-  overflow: hidden;
-  background: linear-gradient(155deg, #1d1d22 0%, #131316 58%, #19191e 100%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+/* 全站统一极简通透主卡（浅色纯白高质感 / 深色炭黑微浮层，告别大黑块压顶） */
+.hero-minimal {
+  background-color: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03), 0 6px 20px rgba(15, 23, 42, 0.035);
 }
 
-.dark .hero-obsidian {
-  background: linear-gradient(155deg, #1b1b20 0%, #121215 62%, #17171c 100%);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-
-.hero-obsidian::before {
-  content: '';
-  position: absolute;
-  top: -48px;
-  right: -36px;
-  width: 180px;
-  height: 180px;
-  border-radius: 9999px;
-  pointer-events: none;
-  opacity: 0.24;
-  filter: blur(36px);
-}
-
-.hero-glow-emerald::before {
-  background: radial-gradient(circle, #10b981 0%, transparent 72%);
-}
-.hero-glow-teal::before {
-  background: radial-gradient(circle, #14b8a6 0%, transparent 72%);
-}
-.hero-glow-indigo::before {
-  background: radial-gradient(circle, #6366f1 0%, transparent 72%);
-}
-.hero-glow-amber::before {
-  background: radial-gradient(circle, #f59e0b 0%, transparent 72%);
-}
-.hero-glow-violet::before {
-  background: radial-gradient(circle, #8b5cf6 0%, transparent 72%);
-}
-.hero-glow-sky::before {
-  background: radial-gradient(circle, #0ea5e9 0%, transparent 72%);
+.dark .hero-minimal {
+  background-color: #151518;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.38);
 }
 
 /* 细腻数字排版特性 */

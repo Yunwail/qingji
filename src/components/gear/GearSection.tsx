@@ -323,54 +323,53 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
 
   return (
     <div className="space-y-4">
-      {/* 顶部装备资产总览看板 */}
-      <div className="hero-obsidian hero-glow-indigo rounded-[24px] text-white p-5 space-y-3.5">
-        <div className="relative z-10 flex items-start justify-between gap-2">
+      {/* 极简通透白卡 · 装备资产总览 */}
+      <div className="hero-minimal rounded-[22px] p-5 space-y-3.5">
+        <div className="flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
-              <span className="text-xs font-medium text-white/60">在役装备总投入（{overview.activeCount} 件）</span>
-              <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
+              <span className="text-xs font-medium text-slate-400">在役装备总投入（{overview.activeCount} 件）</span>
+              <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onLight" />
             </div>
-            <div className="text-[30px] leading-tight font-extrabold mt-1">
+            <div className="text-[30px] leading-tight font-extrabold text-slate-900 dark:text-white mt-1">
               <MoneyDisplay cents={overview.activeTotalInvestedCents} hidden={hideAmounts} />
             </div>
           </div>
           <button
             type="button"
             onClick={openCreateForm}
-            className="px-3 py-2 rounded-xl bg-white text-slate-900 hover:bg-white/90 text-xs font-bold flex items-center gap-1 shrink-0"
+            className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 shrink-0"
           >
             <Plus className="w-4 h-4" />
             记装备
           </button>
         </div>
 
-        <div className="relative z-10 grid grid-cols-3 gap-2 pt-3 border-t border-white/10 text-center">
+        <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-center">
           <div>
-            <div className="text-[10px] text-white/50">在役合计日均</div>
-            <div className="text-sm font-extrabold text-indigo-300 tabular-nums mt-0.5">
+            <div className="text-[10px] text-slate-400">在役合计日均</div>
+            <div className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">
               {maskAmount(formatMoney(overview.activeDailyCostCents), hideAmounts)}
-              {!hideAmounts && <span className="text-[10px] font-normal text-white/50">/天</span>}
+              {!hideAmounts && <span className="text-[10px] font-normal text-slate-400">/天</span>}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-white/50">全部累计投入</div>
-            <div className="text-sm font-extrabold text-white tabular-nums mt-0.5">
+            <div className="text-[10px] text-slate-400">全部累计投入</div>
+            <div className="text-sm font-extrabold text-slate-700 dark:text-slate-200 tabular-nums mt-0.5">
               {maskAmount(formatMoney(overview.allTotalInvestedCents, { compact: true }), hideAmounts)}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-white/50">二手累计回血</div>
-            <div className="text-sm font-extrabold text-emerald-400 tabular-nums mt-0.5">
+            <div className="text-[10px] text-slate-400">二手累计回血</div>
+            <div className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
               {maskAmount(formatMoney(overview.totalResaleRecoveredCents, { compact: true }), hideAmounts)}
             </div>
           </div>
         </div>
 
         {overview.warrantySoonCount > 0 && (
-          <div className="relative z-10 flex items-center gap-1.5 text-[11px] bg-amber-400/15 border border-amber-300/30 rounded-xl px-2.5 py-1.5 text-amber-200 font-semibold">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <div className="flex items-center gap-1.5 text-[11px] bg-amber-50 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800 rounded-xl px-2.5 py-1.5 text-amber-700 dark:text-amber-300 font-semibold">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
             <span>有 {overview.warrantySoonCount} 件装备将在 30 天内过保，建议提前检查/保养</span>
           </div>
         )}
@@ -472,21 +471,10 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                   className="w-full px-4 py-3 bg-slate-50/90 dark:bg-white/[0.03] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between gap-2 text-left"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`w-1 h-4 rounded-full shrink-0 ${
-                          item.status === 'active'
-                            ? 'bg-indigo-500'
-                            : item.status === 'sold'
-                              ? 'bg-emerald-500'
-                              : 'bg-slate-400'
-                        }`}
-                      />
-                      <span className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
-                        {item.name}
-                      </span>
+                    <div className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
+                      {item.name}
                     </div>
-                    <div className="flex items-center gap-1.5 flex-wrap mt-1 pl-3">
+                    <div className="flex items-center gap-1.5 flex-wrap mt-1">
                       <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300">
                         {item.categoryLabel}
                       </span>

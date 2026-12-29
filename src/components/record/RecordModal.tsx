@@ -433,7 +433,23 @@ export function RecordModal({
                 : '请选择分类'}
           </div>
           <div className="text-[11px] text-slate-400 mt-0.5">
-            {tab === 'refund' ? '退款将冲减该支出分类净支出' : '支持在底部键盘直接加减计算'}
+            {tab === 'refund'
+              ? '退款将冲减该支出分类净支出'
+              : editingTx && editingTx.source !== 'manual'
+                ? `来源：${
+                    editingTx.source === 'ai'
+                      ? 'AI 快记'
+                      : editingTx.source === 'wechat'
+                        ? '微信账单导入'
+                        : editingTx.source === 'alipay'
+                          ? '支付宝账单导入'
+                          : editingTx.source === 'jinsha'
+                            ? '鲸鲨账单导入'
+                            : editingTx.source === 'csv'
+                              ? 'CSV 导入'
+                              : editingTx.source
+                  }`
+                : '支持在底部键盘直接加减计算'}
           </div>
         </div>
         <div className={`text-3xl font-extrabold tracking-tight tabular-nums shrink-0 ${amountColor}`}>

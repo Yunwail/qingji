@@ -63,6 +63,7 @@ export function StatsPage({
   const [scope, setScope] = useState<'month' | 'year'>('month');
   const [metric, setMetric] = useState<'expense' | 'income'>('expense');
   const [levelMode, setLevelMode] = useState<'parent' | 'leaf'>('parent');
+  const [statsTab, setStatsTab] = useState<'breakdown' | 'calendar' | 'trend'>('breakdown');
 
   // 三级下钻状态（按 ID 保存，编辑账单后自动从最新 summary 实时刷新金额与列表）
   const [drillParentId, setDrillParentId] = useState<string | null>(null);
@@ -288,7 +289,7 @@ export function StatsPage({
       pieChart?.dispose();
       barChart?.dispose();
     };
-  }, [pieItems, trendPoints, metric, isDark]);
+  }, [pieItems, trendPoints, metric, isDark, statsTab]);
 
   // 下钻抽屉内：一级分类下的「二级分类占比饼状图」
   useEffect(() => {
@@ -453,8 +454,8 @@ export function StatsPage({
         </div>
       </div>
 
-      {/* 总览数字卡 + AI 财务分析对话入口 */}
-      <div className="surface-card rounded-[24px] p-5 space-y-4">
+      {/* 极简通透白卡 · 总览数字 + AI 分析入口 */}
+      <div className="hero-minimal rounded-[22px] p-5 space-y-4">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5">
@@ -479,9 +480,9 @@ export function StatsPage({
           <button
             type="button"
             onClick={() => onOpenAIAnalysis(scope, month)}
-            className="col-span-3 py-2.5 px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.99] transition"
+            className="col-span-3 py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.99] transition"
           >
-            <Sparkles className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600 shrink-0" />
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
             AI 财务分析对话
           </button>
           <button
@@ -495,178 +496,229 @@ export function StatsPage({
         </div>
       </div>
 
-      {/* 分类占比环形图 */}
-      <div className="surface-card rounded-[22px] p-4">
-        <div className="flex items-center justify-between mb-2.5">
-          <div className="flex items-center gap-2">
-            <span className={`w-1 h-4 rounded-full shrink-0 ${metric === 'expense' ? 'bg-rose-500' : 'bg-emerald-500'}`} />
-            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white">分类构成占比</div>
-          </div>
-          <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
-            <button
-              type="button"
-              onClick={() => setLevelMode('parent')}
-              className={`px-2 py-1 rounded-md transition ${
-                levelMode === 'parent'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-500'
-              }`}
-            >
-              一级大类
-            </button>
-            <button
-              type="button"
-              onClick={() => setLevelMode('leaf')}
-              className={`px-2 py-1 rounded-md transition ${
-                levelMode === 'leaf'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-500'
-              }`}
-            >
-              二级细项
-            </button>
-          </div>
-        </div>
-        {pieItems.length === 0 ? (
-          <div className="h-44 flex items-center justify-center text-xs text-slate-400">
-            当前周期暂无正向{metric === 'expense' ? '支出' : '收入'}数据
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="relative flex items-center justify-center">
-              <div ref={pieRef} className="w-full h-48" />
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-16">
-                <span className="text-[11px] text-slate-400">
-                  {levelMode === 'parent' ? '一级大类' : '二级细项'}
-                </span>
-                <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">
-                  {maskAmount(formatMoney(totalMetricCents), hideAmounts)}
-                </span>
+      {/* 3 段式清爽切换：构成 / 日历 / 趋势（告别超长瀑布流） */}
+      <div className="grid grid-cols-3 bg-slate-200/65 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold gap-1">
+        {([
+          { id: 'breakdown', label: '收支构成' },
+          { id: 'calendar', label: scope === 'month' ? '消费日历' : '月度柱图' },
+          { id: 'trend', label: '长期趋势' }
+        ] as const).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setStatsTab(t.id)}
+            className={`py-2 rounded-xl transition whitespace-nowrap ${
+              statsTab === t.id
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ==================== 视图 1：收支构成（环形图 + 分类排行 + 专项 #标签） ==================== */}
+      {statsTab === 'breakdown' && (
+        <>
+          <div className="surface-card rounded-[22px] p-4">
+            <div className="flex items-center justify-between mb-2.5">
+              <div className="text-[15px] font-extrabold text-slate-900 dark:text-white">分类构成占比</div>
+              <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setLevelMode('parent')}
+                  className={`px-2 py-1 rounded-md transition ${
+                    levelMode === 'parent'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  一级大类
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLevelMode('leaf')}
+                  className={`px-2 py-1 rounded-md transition ${
+                    levelMode === 'leaf'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  二级细项
+                </button>
               </div>
             </div>
-            {/* 完整不截断的双列自定义图例 */}
-            <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              {pieItems.slice(0, 10).map((item) => (
-                <button
-                  key={item.categoryId}
-                  type="button"
-                  onClick={() => handleClickRankItem(item)}
-                  className="flex items-center justify-between gap-1.5 text-left text-xs py-0.5 active:opacity-75"
-                >
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: item.color }}
-                    />
-                    <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
-                      {item.name}
+            {pieItems.length === 0 ? (
+              <div className="h-44 flex items-center justify-center text-xs text-slate-400">
+                当前周期暂无正向{metric === 'expense' ? '支出' : '收入'}数据
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="relative flex items-center justify-center">
+                  <div ref={pieRef} className="w-full h-48" />
+                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-16">
+                    <span className="text-[11px] text-slate-400">
+                      {levelMode === 'parent' ? '一级大类' : '二级细项'}
                     </span>
-                  </span>
-                  <span className="text-slate-500 dark:text-slate-400 font-semibold tabular-nums shrink-0">
-                    {item.piePercent}%
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 趋势柱状图 */}
-      <div className="surface-card rounded-[22px] p-4">
-        <div className="flex items-center gap-2 mb-2.5">
-          <span className={`w-1 h-4 rounded-full shrink-0 ${metric === 'expense' ? 'bg-rose-500' : 'bg-emerald-500'}`} />
-          <div className="text-[15px] font-extrabold text-slate-900 dark:text-white">
-            {scope === 'month' ? '每日' : '每月'}{metric === 'expense' ? '支出' : '收入'}趋势
-          </div>
-        </div>
-        <div ref={barRef} className="w-full h-52" />
-      </div>
-
-      {/* 分类排行榜 */}
-      <div className="surface-card rounded-[22px] p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className={`w-1 h-4 rounded-full shrink-0 ${metric === 'expense' ? 'bg-rose-500' : 'bg-emerald-500'}`} />
-            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
-              {levelMode === 'parent' ? '一级分类排行（点击看二级饼图）' : '二级分类排行（点击看明细）'}
-            </div>
-          </div>
-          <span className="text-[11px] font-semibold text-slate-400 shrink-0">已扣退款</span>
-        </div>
-
-        {listItems.length === 0 ? (
-          <div className="text-xs text-slate-400 py-6 text-center">暂无分类记录</div>
-        ) : (
-          <div className="space-y-3">
-            {listItems.map((item) => (
-              <button
-                key={item.categoryId}
-                type="button"
-                onClick={() => handleClickRankItem(item)}
-                className="w-full text-left space-y-1.5 active:opacity-80"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
-                      style={{ backgroundColor: `${item.color}18`, color: item.color }}
+                    <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">
+                      {maskAmount(formatMoney(totalMetricCents), hideAmounts)}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  {pieItems.slice(0, 10).map((item) => (
+                    <button
+                      key={item.categoryId}
+                      type="button"
+                      onClick={() => handleClickRankItem(item)}
+                      className="flex items-center justify-between gap-1.5 text-left text-xs py-0.5 active:opacity-75"
                     >
-                      <DynamicIcon name={item.icon} className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                        {item.parentName ? `${item.parentName} · ${item.name}` : item.name}
-                        {item.netCents < 0 && (
-                          <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
-                            净退款
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        {item.count} 笔{item.netCents > 0 ? ` · ${item.piePercent}%` : ''}
-                        {levelMode === 'parent' && item.children && item.children.length > 0
-                          ? ` · 含 ${item.children.slice(0, 3).map((c) => c.name).join('、')}${item.children.length > 3 ? '等' : ''}`
-                          : ''}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <span className="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                      {formatMoney(item.netCents)}
-                    </span>
-                    <ChevronRight className="w-4 h-4 text-slate-300" />
-                  </div>
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: item.color }}
+                        />
+                        <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
+                          {item.name}
+                        </span>
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400 font-semibold tabular-nums shrink-0">
+                        {item.piePercent}%
+                      </span>
+                    </button>
+                  ))}
                 </div>
-                <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${item.netCents > 0 ? Math.max(3, item.piePercent) : 0}%`,
-                      backgroundColor: item.color
-                    }}
-                  />
-                </div>
-              </button>
-            ))}
+              </div>
+            )}
           </div>
-        )}
-      </div>
 
-      {/* 月度消费日历 + 长期收支/净资产趋势 + 专项 #标签 汇总 */}
-      <StatsInsightsSection
-        scope={scope}
-        month={month}
-        isDark={isDark}
-        hideAmounts={hideAmounts}
-        allTransactions={transactions}
-        periodTransactions={periodTxs}
-        categories={categories}
-        accounts={accounts}
-        ledgerEntries={ledgerEntries}
-        onEditTransaction={onEditTransaction}
-        onOpenDebtDetail={onOpenDebtDetail}
-      />
+          <div className="surface-card rounded-[22px] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
+                {levelMode === 'parent' ? '一级分类排行（点击看二级饼图）' : '二级分类排行（点击看明细）'}
+              </div>
+              <span className="text-[11px] font-semibold text-slate-400 shrink-0">已扣退款</span>
+            </div>
+
+            {listItems.length === 0 ? (
+              <div className="text-xs text-slate-400 py-6 text-center">暂无分类记录</div>
+            ) : (
+              <div className="space-y-3">
+                {listItems.map((item) => (
+                  <button
+                    key={item.categoryId}
+                    type="button"
+                    onClick={() => handleClickRankItem(item)}
+                    className="w-full text-left space-y-1.5 active:opacity-80"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                          style={{ backgroundColor: `${item.color}14`, color: item.color }}
+                        >
+                          <DynamicIcon name={item.icon} className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                            {item.parentName ? `${item.parentName} · ${item.name}` : item.name}
+                            {item.netCents < 0 && (
+                              <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
+                                净退款
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {item.count} 笔{item.netCents > 0 ? ` · ${item.piePercent}%` : ''}
+                            {levelMode === 'parent' && item.children && item.children.length > 0
+                              ? ` · 含 ${item.children.slice(0, 3).map((c) => c.name).join('、')}${item.children.length > 3 ? '等' : ''}`
+                              : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                          {formatMoney(item.netCents)}
+                        </span>
+                        <ChevronRight className="w-4 h-4 text-slate-300" />
+                      </div>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${item.netCents > 0 ? Math.max(3, item.piePercent) : 0}%`,
+                          backgroundColor: item.color
+                        }}
+                      />
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <StatsInsightsSection
+            section="tags"
+            scope={scope}
+            month={month}
+            isDark={isDark}
+            hideAmounts={hideAmounts}
+            allTransactions={transactions}
+            periodTransactions={periodTxs}
+            categories={categories}
+            accounts={accounts}
+            ledgerEntries={ledgerEntries}
+            onEditTransaction={onEditTransaction}
+            onOpenDebtDetail={onOpenDebtDetail}
+          />
+        </>
+      )}
+
+      {/* ==================== 视图 2：消费日历 & 柱状图 ==================== */}
+      {statsTab === 'calendar' && (
+        <>
+          <StatsInsightsSection
+            section="calendar"
+            scope={scope}
+            month={month}
+            isDark={isDark}
+            hideAmounts={hideAmounts}
+            allTransactions={transactions}
+            periodTransactions={periodTxs}
+            categories={categories}
+            accounts={accounts}
+            ledgerEntries={ledgerEntries}
+            onEditTransaction={onEditTransaction}
+            onOpenDebtDetail={onOpenDebtDetail}
+          />
+          <div className="surface-card rounded-[22px] p-4">
+            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white mb-2.5">
+              {scope === 'month' ? '每日' : '每月'}{metric === 'expense' ? '支出' : '收入'}柱状分布
+            </div>
+            <div ref={barRef} className="w-full h-52" />
+          </div>
+        </>
+      )}
+
+      {/* ==================== 视图 3：长期收支对比 & 储蓄率 & 净资产曲线 ==================== */}
+      {statsTab === 'trend' && (
+        <StatsInsightsSection
+          section="trend"
+          scope={scope}
+          month={month}
+          isDark={isDark}
+          hideAmounts={hideAmounts}
+          allTransactions={transactions}
+          periodTransactions={periodTxs}
+          categories={categories}
+          accounts={accounts}
+          ledgerEntries={ledgerEntries}
+          onEditTransaction={onEditTransaction}
+          onOpenDebtDetail={onOpenDebtDetail}
+        />
+      )}
 
       {/* ---------- 二级占比饼图 & 三级详细账单下钻抽屉 ---------- */}
       {isDrillOpen && (

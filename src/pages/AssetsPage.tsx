@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Archive, ArrowRightLeft, ChevronDown, ChevronUp, Plus, Sliders, X } from 'lucide-react';
+import { Archive, ArrowRightLeft, ChevronDown, ChevronRight, ChevronUp, Plus, Sliders, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../db/database';
 import type { Account, AccountSubType, AccountType, Transaction } from '../types';
@@ -91,9 +91,11 @@ export function AssetsPage({
 
   const [showArchived, setShowArchived] = useState(false);
   const [showCreateAcc, setShowCreateAcc] = useState(false);
+  const [actionAccount, setActionAccount] = useState<Account | null>(null);
   const [calibratingAcc, setCalibratingAcc] = useState<Account | null>(null);
 
   useModalBackHandler(showCreateAcc, () => setShowCreateAcc(false), 'acc_create');
+  useModalBackHandler(Boolean(actionAccount), () => setActionAccount(null), 'acc_action');
   useModalBackHandler(Boolean(calibratingAcc), () => setCalibratingAcc(null), 'acc_calibrate');
 
   // 新建账户表单
@@ -181,8 +183,8 @@ export function AssetsPage({
 
   return (
     <div className="px-4 pt-3 pb-24 space-y-4">
-      {/* 顶部四页签切换：账户 / 借贷 / 报销 / 消耗品 */}
-      <div className="grid grid-cols-4 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold gap-1">
+      {/* 顶部四页签切换：极简纯灰白，告别彩色角标噪点 */}
+      <div className="grid grid-cols-4 bg-slate-200/65 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold gap-1">
         <button
           type="button"
           onClick={() => onChangeSubTab('accounts')}
@@ -197,7 +199,7 @@ export function AssetsPage({
         <button
           type="button"
           onClick={() => onChangeSubTab('debts')}
-          className={`py-2 rounded-xl transition flex items-center justify-center gap-0.5 whitespace-nowrap ${
+          className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
             activeSubTab === 'debts'
               ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
               : 'text-slate-500'
@@ -205,15 +207,13 @@ export function AssetsPage({
         >
           借贷
           {activeDebtCount > 0 && (
-            <span className="px-1 py-0.2 rounded-full text-[9px] bg-emerald-500 text-white">
-              {activeDebtCount}
-            </span>
+            <span className="text-[10px] font-semibold opacity-60 tabular-nums">{activeDebtCount}</span>
           )}
         </button>
         <button
           type="button"
           onClick={() => onChangeSubTab('reimburse')}
-          className={`py-2 rounded-xl transition flex items-center justify-center gap-0.5 whitespace-nowrap ${
+          className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
             activeSubTab === 'reimburse'
               ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
               : 'text-slate-500'
@@ -221,15 +221,13 @@ export function AssetsPage({
         >
           报销
           {pendingReimburseCount > 0 && (
-            <span className="px-1 py-0.2 rounded-full text-[9px] bg-teal-500 text-white">
-              {pendingReimburseCount}
-            </span>
+            <span className="text-[10px] font-semibold opacity-60 tabular-nums">{pendingReimburseCount}</span>
           )}
         </button>
         <button
           type="button"
           onClick={() => onChangeSubTab('items')}
-          className={`py-2 rounded-xl transition flex items-center justify-center gap-0.5 whitespace-nowrap ${
+          className={`py-2 rounded-xl transition flex items-center justify-center gap-1 whitespace-nowrap ${
             activeSubTab === 'items'
               ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
               : 'text-slate-500'
@@ -237,9 +235,7 @@ export function AssetsPage({
         >
           物品
           {totalActiveItemsCount > 0 && (
-            <span className="px-1 py-0.2 rounded-full text-[9px] bg-indigo-500 text-white">
-              {totalActiveItemsCount}
-            </span>
+            <span className="text-[10px] font-semibold opacity-60 tabular-nums">{totalActiveItemsCount}</span>
           )}
         </button>
       </div>
@@ -265,50 +261,34 @@ export function AssetsPage({
         />
       ) : activeSubTab === 'items' ? (
         <div className="space-y-3.5">
-          {/* 二级双胶囊切换：装备资产（耐用品） vs 消耗品 */}
+          {/* 二级双胶囊切换：装备资产 vs 消耗品 */}
           <div className="grid grid-cols-2 surface-card p-1 rounded-2xl gap-1">
             <button
               type="button"
               onClick={() => setItemsSubView('gear')}
-              className={`py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 ${
+              className={`py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
                 itemsSubView === 'gear'
-                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                  ? 'bg-emerald-500 text-white shadow-sm'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               装备资产
               {activeGearCount > 0 && (
-                <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                    itemsSubView === 'gear'
-                      ? 'bg-white/20 dark:bg-black/10 text-white dark:text-slate-900'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
-                  }`}
-                >
-                  {activeGearCount}
-                </span>
+                <span className="text-[10px] opacity-80 tabular-nums">{activeGearCount}</span>
               )}
             </button>
             <button
               type="button"
               onClick={() => setItemsSubView('consumables')}
-              className={`py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 ${
+              className={`py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
                 itemsSubView === 'consumables'
-                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                  ? 'bg-emerald-500 text-white shadow-sm'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               消耗品
               {inUseConsumableCount > 0 && (
-                <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                    itemsSubView === 'consumables'
-                      ? 'bg-white/20 dark:bg-black/10 text-white dark:text-slate-900'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
-                  }`}
-                >
-                  {inUseConsumableCount}
-                </span>
+                <span className="text-[10px] opacity-80 tabular-nums">{inUseConsumableCount}</span>
               )}
             </button>
           </div>
@@ -329,18 +309,17 @@ export function AssetsPage({
         </div>
       ) : (
         <div className="space-y-4">
-          {/* 净资产恒等看板：净资产 === 总资产 - 总负债 */}
-          <div className="hero-obsidian hero-glow-sky rounded-[26px] text-white p-5 space-y-4">
-            <div className="relative z-10 flex items-start justify-between gap-2">
+          {/* 极简通透白卡 · 净资产总览 */}
+          <div className="hero-minimal rounded-[22px] p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
-                  <span className="text-xs font-medium text-white/60">
-                    净资产{includeDebts ? '（含借贷应收应付）' : '（仅账户）'}
+                  <span className="text-xs font-medium text-slate-400">
+                    净资产{includeDebts ? '（含借贷）' : '（仅账户）'}
                   </span>
-                  <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
+                  <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onLight" />
                 </div>
-                <div className="text-[34px] leading-tight font-extrabold mt-1.5">
+                <div className="text-[34px] leading-tight font-extrabold text-slate-900 dark:text-white mt-1">
                   <MoneyDisplay cents={netWorth.netWorthCents} hidden={hideAmounts} />
                 </div>
               </div>
@@ -348,7 +327,7 @@ export function AssetsPage({
                 <button
                   type="button"
                   onClick={onOpenTransfer}
-                  className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold flex items-center gap-1"
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1"
                 >
                   <ArrowRightLeft className="w-3.5 h-3.5" />
                   转账
@@ -356,7 +335,7 @@ export function AssetsPage({
                 <button
                   type="button"
                   onClick={() => setShowCreateAcc(true)}
-                  className="px-2.5 py-1.5 rounded-xl bg-white text-slate-900 hover:bg-white/90 text-xs font-bold flex items-center gap-1"
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   账户
@@ -364,103 +343,93 @@ export function AssetsPage({
               </div>
             </div>
 
-            <div className="relative z-10 grid grid-cols-2 gap-3 pt-3.5 border-t border-white/10">
+            <div className="grid grid-cols-2 gap-3 pt-3.5 border-t border-slate-100 dark:border-slate-800">
               <div>
-                <div className="text-[11px] text-white/50">总资产</div>
-                <div className="text-base font-bold text-emerald-400 mt-0.5">
+                <div className="text-[11px] text-slate-400">总资产</div>
+                <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
                   <MoneyDisplay cents={netWorth.totalAssetsCents} hidden={hideAmounts} />
                 </div>
               </div>
               <div>
-                <div className="text-[11px] text-white/50">总负债</div>
-                <div className="text-base font-bold text-rose-400 mt-0.5">
+                <div className="text-[11px] text-slate-400">总负债</div>
+                <div className="text-base font-bold text-rose-500 mt-0.5">
                   <MoneyDisplay cents={netWorth.totalLiabilitiesCents} hidden={hideAmounts} />
                 </div>
               </div>
             </div>
           </div>
 
-          {/* 账户列表 */}
-          <div className="space-y-2.5">
-            {activeAccounts.map((acc) => {
-              const bal = netWorth.accountBalances.get(acc.id) ?? acc.initialBalanceCents;
-              return (
-                <div
-                  key={acc.id}
-                  className="surface-card rounded-[20px] p-4 flex items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0"
-                      style={{ backgroundColor: `${acc.color}18`, color: acc.color }}
-                    >
-                      <DynamicIcon name={acc.icon} className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                        <span className="truncate">{acc.name}</span>
-                        {acc.type === 'liability' && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950 text-rose-500">
-                            负债
-                          </span>
-                        )}
-                        {!acc.includeInNetWorth && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-400">
-                            不计净资产
-                          </span>
+          {/* 合并为一张整洁的账户清单卡（点击某行弹出校准/转账/归档操作，告别每行重复刷屏按钮） */}
+          <div className="surface-card rounded-[22px] overflow-hidden">
+            <div className="px-4 py-3 bg-slate-50/80 dark:bg-white/[0.025] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between">
+              <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                我的账户
+              </span>
+              <span className="text-xs text-slate-400">共 {activeAccounts.length} 个 · 点击校准或管理</span>
+            </div>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {activeAccounts.map((acc) => {
+                const bal = netWorth.accountBalances.get(acc.id) ?? acc.initialBalanceCents;
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() => setActionAccount(acc)}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-slate-50 dark:active:bg-slate-800/60 transition"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: `${acc.color}14`, color: acc.color }}
+                      >
+                        <DynamicIcon name={acc.icon} className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <span className="truncate">{acc.name}</span>
+                          {acc.type === 'liability' && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950 text-rose-500">
+                              负债
+                            </span>
+                          )}
+                          {!acc.includeInNetWorth && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-400">
+                              不计净资产
+                            </span>
+                          )}
+                        </div>
+                        {acc.type === 'liability' && bal < 0 && (
+                          <div className="text-[11px] text-rose-400 mt-0.5">待还欠款</div>
                         )}
                       </div>
-                      <div className="flex items-center gap-2 mt-1">
-                        <button
-                          type="button"
-                          onClick={() => openCalibrate(acc)}
-                          className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-0.5"
-                        >
-                          <Sliders className="w-3 h-3" />
-                          校准余额
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void toggleArchiveAccount(acc)}
-                          className="text-[11px] text-slate-400 hover:text-slate-600 flex items-center gap-0.5"
-                        >
-                          <Archive className="w-3 h-3" />
-                          归档
-                        </button>
-                      </div>
                     </div>
-                  </div>
 
-                  <div className="text-right shrink-0">
-                    {acc.type === 'liability' && bal < 0 && (
-                      <div className="text-[10px] text-rose-400">待还欠款</div>
-                    )}
-                    <div
-                      className={`text-base font-bold tabular-nums ${
-                        bal < 0 ? 'text-rose-500' : 'text-slate-900 dark:text-white'
-                      }`}
-                    >
-                      {maskAmount(formatMoney(bal), hideAmounts)}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`text-[15px] font-bold tabular-nums ${
+                          bal < 0 ? 'text-rose-500' : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {maskAmount(formatMoney(bal), hideAmounts)}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600" />
                     </div>
-                  </div>
-                </div>
-              );
-            })}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* 可折叠的已归档账户分组 */}
           {archivedAccounts.length > 0 && (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden">
+            <div className="surface-card rounded-[20px] overflow-hidden">
               <button
                 type="button"
                 onClick={() => setShowArchived((v) => !v)}
-                className="w-full px-4 py-3 bg-slate-100/80 dark:bg-slate-800/80 flex items-center justify-between text-sm font-extrabold text-slate-800 dark:text-slate-100"
+                className="w-full px-4 py-3 flex items-center justify-between text-xs font-bold text-slate-500"
               >
-                <span className="flex items-center gap-2">
-                  <span className="w-1 h-4 rounded-full bg-slate-400 shrink-0" />
-                  已归档账户（{archivedAccounts.length}）
-                </span>
-                {showArchived ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+                <span>已归档账户（{archivedAccounts.length}）</span>
+                {showArchived ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
               </button>
               {showArchived && (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
@@ -488,6 +457,82 @@ export function AssetsPage({
           )}
         </div>
       )}
+
+      {/* 点击账户弹出的轻量操作抽屉 */}
+      {actionAccount && (() => {
+        const bal = netWorth.accountBalances.get(actionAccount.id) ?? actionAccount.initialBalanceCents;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center"
+            onClick={() => setActionAccount(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-3 animate-sheet-up"
+            >
+              <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: `${actionAccount.color}14`, color: actionAccount.color }}
+                  >
+                    <DynamicIcon name={actionAccount.icon} className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                      {actionAccount.name}
+                    </div>
+                    <div className="text-xs text-slate-400 tabular-nums">
+                      当前余额 {maskAmount(formatMoney(bal), hideAmounts)}
+                    </div>
+                  </div>
+                </div>
+                <button type="button" onClick={() => setActionAccount(null)} className="p-1 text-slate-400">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = actionAccount;
+                    setActionAccount(null);
+                    openCalibrate(target);
+                  }}
+                  className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-bold flex items-center gap-2.5 active:scale-[0.99] transition"
+                >
+                  <Sliders className="w-4 h-4 text-emerald-500" />
+                  校准余额
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionAccount(null);
+                    onOpenTransfer();
+                  }}
+                  className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-bold flex items-center gap-2.5 active:scale-[0.99] transition"
+                >
+                  <ArrowRightLeft className="w-4 h-4 text-slate-500" />
+                  账户间转账
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const target = actionAccount;
+                    setActionAccount(null);
+                    await toggleArchiveAccount(target);
+                  }}
+                  className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 text-rose-500 text-sm font-bold flex items-center gap-2.5 active:scale-[0.99] transition"
+                >
+                  <Archive className="w-4 h-4" />
+                  归档该账户（保留历史流水）
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 新建账户弹窗 */}
       {showCreateAcc && (

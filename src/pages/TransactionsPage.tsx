@@ -26,16 +26,6 @@ interface TransactionsPageProps {
   onOpenBudgetSettings: () => void;
 }
 
-const SOURCE_BADGES: Record<string, string> = {
-  ai: 'AI',
-  wechat: '微信',
-  alipay: '支付宝',
-  jinsha: '鲸鲨',
-  csv: 'CSV',
-  debt: '借贷',
-  system: '校准'
-};
-
 export function TransactionsPage({
   month,
   onChangeMonth,
@@ -282,7 +272,7 @@ export function TransactionsPage({
             onClick={() => setShowFilters((v) => !v)}
             className={`p-2.5 rounded-2xl transition ${
               showFilters || keyword || filterAccountId || filterType
-                ? 'bg-slate-900 dark:bg-emerald-500 text-white shadow-sm'
+                ? 'bg-emerald-500 text-white shadow-sm'
                 : 'surface-card text-slate-600 dark:text-slate-300'
             }`}
             aria-label="搜索与筛选"
@@ -292,31 +282,28 @@ export function TransactionsPage({
         </div>
       </div>
 
-      {/* Apple / Sure 哑光黑曜石月度总览卡片 */}
-      <div className="hero-obsidian hero-glow-emerald rounded-[26px] text-white p-5 space-y-4">
-        <div className="relative z-10">
+      {/* 极简通透白卡 · 月度总览 */}
+      <div className="hero-minimal rounded-[22px] p-5 space-y-4">
+        <div>
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-white/60">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              本月净支出
-            </div>
-            <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
+            <span className="text-xs font-medium text-slate-400">本月净支出</span>
+            <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onLight" />
           </div>
-          <div className="text-[34px] leading-tight font-extrabold text-white mt-1.5">
+          <div className="text-[34px] leading-tight font-extrabold text-slate-900 dark:text-white mt-1">
             <MoneyDisplay cents={summary.netExpenseCents} hidden={hideAmounts} />
           </div>
         </div>
 
-        <div className="relative z-10 grid grid-cols-2 gap-4 pt-3.5 border-t border-white/10">
+        <div className="grid grid-cols-2 gap-4 pt-3.5 border-t border-slate-100 dark:border-slate-800">
           <div>
-            <div className="text-[11px] font-medium text-white/50">本月收入</div>
-            <div className="text-base font-bold text-emerald-400 mt-0.5">
+            <div className="text-[11px] font-medium text-slate-400">本月收入</div>
+            <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
               <MoneyDisplay cents={summary.netIncomeCents} hidden={hideAmounts} />
             </div>
           </div>
           <div>
-            <div className="text-[11px] font-medium text-white/50">本月结余</div>
-            <div className="text-base font-bold text-white mt-0.5">
+            <div className="text-[11px] font-medium text-slate-400">本月结余</div>
+            <div className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
               <MoneyDisplay cents={summary.balanceCents} hidden={hideAmounts} showSign />
             </div>
           </div>
@@ -327,19 +314,19 @@ export function TransactionsPage({
           <button
             type="button"
             onClick={onOpenBudgetSettings}
-            className="relative z-10 w-full text-left bg-white/[0.06] hover:bg-white/[0.09] rounded-2xl p-3 space-y-1.5 active:scale-[0.99] transition border border-white/[0.06]"
+            className="w-full text-left bg-slate-50 dark:bg-slate-800/70 rounded-xl p-3 space-y-1.5 active:scale-[0.99] transition"
           >
             <div className="flex items-center justify-between text-xs">
-              <span className="text-white/70 font-medium">
+              <span className="text-slate-500 dark:text-slate-400 font-medium">
                 月总预算 {maskAmount(formatMoney(budgetProgress.total.budgetCents, { compact: true }), hideAmounts)}
               </span>
               <span
                 className={`font-bold ${
                   budgetProgress.total.status === 'exceeded'
-                    ? 'text-rose-400'
+                    ? 'text-rose-500'
                     : budgetProgress.total.status === 'warning'
-                      ? 'text-amber-300'
-                      : 'text-emerald-400'
+                      ? 'text-amber-500'
+                      : 'text-emerald-600 dark:text-emerald-400'
                 }`}
               >
                 {budgetProgress.total.status === 'exceeded'
@@ -347,14 +334,14 @@ export function TransactionsPage({
                   : `剩余 ${maskAmount(formatMoney(budgetProgress.total.remainingCents), hideAmounts)}`}
               </span>
             </div>
-            <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+            <div className="h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-700 overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all ${
                   budgetProgress.total.status === 'exceeded'
-                    ? 'bg-rose-400'
+                    ? 'bg-rose-500'
                     : budgetProgress.total.status === 'warning'
                       ? 'bg-amber-400'
-                      : 'bg-emerald-400'
+                      : 'bg-emerald-500'
                 }`}
                 style={{ width: `${budgetProgress.total.barPercent}%` }}
               />
@@ -364,34 +351,33 @@ export function TransactionsPage({
           <button
             type="button"
             onClick={onOpenBudgetSettings}
-            className="relative z-10 text-xs text-white/55 hover:text-white/85 transition underline underline-offset-4"
+            className="text-xs font-medium text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition"
           >
-            + 设置本月预算，实时掌控花销进度
+            + 设置本月预算
           </button>
         )}
       </div>
 
-      {/* 待报销提醒条（存在未报销账单时自动展示，点击直达待报销专页） */}
+      {/* 极简轻量化单行待报销提醒条 */}
       {pendingReimburseStats.count > 0 && (
         <button
           type="button"
           onClick={onOpenReimburseTab}
-          className="w-full px-4 py-3 rounded-2xl bg-teal-50 dark:bg-teal-950/50 border border-teal-200/80 dark:border-teal-800 flex items-center justify-between text-left active:scale-[0.99] transition"
+          className="w-full px-3.5 py-2.5 surface-card rounded-2xl flex items-center justify-between gap-2 text-left active:scale-[0.99] transition"
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-teal-500 text-white flex items-center justify-center shrink-0">
-              <Receipt className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-teal-900 dark:text-teal-100">
-                待报销垫付（{pendingReimburseStats.count} 笔未报销）
-              </div>
-              <div className="text-[11px] text-teal-600 dark:text-teal-300">
-                合计 {maskAmount(formatMoney(pendingReimburseStats.totalCents), hideAmounts)} · 点击单独查看与核销
-              </div>
-            </div>
+          <div className="flex items-center gap-2 min-w-0">
+            <Receipt className="w-4 h-4 text-emerald-500 shrink-0" />
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate">
+              待报销 {pendingReimburseStats.count} 笔 ·{' '}
+              <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+                {maskAmount(formatMoney(pendingReimburseStats.totalCents), hideAmounts)}
+              </span>
+            </span>
           </div>
-          <ChevronRight className="w-4 h-4 text-teal-500 shrink-0" />
+          <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-0.5 shrink-0">
+            去处理
+            <ChevronRight className="w-3.5 h-3.5" />
+          </span>
         </button>
       )}
 
@@ -529,21 +515,17 @@ export function TransactionsPage({
         </div>
       ) : sortBy === 'amount_desc' || sortBy === 'amount_asc' ? (
         <div className="surface-card rounded-[22px] overflow-hidden">
-          <div className="px-4 py-3 bg-slate-50/90 dark:bg-white/[0.03] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-1 h-4 rounded-full bg-emerald-500 shrink-0" />
-              <span className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
-                {sortBy === 'amount_desc' ? '按金额从大到小排序' : '按金额从小到大排序'}
-              </span>
-            </div>
-            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 shrink-0 tabular-nums">
+          <div className="px-4 py-3 bg-slate-50/80 dark:bg-white/[0.025] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between gap-2">
+            <span className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
+              {sortBy === 'amount_desc' ? '按金额从大到小' : '按金额从小到大'}
+            </span>
+            <span className="text-xs font-semibold text-slate-400 shrink-0 tabular-nums">
               共 {filteredTxs.length} 笔
             </span>
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {filteredTxs.map((tx) => {
               const meta = renderTxMeta(tx);
-              const badge = SOURCE_BADGES[tx.source];
               return (
                 <button
                   key={tx.id}
@@ -553,27 +535,20 @@ export function TransactionsPage({
                 >
                   <div
                     className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
-                    style={{ backgroundColor: `${meta.color}18`, color: meta.color }}
+                    style={{ backgroundColor: `${meta.color}14`, color: meta.color }}
                   >
                     <DynamicIcon name={meta.icon} className="w-5 h-5" />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {meta.title}
-                      </span>
-                      {badge && (
-                        <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-                          {badge}
-                        </span>
-                      )}
+                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {meta.title}
                     </div>
                     <div className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1 flex-wrap">
                       <span>{tx.date} · {meta.subtitle}</span>
                       {(tx.tags ?? []).map((t) => (
                         <span
                           key={t}
-                          className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold"
+                          className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold"
                         >
                           #{t}
                         </span>
@@ -595,29 +570,22 @@ export function TransactionsPage({
               key={group.date}
               className="surface-card rounded-[22px] overflow-hidden"
             >
-              <div className="px-4 py-3 bg-slate-50/90 dark:bg-white/[0.03] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="w-1 h-4 rounded-full bg-emerald-500 shrink-0" />
-                  <span className="text-[15px] font-extrabold text-slate-900 dark:text-white tracking-tight whitespace-nowrap">
-                    {formatFriendlyDate(group.date)}
-                  </span>
-                </div>
+              <div className="px-4 py-3 bg-slate-50/80 dark:bg-white/[0.025] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between gap-2">
+                <span className="text-[15px] font-extrabold text-slate-900 dark:text-white tracking-tight whitespace-nowrap">
+                  {formatFriendlyDate(group.date)}
+                </span>
                 <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 tabular-nums">
                   {group.dayIncomeCents !== 0 && (
-                    <span className="inline-flex items-center gap-1">
-                      <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 leading-none">
-                        收
-                      </span>
+                    <span className="inline-flex items-baseline gap-1">
+                      <span className="text-[11px] font-semibold text-emerald-600/80 dark:text-emerald-400/80">收</span>
                       <span className="text-[15px] font-extrabold text-emerald-600 dark:text-emerald-400">
                         {formatMoney(group.dayIncomeCents)}
                       </span>
                     </span>
                   )}
                   {group.dayExpenseCents !== 0 && (
-                    <span className="inline-flex items-center gap-1">
-                      <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/60 text-rose-600 dark:text-rose-300 leading-none">
-                        支
-                      </span>
+                    <span className="inline-flex items-baseline gap-1">
+                      <span className="text-[11px] font-semibold text-rose-500/80 dark:text-rose-400/80">支</span>
                       <span className="text-[15px] font-extrabold text-rose-600 dark:text-rose-400">
                         {formatMoney(group.dayExpenseCents)}
                       </span>
@@ -629,7 +597,6 @@ export function TransactionsPage({
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {group.items.map((tx) => {
                   const meta = renderTxMeta(tx);
-                  const badge = SOURCE_BADGES[tx.source];
                   return (
                     <button
                       key={tx.id}
@@ -639,20 +606,13 @@ export function TransactionsPage({
                     >
                       <div
                         className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
-                        style={{ backgroundColor: `${meta.color}18`, color: meta.color }}
+                        style={{ backgroundColor: `${meta.color}14`, color: meta.color }}
                       >
                         <DynamicIcon name={meta.icon} className="w-5 h-5" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {meta.title}
-                          </span>
-                          {badge && (
-                            <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-                              {badge}
-                            </span>
-                          )}
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {meta.title}
                         </div>
                         <div className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1 flex-wrap">
                           <span>
@@ -662,7 +622,7 @@ export function TransactionsPage({
                           {(tx.tags ?? []).map((t) => (
                             <span
                               key={t}
-                              className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold"
+                              className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold"
                             >
                               #{t}
                             </span>
@@ -681,14 +641,14 @@ export function TransactionsPage({
         </div>
       )}
 
-      {/* 右下角轻盈毛玻璃 AI 快记胶囊 */}
+      {/* 右下角清晰悬浮 AI 快记胶囊（修复此前无效透明度类导致隐身的 Bug） */}
       <button
         type="button"
         onClick={onOpenAI}
-        className="fixed right-4 bottom-20 z-30 h-11 px-3.5 rounded-full bg-slate-900/92 dark:bg-white/95 backdrop-blur-md text-white dark:text-slate-900 shadow-lg shadow-black/15 border border-white/10 dark:border-black/10 flex items-center gap-1.5 active:scale-95 transition"
+        className="fixed right-4 bottom-20 z-30 h-11 px-4 rounded-full bg-slate-900 dark:bg-emerald-500 text-white shadow-lg shadow-black/20 dark:shadow-emerald-500/25 flex items-center gap-1.5 active:scale-95 transition"
         aria-label="AI 识别快记"
       >
-        <Sparkles className="w-4 h-4 text-emerald-400 dark:text-emerald-600" />
+        <Sparkles className="w-4 h-4 text-emerald-400 dark:text-white" />
         <span className="text-xs font-bold">AI 快记</span>
       </button>
     </div>

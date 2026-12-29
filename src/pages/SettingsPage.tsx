@@ -18,6 +18,7 @@ import {
   Moon,
   Package,
   PieChart,
+  RefreshCw,
   ShieldAlert,
   Smartphone,
   Sparkles,
@@ -80,6 +81,7 @@ interface SettingsPageProps {
   onOpenFixedPlans: () => void;
   onOpenConsumables: () => void;
   onThemeChange: (theme: ThemeMode) => void;
+  onCheckAppUpdate?: () => void | Promise<void>;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
@@ -96,6 +98,7 @@ export function SettingsPage({
   onOpenFixedPlans,
   onOpenConsumables,
   onThemeChange,
+  onCheckAppUpdate,
   onToast
 }: SettingsPageProps) {
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
@@ -729,6 +732,25 @@ export function SettingsPage({
           </div>
           <ChevronRight className="w-4 h-4 text-slate-400" />
         </button>
+
+        {onCheckAppUpdate && (
+          <button
+            type="button"
+            onClick={() => void onCheckAppUpdate()}
+            className="w-full pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-left"
+          >
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <RefreshCw className="w-4 h-4 text-emerald-500" />
+                检查并强制刷新至最新版
+              </div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                仅清理旧页面缓存并重拉新版，绝不删除本机账本与健康数据
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+          </button>
+        )}
       </div>
 
       {/* ---------- 预算管理抽屉 ---------- */}

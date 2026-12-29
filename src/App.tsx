@@ -184,11 +184,73 @@ export default function App() {
     };
   }, [ready, flushAutoCloudBackup]);
 
-  // PWA prompt 模式：发现新版本时柔和提示，绝不在记账途中静默刷新
+  // PWA prompt 模式：发现新版本时柔和提示，绝不在记账途中静默刷新；并在切回前台/联网时主动检查新版本
+  const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker
-  } = useRegisterSW();
+  } = useRegisterSW({
+    onRegisteredSW(_swUrl, registration) {
+      swRegRef.current = registration ?? null;
+      if (registration) {
+        void registration.update().catch(() => {});
+      }
+    }
+  });
+
+  useEffect(() => {
+    const checkSwUpdate = () => {
+      if (document.visibilityState === 'visible' && swRegRef.current) {
+        void swRegRef.current.update().catch(() => {});
+      }
+    };
+    const handleFocus = () => {
+      if (swRegRef.current) {
+        void swRegRef.current.update().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', checkSwUpdate);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', checkSwUpdate);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleFocus);
+    };
+  }, []);
+
+  /** 安全强制拉取最新前端页面（仅清理静态资源缓存与旧 Service Worker，绝不动 IndexedDB 本地数据） */
+  const handleForceCheckUpdate = useCallback(async () => {
+    try {
+      if (needRefresh) {
+        await updateServiceWorker(true);
+        return;
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        for (const reg of regs) {
+          await reg.update().catch(() => {});
+          if (reg.waiting) {
+            await updateServiceWorker(true);
+            return;
+          }
+        }
+        // 若受 GitHub Pages 10 分钟 HTTP 缓存影响尚未触发 waiting，注销旧 SW + 清静态缓存后强制重载（IndexedDB 100% 保留）
+        for (const reg of regs) {
+          await reg.unregister();
+        }
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('_r', String(Date.now()));
+      window.location.replace(nextUrl.toString());
+    } catch {
+      window.location.reload();
+    }
+  }, [needRefresh, updateServiceWorker]);
 
   const showToast = useCallback(
     (message: string, variant: 'success' | 'error' | 'info' = 'info', undoSnapshot?: TransactionSnapshot) => {
@@ -296,9 +358,9 @@ export default function App() {
         {/* 顶部安全区占位 */}
         <div className="safe-pt" />
 
-        {/* PWA 新版本手动更新提示条 */}
+        {/* PWA 新版本手动更新提示条（固定悬浮顶栏，绝不漏看） */}
         {needRefresh && (
-          <div className="mx-4 mt-2 px-3.5 py-2.5 rounded-2xl bg-slate-900 dark:bg-emerald-600 text-white text-xs flex items-center justify-between gap-2 shadow-md">
+          <div className="sticky top-2 z-50 mx-4 mt-2 px-3.5 py-2.5 rounded-2xl bg-slate-900 dark:bg-emerald-600 text-white text-xs flex items-center justify-between gap-2 shadow-lg">
             <span className="flex items-center gap-1.5">
               <RefreshCw className="w-3.5 h-3.5" />
               发现新版本，建议刷新以获得最新体验
@@ -420,6 +482,7 @@ export default function App() {
                   setAssetsSubTab('items');
                 }}
                 onThemeChange={setThemeMode}
+                onCheckAppUpdate={handleForceCheckUpdate}
                 onToast={(m, v) => showToast(m, v)}
               />
             </div>

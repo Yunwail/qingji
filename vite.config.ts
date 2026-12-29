@@ -46,6 +46,7 @@ export default defineConfig({
       workbox: {
         // 仅缓存静态资源，不缓存第三方 AI 接口响应或敏感网络请求
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        cleanupOutdatedCaches: true,
         runtimeCaching: []
       }
     })

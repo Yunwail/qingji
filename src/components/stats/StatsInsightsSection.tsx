@@ -9,7 +9,7 @@ import {
   getEffectiveExpenseCents,
   getEffectiveIncomeCents
 } from '../../services/statsService';
-import { formatCategoryDisplayName } from '../../services/catalogService';
+import { formatCategoryDisplayName, sortDailyTransactionsByCategory } from '../../services/catalogService';
 import { formatFriendlyDate } from '../../utils/date';
 import { centsToYuanString, formatMoney } from '../../utils/money';
 import { maskAmount } from '../common/PrivacyEyeButton';
@@ -74,10 +74,9 @@ export function StatsInsightsSection({
 
   const selectedDayTxs = useMemo(() => {
     if (!selectedDay) return [];
-    return allTransactions
-      .filter((tx) => tx.date === selectedDay)
-      .sort((a, b) => (b.time ?? '').localeCompare(a.time ?? '') || b.createdAt - a.createdAt);
-  }, [allTransactions, selectedDay]);
+    const dayList = allTransactions.filter((tx) => tx.date === selectedDay);
+    return sortDailyTransactionsByCategory(dayList, catMap, 'desc');
+  }, [allTransactions, selectedDay, catMap]);
 
   const selectedDaySummary = useMemo(() => {
     let exp = 0;

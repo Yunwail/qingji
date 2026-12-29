@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ensureDatabaseInitialized, QingJiDB } from '../db/database';
 import { createTransaction, normalizeTransactionTags } from './ledgerService';
+import { sortDailyTransactionsByCategory } from './catalogService';
 import {
   computeMonthlyCalendarStats,
   computeMultiMonthComparison,
@@ -164,5 +165,75 @@ describe('statsService 进阶分析（标签汇总、消费日历、多月收支
     const nw = computeNetWorthTrend('2026-12', 3, accs, entries);
     expect(nw.points.map((p) => p.netWorthCents)).toEqual([600000, 1400000, 1400000]);
     expect(nw.deltaCents).toBe(800000);
+  });
+
+  it('每日明细卡片内严格按「大分类 → 小分类」聚集排序', async () => {
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 1800,
+        categoryId: 'cat_s_fun_drink', // 吃喝玩乐 · 奶茶咖啡
+        accountId: 'acc_wechat',
+        date: '2026-12-28',
+        time: '09:00',
+        note: '美式咖啡'
+      },
+      testDb
+    );
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 2500,
+        categoryId: 'cat_s_daily_meals', // 日常支出 · 三餐
+        accountId: 'acc_wechat',
+        date: '2026-12-28',
+        time: '12:00',
+        note: '午饭'
+      },
+      testDb
+    );
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 3200,
+        categoryId: 'cat_s_fun_snack', // 吃喝玩乐 · 零食甜品
+        accountId: 'acc_alipay',
+        date: '2026-12-28',
+        time: '15:00',
+        note: '蛋糕'
+      },
+      testDb
+    );
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 1500,
+        categoryId: 'cat_s_daily_meals', // 日常支出 · 三餐
+        accountId: 'acc_wechat',
+        date: '2026-12-28',
+        time: '18:30',
+        note: '晚饭'
+      },
+      testDb
+    );
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 500,
+        categoryId: 'cat_s_daily_transit', // 日常支出 · 公共交通
+        accountId: 'acc_wechat',
+        date: '2026-12-28',
+        time: '19:30',
+        note: '地铁'
+      },
+      testDb
+    );
+
+    const [txs, cats] = await Promise.all([testDb.transactions.toArray(), testDb.categories.toArray()]);
+    const catMap = new Map(cats.map((c) => [c.id, c]));
+    const sorted = sortDailyTransactionsByCategory(txs, catMap, 'desc');
+
+    // 日常支出(三餐两笔聚在一起 → 公共交通) -> 吃喝玩乐(零食甜品 → 奶茶咖啡)
+    expect(sorted.map((t) => t.note)).toEqual(['晚饭', '午饭', '地铁', '蛋糕', '美式咖啡']);
   });
 });

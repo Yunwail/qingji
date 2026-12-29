@@ -4,7 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/database';
 import type { Transaction } from '../types';
 import { computeBudgetProgress, computePeriodSummary, computeTagSummaries } from '../services/statsService';
-import { formatCategoryDisplayName } from '../services/catalogService';
+import { formatCategoryDisplayName, sortDailyTransactionsByCategory } from '../services/catalogService';
 import { isPendingReimbursement } from '../services/reimburseService';
 import { formatFriendlyDate, formatMonthLabel, getMonthPrefix, shiftMonth } from '../utils/date';
 import { formatMoney } from '../utils/money';
@@ -154,8 +154,13 @@ export function TransactionsPage({
       else if (tx.type === 'repay_in') g.dayIncomeCents += tx.interestCents ?? 0;
     }
 
+    const timeOrder = sortBy === 'date_asc' ? 'asc' : 'desc';
+    for (const g of groups) {
+      g.items = sortDailyTransactionsByCategory(g.items, catMap, timeOrder);
+    }
+
     return groups;
-  }, [filteredTxs]);
+  }, [filteredTxs, catMap, sortBy]);
 
   const handleRowClick = (tx: Transaction) => {
     if (tx.debtId) {

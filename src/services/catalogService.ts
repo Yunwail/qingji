@@ -1,5 +1,5 @@
 import { db, type QingJiDB } from '../db/database';
-import { TOTAL_BUDGET_CATEGORY_ID, type Account, type Budget, type Category } from '../types';
+import { TOTAL_BUDGET_CATEGORY_ID, type Account, type Budget, type Category, type Transaction } from '../types';
 import { generateId } from './ledgerService';
 
 export function makeBudgetId(month: string, categoryId: string): string {
@@ -147,4 +147,55 @@ export async function setCategoryArchived(
   if (!cat) throw new Error('分类不存在');
   if (cat.isSystem) throw new Error('系统内置分类不可归档');
   await targetDb.categories.put({ ...cat, isArchived });
+}
+
+function getTxCategoryBucket(tx: Transaction): number {
+  if (tx.type === 'expense' || tx.type === 'refund' || tx.type === 'repay_out') return 0;
+  if (tx.type === 'income' || tx.type === 'repay_in') return 1;
+  if (tx.type === 'transfer') return 2;
+  if (tx.type === 'lend' || tx.type === 'borrow') return 3;
+  return 4;
+}
+
+/**
+ * 同一天内按「收支类型 → 一级大分类 → 二级小分类」聚合排序，
+ * 让同大类、同小类的账单自然聚集在一起；同小类内部按时间排序。
+ */
+export function sortDailyTransactionsByCategory(
+  items: Transaction[],
+  catMap: Map<string, Category>,
+  timeOrder: 'desc' | 'asc' = 'desc'
+): Transaction[] {
+  return [...items].sort((a, b) => {
+    const bucketDiff = getTxCategoryBucket(a) - getTxCategoryBucket(b);
+    if (bucketDiff !== 0) return bucketDiff;
+
+    const catA = a.categoryId ? catMap.get(a.categoryId) : undefined;
+    const catB = b.categoryId ? catMap.get(b.categoryId) : undefined;
+    const parentA = catA?.parentId ? catMap.get(catA.parentId) : catA;
+    const parentB = catB?.parentId ? catMap.get(catB.parentId) : catB;
+
+    const pOrderA = parentA?.sortOrder ?? 9999;
+    const pOrderB = parentB?.sortOrder ?? 9999;
+    if (pOrderA !== pOrderB) return pOrderA - pOrderB;
+
+    const pIdA = parentA?.id ?? '';
+    const pIdB = parentB?.id ?? '';
+    if (pIdA !== pIdB) return pIdA.localeCompare(pIdB);
+
+    const cOrderA = catA?.sortOrder ?? 9999;
+    const cOrderB = catB?.sortOrder ?? 9999;
+    if (cOrderA !== cOrderB) return cOrderA - cOrderB;
+
+    const cIdA = catA?.id ?? '';
+    const cIdB = catB?.id ?? '';
+    if (cIdA !== cIdB) return cIdA.localeCompare(cIdB);
+
+    if (timeOrder === 'asc') {
+      if ((a.time ?? '') !== (b.time ?? '')) return (a.time ?? '').localeCompare(b.time ?? '');
+      return a.createdAt - b.createdAt;
+    }
+    if ((a.time ?? '') !== (b.time ?? '')) return (b.time ?? '').localeCompare(a.time ?? '');
+    return b.createdAt - a.createdAt;
+  });
 }

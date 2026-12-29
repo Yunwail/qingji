@@ -12,6 +12,8 @@ import {
   createDefaultPlanForCategory,
   deleteSupplementCheckInLog,
   getDailyDoseProgress,
+  getSupplementVerbMeta,
+  isExternalCareItem,
   isLikelyCountOnlyMedicine,
   undoSupplementCheckInForDate,
   unsyncConsumableFromHealth
@@ -180,6 +182,14 @@ describe('supplementService & Consumables-Health bidirectional sync', () => {
     expect(isLikelyCountOnlyMedicine('糠酸莫米松鼻喷雾剂')).toBe(true);
     expect(isLikelyCountOnlyMedicine('莫匹罗星软膏')).toBe(true);
     expect(isLikelyCountOnlyMedicine('维生素 D3')).toBe(false);
+
+    // 验证外用 vs 口服动词判定（严禁仅凭 ml 或 次 误判口服液/咖啡液）
+    expect(isExternalCareItem({ name: '酮康唑洗剂', categoryLabel: '药品医疗' }, { unitName: 'ml' })).toBe(true);
+    expect(getSupplementVerbMeta({ name: '酮康唑洗剂', categoryLabel: '药品医疗' }, { unitName: 'ml' }).actionVerb).toBe('使用');
+    expect(getSupplementVerbMeta({ name: '酮康唑洗剂', categoryLabel: '药品医疗' }, { unitName: 'ml' }).supplyVerb).toBe('够用');
+    expect(isExternalCareItem({ name: '双黄连口服液', categoryLabel: '药品医疗' }, { unitName: 'ml' })).toBe(false);
+    expect(isExternalCareItem({ name: 'costa咖啡液', categoryLabel: '饮品咖啡' }, { unitName: 'ml' })).toBe(false);
+    expect(getSupplementVerbMeta({ name: '维生素 D3', categoryLabel: '维生素补剂' }, { unitName: '粒' }).actionVerb).toBe('服用');
 
     expect(createDefaultPlanForCategory('药品医疗', '玻璃酸钠滴眼液').unitName).toBe('滴');
     expect(createDefaultPlanForCategory('药品医疗', '莫匹罗星软膏').unitName).toBe('次');

@@ -57,6 +57,8 @@ export function TransactionsPage({
   const [filterTag, setFilterTag] = useState('');
   const [filterAccountId, setFilterAccountId] = useState('');
   const [filterType, setFilterType] = useState('');
+  const [hideAdjustments, setHideAdjustments] = useState(false);
+  const [expandedAdjustDates, setExpandedAdjustDates] = useState<Record<string, boolean>>({});
   const [sortBy, setSortBy] = useState<TxSortKey>('date_desc');
   const [showFilters, setShowFilters] = useState(false);
 
@@ -147,6 +149,9 @@ export function TransactionsPage({
       if (filterType && tx.type !== filterType) {
         return false;
       }
+      if (hideAdjustments && filterType !== 'adjustment' && tx.type === 'adjustment') {
+        return false;
+      }
       if (kw) {
         const catName = formatCategoryDisplayName(tx.categoryId, catMap);
         const accName = tx.accountId ? (accMap.get(tx.accountId)?.name ?? '') : '';
@@ -168,7 +173,7 @@ export function TransactionsPage({
       if ((a.time ?? '') !== (b.time ?? '')) return (b.time ?? '').localeCompare(a.time ?? '');
       return b.createdAt - a.createdAt;
     });
-  }, [transactions, monthTxs, keyword, searchAllMonths, filterTag, filterAccountId, filterType, sortBy, catMap, accMap]);
+  }, [transactions, monthTxs, keyword, searchAllMonths, filterTag, filterAccountId, filterType, hideAdjustments, sortBy, catMap, accMap]);
 
   const groupedByDate = useMemo(() => {
     const groups: Array<{
@@ -224,7 +229,7 @@ export function TransactionsPage({
         subtitle: `${acc?.name ?? '账户'} → ${toAcc?.name ?? '账户'}`,
         icon: 'ArrowRightLeft',
         color: '#3b82f6',
-        amountText: formatMoney(tx.amountCents),
+        amountText: maskAmount(formatMoney(tx.amountCents), hideAmounts),
         amountClass: 'text-blue-600 dark:text-blue-400'
       };
     }
@@ -239,10 +244,10 @@ export function TransactionsPage({
       const isOut = tx.type === 'lend' || tx.type === 'repay_out';
       return {
         title: tx.note || labelMap[tx.type],
-        subtitle: `${labelMap[tx.type]} · ${acc?.name ?? '未联动账户'}${tx.interestCents ? ` · 含息${formatMoney(tx.interestCents)}` : ''}`,
+        subtitle: `${labelMap[tx.type]} · ${acc?.name ?? '未联动账户'}${tx.interestCents ? ` · 含息${maskAmount(formatMoney(tx.interestCents), hideAmounts)}` : ''}`,
         icon: 'Wallet',
         color: isOut ? '#f59e0b' : '#10b981',
-        amountText: `${isOut ? '-' : '+'}${formatMoney(tx.amountCents)}`,
+        amountText: maskAmount(`${isOut ? '-' : '+'}${formatMoney(tx.amountCents)}`, hideAmounts),
         amountClass: isOut ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
       };
     }
@@ -253,7 +258,7 @@ export function TransactionsPage({
         subtitle: `系统校准 · ${acc?.name ?? '账户'}`,
         icon: 'SlidersHorizontal',
         color: '#64748b',
-        amountText: formatMoney(tx.amountCents),
+        amountText: maskAmount(formatMoney(tx.amountCents), hideAmounts),
         amountClass: 'text-slate-500'
       };
     }
@@ -266,7 +271,7 @@ export function TransactionsPage({
       subtitle: `${catDisplay}${isRefund ? '(退款)' : ''} · ${acc?.name ?? '账户'}`,
       icon: cat?.icon ?? 'MoreHorizontal',
       color: cat?.color ?? '#64748b',
-      amountText: `${isIncome || isRefund ? '+' : '-'}${formatMoney(tx.amountCents)}`,
+      amountText: maskAmount(`${isIncome || isRefund ? '+' : '-'}${formatMoney(tx.amountCents)}`, hideAmounts),
       amountClass: isIncome
         ? 'text-emerald-600 dark:text-emerald-400'
         : isRefund
@@ -276,7 +281,7 @@ export function TransactionsPage({
   };
 
   return (
-    <div className="px-4 pt-3 pb-32 space-y-4">
+    <div className="px-4 pt-3 pb-36 space-y-4">
       {/* 顶部月份切换 + 排序筛选 + 设置 */}
       <div className="flex items-center justify-between gap-1.5">
         <div className="flex items-center surface-card rounded-2xl px-1 py-1 shrink-0">
@@ -320,7 +325,7 @@ export function TransactionsPage({
             type="button"
             onClick={() => setShowFilters((v) => !v)}
             className={`p-2 rounded-2xl transition shrink-0 ${
-              showFilters || keyword || filterAccountId || filterType
+              showFilters || keyword || filterAccountId || filterType || hideAdjustments
                 ? 'bg-emerald-500 text-white shadow-sm'
                 : 'surface-card text-slate-600 dark:text-slate-300'
             }`}
@@ -557,9 +562,9 @@ export function TransactionsPage({
         )}
       </div>
 
-      {/* 折叠高级筛选栏（按账户/类型） */}
+      {/* 折叠高级筛选栏（按账户/类型/隐藏校准） */}
       {showFilters && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 border border-slate-200 dark:border-slate-800">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 border border-slate-200 dark:border-slate-800 space-y-2.5">
           <div className="grid grid-cols-2 gap-2">
             <select
               value={filterAccountId}
@@ -583,8 +588,18 @@ export function TransactionsPage({
               <option value="transfer">转账</option>
               <option value="lend">借出</option>
               <option value="borrow">借入</option>
+              <option value="adjustment">余额校准</option>
             </select>
           </div>
+          <label className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 cursor-pointer px-1">
+            <span>隐藏「余额校准」系统记录</span>
+            <input
+              type="checkbox"
+              checked={hideAdjustments}
+              onChange={(e) => setHideAdjustments(e.target.checked)}
+              className="w-4 h-4 accent-emerald-500"
+            />
+          </label>
         </div>
       )}
 
@@ -629,7 +644,7 @@ export function TransactionsPage({
                       {(tx.tags ?? []).map((t) => (
                         <span
                           key={t}
-                          className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold"
+                          className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold"
                         >
                           #{t}
                         </span>
@@ -660,7 +675,7 @@ export function TransactionsPage({
                     <span className="inline-flex items-baseline gap-1">
                       <span className="text-[11px] font-semibold text-emerald-600/80 dark:text-emerald-400/80">收</span>
                       <span className="text-[15px] font-extrabold text-emerald-600 dark:text-emerald-400">
-                        {formatMoney(group.dayIncomeCents)}
+                        {maskAmount(formatMoney(group.dayIncomeCents), hideAmounts)}
                       </span>
                     </span>
                   )}
@@ -668,7 +683,7 @@ export function TransactionsPage({
                     <span className="inline-flex items-baseline gap-1">
                       <span className="text-[11px] font-semibold text-rose-500/80 dark:text-rose-400/80">支</span>
                       <span className="text-[15px] font-extrabold text-rose-600 dark:text-rose-400">
-                        {formatMoney(group.dayExpenseCents)}
+                        {maskAmount(formatMoney(group.dayExpenseCents), hideAmounts)}
                       </span>
                     </span>
                   )}
@@ -676,46 +691,74 @@ export function TransactionsPage({
               </div>
 
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {group.items.map((tx) => {
-                  const meta = renderTxMeta(tx);
+                {(() => {
+                  const normalItems = group.items.filter((t) => t.type !== 'adjustment');
+                  const adjItems = group.items.filter((t) => t.type === 'adjustment');
+                  const shouldFoldAdj = adjItems.length >= 2 && !expandedAdjustDates[group.date];
+                  const visibleItems = shouldFoldAdj ? normalItems : group.items;
+
                   return (
-                    <button
-                      key={tx.id}
-                      type="button"
-                      onClick={() => handleRowClick(tx)}
-                      className="w-full px-4 py-3 flex items-center gap-3 text-left active:bg-slate-50 dark:active:bg-slate-800/60 transition"
-                    >
-                      <div
-                        className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
-                        style={{ backgroundColor: `${meta.color}14`, color: meta.color }}
-                      >
-                        <DynamicIcon name={meta.icon} className="w-5 h-5" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {meta.title}
-                        </div>
-                        <div className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1 flex-wrap">
-                          <span>
-                            {meta.subtitle}
-                            {tx.time ? ` · ${tx.time}` : ''}
-                          </span>
-                          {(tx.tags ?? []).map((t) => (
-                            <span
-                              key={t}
-                              className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold"
+                    <>
+                      {visibleItems.map((tx) => {
+                        const meta = renderTxMeta(tx);
+                        return (
+                          <button
+                            key={tx.id}
+                            type="button"
+                            onClick={() => handleRowClick(tx)}
+                            className="w-full px-4 py-3 flex items-center gap-3 text-left active:bg-slate-50 dark:active:bg-slate-800/60 transition"
+                          >
+                            <div
+                              className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+                              style={{ backgroundColor: `${meta.color}14`, color: meta.color }}
                             >
-                              #{t}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      <div className={`text-sm font-bold tabular-nums shrink-0 ${meta.amountClass}`}>
-                        {meta.amountText}
-                      </div>
-                    </button>
+                              <DynamicIcon name={meta.icon} className="w-5 h-5" />
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {meta.title}
+                              </div>
+                              <div className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1 flex-wrap">
+                                <span>
+                                  {meta.subtitle}
+                                  {tx.time ? ` · ${tx.time}` : ''}
+                                </span>
+                                {(tx.tags ?? []).map((t) => (
+                                  <span
+                                    key={t}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold"
+                                  >
+                                    #{t}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                            <div className={`text-sm font-bold tabular-nums shrink-0 ${meta.amountClass}`}>
+                              {meta.amountText}
+                            </div>
+                          </button>
+                        );
+                      })}
+                      {adjItems.length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedAdjustDates((prev) => ({ ...prev, [group.date]: !prev[group.date] }))
+                          }
+                          className="w-full px-4 py-2.5 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-100/70 dark:hover:bg-slate-800/60 transition"
+                        >
+                          <span className="flex items-center gap-2">
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+                            <span>系统余额校准（共 {adjItems.length} 笔）</span>
+                          </span>
+                          <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                            {shouldFoldAdj ? '展开查看' : '收起'}
+                          </span>
+                        </button>
+                      )}
+                    </>
                   );
-                })}
+                })()}
               </div>
             </div>
           ))}

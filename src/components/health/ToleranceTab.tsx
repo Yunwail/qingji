@@ -1,13 +1,14 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coffee,
   Download,
   Filter,
   FlaskConical,
   Moon,
-  Sparkles,
   Target
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -38,7 +39,7 @@ interface ToleranceTabProps {
   isDark: boolean;
   onGoSleepTab: () => void;
   onGoCaffeineTab: () => void;
-  onOpenAIAnalysis: () => void;
+  onOpenAIAnalysis?: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
@@ -52,7 +53,6 @@ export function ToleranceTab({
   isDark,
   onGoSleepTab,
   onGoCaffeineTab,
-  onOpenAIAnalysis,
   onToast
 }: ToleranceTabProps) {
   const sleepRecords = useLiveQuery(() => db.sleepRecords.orderBy('date').toArray(), []) ?? [];
@@ -62,6 +62,7 @@ export function ToleranceTab({
   const settings = useMemo(() => resolveCaffeineSettings(prefs), [prefs]);
   const [excludeConfounders, setExcludeConfounders] = useState(true);
   const [selectedMetric, setSelectedMetric] = useState<ToleranceMetricKey>('deepPct');
+  const [expandLowSamplePreview, setExpandLowSamplePreview] = useState(false);
 
   const allPairs = useMemo(
     () => buildCaffeineSleepPairs(sleepRecords, drinkLogs, settings.halfLifeHours),
@@ -268,10 +269,12 @@ export function ToleranceTab({
 
   const progressPct = Math.min(100, Math.round((estimate.cleanN / 5) * 100));
   const thresholdAlreadyApplied = Math.round(settings.sleepThresholdMg) === estimate.estimatedToleranceMg;
+  const isLowSample = activePairs.length < 3;
+  const showChartsAndTable = !isLowSample || expandLowSamplePreview;
 
   return (
     <div className="px-4 pt-2 pb-28 space-y-4">
-      {/* 顶部样本控制条：剔除干扰因子开关 + AI 联合解读 */}
+      {/* 顶部样本控制条：剔除干扰因子开关（AI 健康入口已统一收口至页面右上角） */}
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
@@ -290,11 +293,11 @@ export function ToleranceTab({
 
         <button
           type="button"
-          onClick={onOpenAIAnalysis}
-          className="px-3 py-1.5 rounded-2xl surface-card text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 active:scale-95 transition"
+          onClick={onGoSleepTab}
+          className="px-3 py-1.5 rounded-2xl surface-card text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 active:scale-95 transition"
         >
-          <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
-          <span>AI 深度解读</span>
+          <Moon className="w-3.5 h-3.5 text-emerald-500" />
+          <span>补传华为图 2</span>
         </button>
       </div>
 
@@ -378,8 +381,53 @@ export function ToleranceTab({
         )}
       </div>
 
+      {/* 低样本引导折叠卡（n < 3 时避免大块空散点图与满屏 -- 表格占屏，支持按需展开预览） */}
+      {isLowSample && (
+        <div className="surface-card rounded-[22px] p-4 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-1">
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                样本采集中（当前 {activePairs.length} 晚 · 再补 {Math.max(1, 3 - activePairs.length)} 晚解锁回归图）
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                线性回归与高/中/低剂量分组表需要至少 3 晚配对样本才有统计意义。每天上传华为睡眠图 2 即可自动配对。
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onGoSleepTab}
+                className="px-3 py-1.5 rounded-xl bg-emerald-500 text-white text-xs font-bold flex items-center gap-1"
+              >
+                <Moon className="w-3.5 h-3.5" />
+                传华为图 2
+              </button>
+              <button
+                type="button"
+                onClick={onGoCaffeineTab}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1"
+              >
+                <Coffee className="w-3.5 h-3.5" />
+                记饮品
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setExpandLowSamplePreview((v) => !v)}
+              className="text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:text-slate-400 flex items-center gap-0.5"
+            >
+              <span>{expandLowSamplePreview ? '收起预览' : '展开预览'}</span>
+              {expandLowSamplePreview ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Figure T1 · GraphPad Prism 散点 + OLS 线性回归图 */}
-      <div className="surface-card rounded-[22px] p-4 space-y-3">
+      {showChartsAndTable && (
+        <div className="surface-card rounded-[22px] p-4 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="text-xs font-extrabold text-slate-900 dark:text-white">
@@ -508,7 +556,8 @@ export function ToleranceTab({
             </div>
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* 个人专属「最晚安全饮用时刻表」 */}
       <div className="surface-card rounded-[22px] p-4 space-y-3">
@@ -559,7 +608,8 @@ export function ToleranceTab({
       </div>
 
       {/* Table T1 · LaTeX Booktabs 低 / 中 / 高剂量分组三线表 */}
-      <div className="surface-card rounded-[22px] p-4 space-y-2.5">
+      {showChartsAndTable && (
+        <div className="surface-card rounded-[22px] p-4 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="text-xs font-extrabold text-slate-900 dark:text-white">
             Table T1 · 不同睡前咖啡因残余分组对照（Mean ± SD）
@@ -597,7 +647,8 @@ export function ToleranceTab({
         <div className="text-[10px] text-slate-400 leading-relaxed">
           注：C_bed 按临床 Bateman 一室模型以每晚实际入睡时刻精确回溯计算；开启上方「已剔除干扰夜」可自动排除熬夜赶工、饮酒、生病等混杂样本。
         </div>
-      </div>
+        </div>
+      )}
     </div>
   );
 }

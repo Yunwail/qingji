@@ -169,16 +169,18 @@ export function StatsInsightsSection({
               ...sciAxis,
               axisLabel: {
                 ...sciAxis.axisLabel,
-                formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+                show: !hideAmounts,
+                formatter: (v: number) => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
               },
               splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
             }
           : {
               type: 'value',
               axisLabel: {
+                show: !hideAmounts,
                 color: textColor,
                 fontSize: 10,
-                formatter: (v: number) => (hideAmounts ? '*' : v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+                formatter: (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
               },
               splitLine: { lineStyle: { color: splitColor } }
             },
@@ -282,16 +284,18 @@ export function StatsInsightsSection({
             ...sciAxis,
             axisLabel: {
               ...sciAxis.axisLabel,
-              formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+              show: !hideAmounts,
+              formatter: (v: number) => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
             },
             splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
           }
         : {
             type: 'value',
             axisLabel: {
+              show: !hideAmounts,
               color: textColor,
               fontSize: 10,
-              formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+              formatter: (v: number) => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
             },
             splitLine: { lineStyle: { color: splitColor } }
           },
@@ -705,7 +709,7 @@ export function StatsInsightsSection({
           />
           </div>
 
-          {/* SCI 生物/医学论文三线表：多月量化明细表（Table 2） */}
+          {/* SCI 生物/医学论文三线表：多月量化明细表（Table 3 纵向收支 / Table 4 资产负债） */}
           {scholarMode && (
             <div className="surface-card rounded-[22px] p-4 space-y-2.5">
               <div className="flex items-start justify-between gap-2">
@@ -713,7 +717,7 @@ export function StatsInsightsSection({
                   <div className="flex items-center gap-1.5">
                     <span className="sci-panel-letter text-slate-900 dark:text-white">b</span>
                     <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
-                      {trendTab === 'cashflow' ? 'Table 2 · 纵向收支数据表' : 'Table 2 · 资产负债快照表'}
+                      {trendTab === 'cashflow' ? 'Table 3 · 纵向收支数据表' : 'Table 4 · 资产负债快照表'}
                     </span>
                   </div>
                   <div className="text-[10px] text-slate-400 font-mono mt-0.5">

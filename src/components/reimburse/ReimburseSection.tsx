@@ -357,7 +357,7 @@ export function ReimburseSection({
                       <span>{tx.date} · {acc?.name ?? '账户'}</span>
                       {pending && (
                         <span
-                          className={`px-1.5 py-0.2 rounded font-semibold ${
+                          className={`px-1.5 py-0.5 rounded font-semibold ${
                             waitDays >= 60
                               ? 'bg-rose-50 dark:bg-rose-950 text-rose-500'
                               : waitDays >= 30
@@ -377,7 +377,7 @@ export function ReimburseSection({
 
                   <div className="flex items-center gap-2 shrink-0">
                     <div className={`text-sm font-bold tabular-nums ${pending ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400 line-through'}`}>
-                      {formatMoney(tx.amountCents)}
+                      {maskAmount(formatMoney(tx.amountCents), hideAmounts)}
                     </div>
                     {pending ? (
                       <button

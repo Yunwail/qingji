@@ -46,6 +46,7 @@ import {
   deleteSupplementCheckInLog,
   formatScheduleBadge,
   getDailyDoseProgress,
+  getSupplementVerbMeta,
   isDefaultHealthCategory,
   isLikelyCountOnlyMedicine,
   resolveHealthPlan,
@@ -255,10 +256,11 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
 
   const handlePrnTake = async (item: ConsumableItem) => {
     const plan = resolveHealthPlan(item);
+    const verbs = getSupplementVerbMeta(item, plan);
     const nowTime = getLocalTimeString();
     try {
       await checkInSupplement(item.id, { date: todayStr, time: nowTime });
-      onToast(`已记录 ${nowTime} 服用「${item.name}」${plan.dosePerTime}${plan.unitName}`, 'success');
+      onToast(`已记录 ${nowTime} ${verbs.actionVerb}「${item.name}」${plan.dosePerTime}${plan.unitName}`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '记录失败', 'error');
     }
@@ -815,6 +817,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                   <div className="surface-card rounded-[22px] divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
                     {activePrnItems.map((item) => {
                       const plan = resolveHealthPlan(item);
+                      const verbs = getSupplementVerbMeta(item, plan);
                       const prog = getDailyDoseProgress(item, todayStr);
                       const st = itemStatsMap.get(item.id);
                       return (
@@ -841,7 +844,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                             <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
                               {st?.lastLog
                                 ? `上次 ${st.lastLog.date.slice(5)}${st.lastLog.time ? ` ${st.lastLog.time}` : ''}`
-                                : '尚无服用记录'}
+                                : `尚无${verbs.recordVerb}`}
                               {' · '}近30天 {st?.dosesInRange ?? 0} 次
                               {st?.isCountOnly
                                 ? ` · 累计 ${st.totalCheckInTimes} 次`
@@ -867,7 +870,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                               onClick={() => void handlePrnTake(item)}
                               className="px-3 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold active:scale-95 transition"
                             >
-                              + 服用
+                              + {verbs.actionVerb}
                             </button>
                           </div>
                         </div>
@@ -1107,6 +1110,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
             <div className="space-y-2.5">
               {cabinetList.map((item) => {
                 const plan = resolveHealthPlan(item);
+                const verbs = getSupplementVerbMeta(item, plan);
                 const st = itemStatsMap.get(item.id);
                 const unitPct =
                   item.totalUnits && item.totalUnits > 0
@@ -1180,7 +1184,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                           </span>
                           <span className="text-slate-400">
                             {st?.remainingDaysByPlan !== null && st?.remainingDaysByPlan !== undefined
-                              ? `预计够吃 ${st.remainingDaysByPlan} 天`
+                              ? `预计${verbs.supplyVerb} ${st.remainingDaysByPlan} 天`
                               : `余 ${unitPct}%`}
                           </span>
                         </div>
@@ -1231,7 +1235,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                         >
                           {st?.isCountOnly && plan.unitName === '次'
                             ? `+ 记录 ${plan.dosePerTime} 次`
-                            : `+ 服用 ${plan.dosePerTime}${plan.unitName}`}
+                            : `+ ${verbs.actionVerb} ${plan.dosePerTime}${plan.unitName}`}
                         </button>
                       ) : (
                         <button

@@ -507,12 +507,12 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                     </div>
                     {m.netCostCents <= 0 ? (
                       <div className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                        倒赚 {formatMoney(Math.abs(m.netCostCents))}
+                        倒赚 {maskAmount(formatMoney(Math.abs(m.netCostCents)), hideAmounts)}
                       </div>
                     ) : (
                       <div className="text-base font-extrabold text-indigo-600 dark:text-indigo-400 tabular-nums">
-                        {m.costPerDayCents !== null ? formatMoney(m.costPerDayCents) : '-'}
-                        <span className="text-[11px] font-semibold text-slate-400">/天</span>
+                        {m.costPerDayCents !== null ? maskAmount(formatMoney(m.costPerDayCents), hideAmounts) : '-'}
+                        {!hideAmounts && <span className="text-[11px] font-semibold text-slate-400">/天</span>}
                       </div>
                     )}
                   </div>
@@ -528,11 +528,11 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                     <div>
                       <div className="text-[10px] text-slate-400">总投入</div>
                       <div className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">
-                        {formatMoney(m.totalInvestedCents)}
+                        {maskAmount(formatMoney(m.totalInvestedCents), hideAmounts)}
                       </div>
                       {m.extraCostCents > 0 && (
                         <div className="text-[10px] text-indigo-500 truncate">
-                          含配件 {formatMoney(m.extraCostCents, { compact: true })}
+                          含配件 {maskAmount(formatMoney(m.extraCostCents, { compact: true }), hideAmounts)}
                         </div>
                       )}
                     </div>
@@ -550,17 +550,17 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                         <>
                           <div className="text-[10px] text-slate-400">二手回血</div>
                           <div className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-                            {formatMoney(m.resaleCents)}
+                            {maskAmount(formatMoney(m.resaleCents), hideAmounts)}
                           </div>
                           <div className="text-[10px] text-slate-400">
-                            净花 {formatMoney(Math.max(0, m.netCostCents), { compact: true })}
+                            净花 {maskAmount(formatMoney(Math.max(0, m.netCostCents), { compact: true }), hideAmounts)}
                           </div>
                         </>
                       ) : item.usedCount > 0 ? (
                         <>
                           <div className="text-[10px] text-slate-400">按次成本</div>
                           <div className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-                            {m.costPerUseCents !== null ? formatMoney(m.costPerUseCents) : '-'}
+                            {m.costPerUseCents !== null ? maskAmount(formatMoney(m.costPerUseCents), hideAmounts) : '-'}
                           </div>
                           <div className="text-[10px] text-slate-400">已用 {item.usedCount} 次</div>
                         </>
@@ -568,7 +568,7 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                         <>
                           <div className="text-[10px] text-slate-400">初始购入价</div>
                           <div className="text-sm font-bold text-slate-700 dark:text-slate-200 tabular-nums mt-0.5">
-                            {formatMoney(item.purchasePriceCents)}
+                            {maskAmount(formatMoney(item.purchasePriceCents), hideAmounts)}
                           </div>
                           <div className="text-[10px] text-slate-400">
                             {m.warrantyStatus === 'valid'
@@ -593,7 +593,7 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                           {m.targetReached
                             ? '已达成回本目标！越用越赚'
                             : item.targetDailyCents
-                              ? `目标日均 ≤ ${formatMoney(item.targetDailyCents)}`
+                              ? `目标日均 ≤ ${maskAmount(formatMoney(item.targetDailyCents), hideAmounts)}`
                               : `目标服役 ${item.targetDays} 天`}
                         </span>
                         <span className="font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
@@ -1021,9 +1021,13 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
               <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 dark:bg-slate-800/70 rounded-2xl p-3">
                 <div>
                   <div className="text-[10px] text-slate-400">总投入</div>
-                  <div className="text-sm font-extrabold tabular-nums mt-0.5">{formatMoney(m.totalInvestedCents)}</div>
+                  <div className="text-sm font-extrabold tabular-nums mt-0.5">
+                    {maskAmount(formatMoney(m.totalInvestedCents), hideAmounts)}
+                  </div>
                   {m.resaleCents > 0 && (
-                    <div className="text-[10px] text-emerald-600">回血 {formatMoney(m.resaleCents, { compact: true })}</div>
+                    <div className="text-[10px] text-emerald-600">
+                      回血 {maskAmount(formatMoney(m.resaleCents, { compact: true }), hideAmounts)}
+                    </div>
                   )}
                 </div>
                 <div>
@@ -1034,10 +1038,12 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                 <div>
                   <div className="text-[10px] text-slate-400">日均成本</div>
                   <div className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400 tabular-nums mt-0.5">
-                    {m.costPerDayCents !== null ? formatMoney(m.costPerDayCents) : '-'}
+                    {m.costPerDayCents !== null ? maskAmount(formatMoney(m.costPerDayCents), hideAmounts) : '-'}
                   </div>
                   {m.costPerUseCents !== null && (
-                    <div className="text-[10px] text-emerald-600">单次 {formatMoney(m.costPerUseCents)}</div>
+                    <div className="text-[10px] text-emerald-600">
+                      单次 {maskAmount(formatMoney(m.costPerUseCents), hideAmounts)}
+                    </div>
                   )}
                 </div>
               </div>
@@ -1162,7 +1168,7 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <span className="font-bold tabular-nums text-slate-900 dark:text-white">
-                            +{formatMoney(ec.amountCents)}
+                            {hideAmounts ? '****' : `+${formatMoney(ec.amountCents)}`}
                           </span>
                           <button
                             type="button"

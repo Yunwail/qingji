@@ -250,11 +250,28 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
                 <span className="text-lg font-extrabold text-amber-600 dark:text-amber-400">
                   今日有 {overview.dueTodayCount} 项到点该洗
                 </span>
+              ) : overview.totalActive > 0 && overview.neverCount === overview.totalActive ? (
+                <div className="space-y-0.5">
+                  <div className="text-base font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-slate-400" />
+                    <span>待建立洗护基线</span>
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    点击下方「刚刚洗了」完成首次打卡，系统将开始周期计时
+                  </div>
+                </div>
               ) : (
-                <span className="text-lg font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                  <CheckCircle2 className="w-5 h-5" />
-                  洗护状态清爽在线
-                </span>
+                <div className="space-y-0.5">
+                  <span className="text-lg font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                    <CheckCircle2 className="w-5 h-5" />
+                    {overview.neverCount > 0 ? '已跟踪项清爽在线' : '洗护状态清爽在线'}
+                  </span>
+                  {overview.neverCount > 0 && (
+                    <div className="text-[11px] text-slate-400">
+                      另有 {overview.neverCount} 项尚未首次打卡
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>

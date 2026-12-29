@@ -16,9 +16,40 @@ export const SUPPLEMENT_UNIT_OPTIONS = ['次', '粒', '片', '袋', '滴', '勺'
 
 /** 根据名称判断是否属于常见「无法数清总次数、只记次数」的药品/外用制剂 */
 export function isLikelyCountOnlyMedicine(name: string): boolean {
-  return /膏|软膏|乳膏|凝胶|眼药水|滴眼|鼻喷|喷雾|糖浆|口服液|滴剂|漱口水|散剂|药水|外用|涂抹|洗液|滴耳/.test(
+  return /膏|软膏|乳膏|凝胶|眼药水|滴眼|鼻喷|喷雾|糖浆|口服液|滴剂|漱口水|散剂|药水|外用|涂抹|洗液|洗剂|滴耳/.test(
     name.trim()
   );
+}
+
+/**
+ * 判断药品/日护项是否属于外用（如酮康唑洗剂、眼药水、鼻喷、药膏等）。
+ * 严禁单独依据 ml 或 次 判定外用，避免误伤口服液、咖啡液与饮品。
+ */
+export function isExternalCareItem(
+  item: Pick<ConsumableItem, 'name' | 'categoryLabel'>,
+  plan?: Pick<ConsumableHealthPlan, 'unitName'>
+): boolean {
+  const combined = `${item.name} ${item.categoryLabel}`.trim();
+  if (/口服液|饮品|咖啡|茶|糖浆|维生素|鱼油|肌酸|钙|镁|益生菌|褪黑素/.test(item.name)) {
+    return false;
+  }
+  if (/洗剂|洗液|药膏|软膏|乳膏|凝胶|眼药水|滴眼|鼻喷|喷雾|漱口水|外用|涂抹|洗发|洗护|护肤|洁面|沐浴|滴耳|贴剂|护手霜|唇膏/.test(combined)) {
+    return true;
+  }
+  if (plan?.unitName === '喷') {
+    return true;
+  }
+  return false;
+}
+
+export function getSupplementVerbMeta(
+  item: Pick<ConsumableItem, 'name' | 'categoryLabel'>,
+  plan?: Pick<ConsumableHealthPlan, 'unitName'>
+): { actionVerb: '使用' | '服用'; supplyVerb: '够用' | '够吃'; recordVerb: '使用记录' | '服用记录' } {
+  const external = isExternalCareItem(item, plan);
+  return external
+    ? { actionVerb: '使用', supplyVerb: '够用', recordVerb: '使用记录' }
+    : { actionVerb: '服用', supplyVerb: '够吃', recordVerb: '服用记录' };
 }
 
 export const SUPPLEMENT_TIME_SLOT_ORDER: SupplementTimeSlot[] = [

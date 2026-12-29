@@ -345,7 +345,7 @@ export function StatsPage({
       yAxis: scholarMode
         ? {
             type: 'value',
-            name: 'CNY (¥)',
+            name: hideAmounts ? '' : 'CNY (¥)',
             nameTextStyle: {
               color: sciColors.axisTitle,
               fontSize: 9,
@@ -355,13 +355,14 @@ export function StatsPage({
             ...sciAxis,
             axisLabel: {
               ...sciAxis.axisLabel,
-              formatter: (v: number) => (hideAmounts ? '*' : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v))
+              show: !hideAmounts,
+              formatter: (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v))
             },
             splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
           }
         : {
             type: 'value',
-            axisLabel: { color: textColor, fontSize: 10 },
+            axisLabel: { show: !hideAmounts, color: textColor, fontSize: 10 },
             splitLine: { lineStyle: { color: splitColor } }
           },
       series: [
@@ -487,45 +488,60 @@ export function StatsPage({
 
   return (
     <div className="px-4 pt-3 pb-24 space-y-4">
-      {/* 顶部控制栏 */}
+      {/* 顶部控制栏：切到「长期趋势」时隐藏仅对单期生效的 月报/年报 与 支出/收入 控件 */}
       <div className="flex items-center justify-between gap-1.5">
-        <div className="flex bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-xl text-xs font-bold shrink-0">
-          <button
-            type="button"
-            onClick={() => setScope('month')}
-            className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
-              scope === 'month' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
-            }`}
-          >
-            月报
-          </button>
-          <button
-            type="button"
-            onClick={() => setScope('year')}
-            className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
-              scope === 'year' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
-            }`}
-          >
-            年报
-          </button>
-        </div>
+        {statsTab !== 'trend' ? (
+          <div className="flex bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-xl text-xs font-bold shrink-0">
+            <button
+              type="button"
+              onClick={() => setScope('month')}
+              className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
+                scope === 'month' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
+              }`}
+            >
+              月报
+            </button>
+            <button
+              type="button"
+              onClick={() => setScope('year')}
+              className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
+                scope === 'year' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
+              }`}
+            >
+              年报
+            </button>
+          </div>
+        ) : (
+          <div className="px-2.5 py-1.5 rounded-xl bg-slate-200/60 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0 whitespace-nowrap">
+            截至基准月
+          </div>
+        )}
 
         <div className="flex items-center gap-0.5 bg-white dark:bg-slate-900 rounded-xl px-1 py-1 border border-slate-200 dark:border-slate-800 shrink-0">
-          <button type="button" onClick={() => shiftPeriod(-1)} className="p-1 text-slate-500">
+          <button
+            type="button"
+            onClick={() => (statsTab === 'trend' ? onChangeMonth(shiftMonth(month, -1)) : shiftPeriod(-1))}
+            className="p-1 text-slate-500"
+          >
             <ChevronLeft className="w-4 h-4" />
           </button>
           <span className="text-xs font-bold px-1 whitespace-nowrap">
-            {scope === 'month' ? formatMonthLabel(month) : `${yearStr}年`}
+            {statsTab === 'trend' || scope === 'month' ? formatMonthLabel(month) : `${yearStr}年`}
           </span>
-          <button type="button" onClick={() => shiftPeriod(1)} className="p-1 text-slate-500">
+          <button
+            type="button"
+            onClick={() => (statsTab === 'trend' ? onChangeMonth(shiftMonth(month, 1)) : shiftPeriod(1))}
+            className="p-1 text-slate-500"
+          >
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-xl text-xs font-bold shrink-0">
-          <button
-            type="button"
-            onClick={() => setMetric('expense')}
+        {statsTab !== 'trend' && (
+          <div className="flex bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-xl text-xs font-bold shrink-0">
+            <button
+              type="button"
+              onClick={() => setMetric('expense')}
             className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
               metric === 'expense' ? 'bg-rose-500 text-white' : 'text-slate-500'
             }`}
@@ -542,6 +558,7 @@ export function StatsPage({
             收入
           </button>
         </div>
+        )}
 
         <button
           type="button"

@@ -8,7 +8,7 @@ import { daysBetween, getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
 import { MoneyDisplay } from '../common/MoneyDisplay';
-import { PrivacyEyeButton } from '../common/PrivacyEyeButton';
+import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 interface DebtSectionProps {
   hideAmounts: boolean;
@@ -337,7 +337,7 @@ export function DebtSection({
                             : 'text-rose-600 dark:text-rose-400'
                       }`}
                     >
-                      {formatMoney(debt.status === 'settled' ? debt.principalCents : remaining)}
+                      {maskAmount(formatMoney(debt.status === 'settled' ? debt.principalCents : remaining), hideAmounts)}
                     </div>
                   </div>
                 </div>
@@ -354,8 +354,11 @@ export function DebtSection({
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-slate-400">
                     <span>
-                      本金 {formatMoney(debt.principalCents)} · 已还 {formatMoney(debt.settledPrincipalCents)}
-                      {debt.settledInterestCents > 0 ? ` · 利息 ${formatMoney(debt.settledInterestCents)}` : ''}
+                      本金 {maskAmount(formatMoney(debt.principalCents), hideAmounts)} · 已还{' '}
+                      {maskAmount(formatMoney(debt.settledPrincipalCents), hideAmounts)}
+                      {debt.settledInterestCents > 0
+                        ? ` · 利息 ${maskAmount(formatMoney(debt.settledInterestCents), hideAmounts)}`
+                        : ''}
                     </span>
                     <span>{debt.date}</span>
                   </div>
@@ -538,18 +541,20 @@ export function DebtSection({
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3.5 grid grid-cols-3 gap-2 text-center">
               <div>
                 <div className="text-[11px] text-slate-400">总本金</div>
-                <div className="text-sm font-bold tabular-nums mt-0.5">{formatMoney(detailDebt.principalCents)}</div>
+                <div className="text-sm font-bold tabular-nums mt-0.5">
+                  {maskAmount(formatMoney(detailDebt.principalCents), hideAmounts)}
+                </div>
               </div>
               <div>
                 <div className="text-[11px] text-slate-400">已还本金</div>
                 <div className="text-sm font-bold text-emerald-600 tabular-nums mt-0.5">
-                  {formatMoney(detailDebt.settledPrincipalCents)}
+                  {maskAmount(formatMoney(detailDebt.settledPrincipalCents), hideAmounts)}
                 </div>
               </div>
               <div>
                 <div className="text-[11px] text-slate-400">未结清</div>
                 <div className="text-sm font-bold text-rose-600 tabular-nums mt-0.5">
-                  {formatMoney(Math.max(0, detailDebt.principalCents - detailDebt.settledPrincipalCents))}
+                  {maskAmount(formatMoney(Math.max(0, detailDebt.principalCents - detailDebt.settledPrincipalCents)), hideAmounts)}
                 </div>
               </div>
             </div>
@@ -560,7 +565,10 @@ export function DebtSection({
                 初始账户：{detailDebt.accountId ? (accMap.get(detailDebt.accountId)?.name ?? '已删除账户') : '未联动账户余额'}
               </div>
               {detailDebt.settledInterestCents > 0 && (
-                <div>累计利息：{formatMoney(detailDebt.settledInterestCents)}（已自动计入{detailDebt.direction === 'lend' ? '借出利息收入' : '借入利息支出'}）</div>
+                <div>
+                  累计利息：{maskAmount(formatMoney(detailDebt.settledInterestCents), hideAmounts)}（已自动计入
+                  {detailDebt.direction === 'lend' ? '借出利息收入' : '借入利息支出'}）
+                </div>
               )}
               {detailDebt.note && <div>备注：{detailDebt.note}</div>}
             </div>

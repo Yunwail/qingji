@@ -84,6 +84,7 @@ export function ConsumableSection({
 
   const [statusTab, setStatusTab] = useState<ConsumableStatus>('in_use');
   const [tagFilter, setTagFilter] = useState<string>('');
+  const [openCalibIds, setOpenCalibIds] = useState<Record<string, boolean>>({});
 
   // 新建 / 编辑 / 回购 表单状态
   const [showForm, setShowForm] = useState(false);
@@ -592,7 +593,7 @@ export function ConsumableSection({
                   <div className="text-right shrink-0">
                     <div className="text-[10px] text-slate-400">总金额</div>
                     <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
-                      {formatMoney(item.totalAmountCents)}
+                      {maskAmount(formatMoney(item.totalAmountCents), hideAmounts)}
                     </div>
                   </div>
                 </button>
@@ -602,7 +603,7 @@ export function ConsumableSection({
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                     <div className="text-xs text-slate-500">
                       {m.plannedUnitCostCents
-                        ? `共 ${item.totalUnits} 份 · 预计 ${formatMoney(m.plannedUnitCostCents)}/次`
+                        ? `共 ${item.totalUnits} 份 · 预计 ${maskAmount(formatMoney(m.plannedUnitCostCents), hideAmounts)}/次`
                         : '拆封时点右侧按钮开始计时'}
                     </div>
                     <button
@@ -620,114 +621,145 @@ export function ConsumableSection({
                   </div>
                 ) : (
                   <>
-                    <div className={`grid gap-2 ${item.trackingMode === 'usage' || item.usedCount > 0 ? 'grid-cols-2' : 'grid-cols-2'}`}>
-                      <div className="rounded-xl bg-orange-50/70 dark:bg-orange-950/30 px-3 py-2">
-                        <div className="text-[10px] text-orange-600 dark:text-orange-300">
-                          {item.status === 'finished' ? '最终日均成本' : '当前日均成本'}
-                        </div>
-                        <div className="text-sm font-extrabold text-orange-700 dark:text-orange-200 tabular-nums mt-0.5">
-                          {m.costPerDayCents !== null ? `${formatMoney(m.costPerDayCents)} / 天` : '-'}
-                        </div>
-                      </div>
+                    {(() => {
+                      const hasFixedUnits = Boolean(item.totalUnits && item.totalUnits > 0);
+                      const isEarlyFixed = item.status === 'in_use' && hasFixedUnits && m.usedDays < 7 && m.plannedUnitCostCents !== null;
+                      const showCalibBar = item.status === 'in_use' && (!hasFixedUnits || Boolean(openCalibIds[item.id]));
 
-                      <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2">
-                        <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
-                          {item.usedCount > 0
-                            ? `${item.status === 'finished' ? '最终' : '当前'}每次成本（${item.usedCount}${item.totalUnits ? `/${item.totalUnits}` : ''}次）`
-                            : m.habitCostPerUseCents !== null
-                              ? `按习惯频率估（约 ${m.habitEstimatedUses} 次）`
-                              : m.plannedUnitCostCents
-                                ? `预估每次（共 ${item.totalUnits} 份）`
-                                : '按次打卡'}
-                        </div>
-                        <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-200 tabular-nums mt-0.5">
-                          {m.costPerUseCents !== null
-                            ? `${formatMoney(m.costPerUseCents)} / 次`
-                            : m.habitCostPerUseCents !== null
-                              ? `约 ${formatMoney(m.habitCostPerUseCents)} / 次`
-                              : m.plannedUnitCostCents !== null
-                                ? `${formatMoney(m.plannedUnitCostCents)} / 次`
-                                : '未打卡'}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 使用中：目测余量快捷点选条（记几次再点 75%/50%/25%，自动双推算总次数与空瓶日） */}
-                    {item.status === 'in_use' && (
-                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2.5 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                            目测余量校准
-                          </span>
-                          <div className="flex items-center gap-1">
-                            {REMAINING_PERCENT_STEPS.map((pct) => {
-                              const currentPct = item.remainingPercent ?? 100;
-                              const active = currentPct === pct;
-                              return (
-                                <button
-                                  key={pct}
-                                  type="button"
-                                  onClick={async () => {
-                                    await updateConsumableRemainingPercent(item.id, pct, todayStr);
-                                    onToast(`已校准余量为 ${pct}%`, 'info');
-                                  }}
-                                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
-                                    active
-                                      ? pct <= 25
-                                        ? 'bg-rose-500 text-white shadow-sm'
-                                        : 'bg-orange-500 text-white shadow-sm'
-                                      : 'bg-white dark:bg-slate-900 text-slate-500 border border-slate-200/80 dark:border-slate-700'
-                                  }`}
-                                >
-                                  {pct === 100 ? '满' : pct === 10 ? '快空' : `${pct}%`}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {(m.estimatedFinalCostPerUseCents !== null || m.estimatedRemainingDays !== null) && (
-                          <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed bg-white/80 dark:bg-slate-900/70 rounded-lg px-2.5 py-1.5 space-y-0.5">
-                            {m.estimatedFinalCostPerUseCents !== null && m.estimatedTotalUses !== null && (
-                              <div>
-                                🔢 按已用 {item.usedCount} 次 + 余量 {item.remainingPercent}% 推算：整件约{' '}
-                                <strong className="text-emerald-600 dark:text-emerald-400">{m.estimatedTotalUses} 次</strong>
-                                （剩约 {m.estimatedRemainingUses} 次）· 预计{' '}
-                                <strong className="text-emerald-600 dark:text-emerald-400">
-                                  {formatMoney(m.estimatedFinalCostPerUseCents)}/次
-                                </strong>
+                      return (
+                        <>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="rounded-xl bg-orange-50/70 dark:bg-orange-950/30 px-3 py-2">
+                              <div className="text-[10px] text-orange-600 dark:text-orange-300">
+                                {item.status === 'finished'
+                                  ? '最终日均成本'
+                                  : isEarlyFixed
+                                    ? `按份均摊（开封第 ${m.usedDays} 天）`
+                                    : '当前日均成本'}
                               </div>
-                            )}
-                            {m.estimatedRemainingDays !== null && m.estimatedFinishDate && (
-                              <div>
-                                📅 按时间推算：预计还能用{' '}
-                                <strong className="text-orange-600 dark:text-orange-400">{m.estimatedRemainingDays} 天</strong>
-                                （约 {m.estimatedFinishDate.slice(5)} 空瓶）
-                                {m.estimatedFinalCostPerDayCents !== null
-                                  ? ` · 预计最终日均 ${formatMoney(m.estimatedFinalCostPerDayCents)}/天`
-                                  : ''}
+                              <div className="text-sm font-extrabold text-orange-700 dark:text-orange-200 tabular-nums mt-0.5">
+                                {isEarlyFixed
+                                  ? `${maskAmount(formatMoney(m.plannedUnitCostCents!), hideAmounts)}${hideAmounts ? '' : ' / 份'}`
+                                  : m.costPerDayCents !== null
+                                    ? `${maskAmount(formatMoney(m.costPerDayCents), hideAmounts)}${hideAmounts ? '' : ' / 天'}`
+                                    : '-'}
                               </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                            </div>
 
-                    {/* 份数进度条（若填了总份数） */}
-                    {item.totalUnits && item.totalUnits > 0 && (
-                      <div className="space-y-1">
-                        <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-orange-500 transition-all"
-                            style={{ width: `${m.unitProgressPercent}%` }}
-                          />
-                        </div>
-                        <div className="flex justify-between text-[10px] text-slate-400">
-                          <span>已用 {item.usedCount} / {item.totalUnits} 次</span>
-                          <span>剩余 {m.remainingUnits} 次</span>
-                        </div>
-                      </div>
-                    )}
+                            <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2">
+                              <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                                {item.usedCount > 0
+                                  ? `${item.status === 'finished' ? '最终' : '当前'}每次成本（${item.usedCount}${item.totalUnits ? `/${item.totalUnits}` : ''}次）`
+                                  : m.habitCostPerUseCents !== null
+                                    ? `按习惯频率估（约 ${m.habitEstimatedUses} 次）`
+                                    : m.plannedUnitCostCents
+                                      ? `预估每次（共 ${item.totalUnits} 份）`
+                                      : '按次打卡'}
+                              </div>
+                              <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-200 tabular-nums mt-0.5">
+                                {m.costPerUseCents !== null
+                                  ? `${maskAmount(formatMoney(m.costPerUseCents), hideAmounts)}${hideAmounts ? '' : ' / 次'}`
+                                  : m.habitCostPerUseCents !== null
+                                    ? `${hideAmounts ? '' : '约 '}${maskAmount(formatMoney(m.habitCostPerUseCents), hideAmounts)}${hideAmounts ? '' : ' / 次'}`
+                                    : m.plannedUnitCostCents !== null
+                                      ? `${maskAmount(formatMoney(m.plannedUnitCostCents), hideAmounts)}${hideAmounts ? '' : ' / 次'}`
+                                      : '未打卡'}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* 份数进度条（若填了总份数）+ 轻量按需展开「校准余量」入口 */}
+                          {hasFixedUnits && (
+                            <div className="space-y-1">
+                              <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-orange-500 transition-all"
+                                  style={{ width: `${m.unitProgressPercent}%` }}
+                                />
+                              </div>
+                              <div className="flex items-center justify-between text-[10px] text-slate-400">
+                                <span>已用 {item.usedCount} / {item.totalUnits} 次</span>
+                                <div className="flex items-center gap-2">
+                                  <span>剩余 {m.remainingUnits} 次</span>
+                                  {item.status === 'in_use' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setOpenCalibIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                                      }
+                                      className="font-bold text-orange-500 dark:text-orange-400 underline underline-offset-2"
+                                    >
+                                      {openCalibIds[item.id] ? '收起校准' : '校准余量'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* 目测余量校准条：未填总份数常驻展示，已填总份数按需展开 */}
+                          {showCalibBar && (
+                            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                  目测余量校准
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  {REMAINING_PERCENT_STEPS.map((pct) => {
+                                    const currentPct = item.remainingPercent ?? 100;
+                                    const active = currentPct === pct;
+                                    return (
+                                      <button
+                                        key={pct}
+                                        type="button"
+                                        onClick={async () => {
+                                          await updateConsumableRemainingPercent(item.id, pct, todayStr);
+                                          onToast(`已校准余量为 ${pct}%`, 'info');
+                                        }}
+                                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
+                                          active
+                                            ? pct <= 25
+                                              ? 'bg-rose-500 text-white shadow-sm'
+                                              : 'bg-orange-500 text-white shadow-sm'
+                                            : 'bg-white dark:bg-slate-900 text-slate-500 border border-slate-200/80 dark:border-slate-700'
+                                        }`}
+                                      >
+                                        {pct === 100 ? '满' : pct === 10 ? '快空' : `${pct}%`}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {(m.estimatedFinalCostPerUseCents !== null || m.estimatedRemainingDays !== null) && (
+                                <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed bg-white/80 dark:bg-slate-900/70 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                                  {m.estimatedFinalCostPerUseCents !== null && m.estimatedTotalUses !== null && (
+                                    <div>
+                                      🔢 按已用 {item.usedCount} 次 + 余量 {item.remainingPercent}% 推算：整件约{' '}
+                                      <strong className="text-emerald-600 dark:text-emerald-400">{m.estimatedTotalUses} 次</strong>
+                                      （剩约 {m.estimatedRemainingUses} 次）· 预计{' '}
+                                      <strong className="text-emerald-600 dark:text-emerald-400">
+                                        {maskAmount(formatMoney(m.estimatedFinalCostPerUseCents), hideAmounts)}/次
+                                      </strong>
+                                    </div>
+                                  )}
+                                  {m.estimatedRemainingDays !== null && m.estimatedFinishDate && (
+                                    <div>
+                                      📅 按时间推算：预计还能用{' '}
+                                      <strong className="text-orange-600 dark:text-orange-400">{m.estimatedRemainingDays} 天</strong>
+                                      （约 {m.estimatedFinishDate.slice(5)} 空瓶）
+                                      {m.estimatedFinalCostPerDayCents !== null
+                                        ? ` · 预计最终日均 ${maskAmount(formatMoney(m.estimatedFinalCostPerDayCents), hideAmounts)}/天`
+                                        : ''}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
 
                     {/* 底部快捷动作 */}
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
@@ -1410,18 +1442,20 @@ export function ConsumableSection({
               <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 dark:bg-slate-800/70 rounded-2xl p-3">
                 <div>
                   <div className="text-[10px] text-slate-400">总金额</div>
-                  <div className="text-sm font-bold tabular-nums mt-0.5">{formatMoney(detailItem.totalAmountCents)}</div>
+                  <div className="text-sm font-bold tabular-nums mt-0.5">
+                    {maskAmount(formatMoney(detailItem.totalAmountCents), hideAmounts)}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[10px] text-slate-400">日均（{m.usedDays}天）</div>
                   <div className="text-sm font-bold text-orange-600 tabular-nums mt-0.5">
-                    {m.costPerDayCents !== null ? formatMoney(m.costPerDayCents) : '-'}
+                    {m.costPerDayCents !== null ? maskAmount(formatMoney(m.costPerDayCents), hideAmounts) : '-'}
                   </div>
                 </div>
                 <div>
                   <div className="text-[10px] text-slate-400">单次（{detailItem.usedCount}次）</div>
                   <div className="text-sm font-bold text-emerald-600 tabular-nums mt-0.5">
-                    {m.costPerUseCents !== null ? formatMoney(m.costPerUseCents) : '-'}
+                    {m.costPerUseCents !== null ? maskAmount(formatMoney(m.costPerUseCents), hideAmounts) : '-'}
                   </div>
                 </div>
               </div>

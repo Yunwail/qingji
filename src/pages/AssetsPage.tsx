@@ -394,7 +394,7 @@ export function AssetsPage({
             </div>
           </div>
 
-          {/* 合并为一张整洁的账户清单卡（点击某行弹出校准/转账/归档操作，告别每行重复刷屏按钮） */}
+          {/* 轻分组账户清单卡（日常支付 / 银行卡 / 信用负债 / 不计净资产） */}
           <div className="surface-card rounded-[22px] overflow-hidden">
             <div className="px-4 py-3 bg-slate-50/80 dark:bg-white/[0.025] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between">
               <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
@@ -402,57 +402,109 @@ export function AssetsPage({
               </span>
               <span className="text-xs text-slate-400">共 {activeAccounts.length} 个 · 点击校准或管理</span>
             </div>
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {activeAccounts.map((acc) => {
-                const bal = netWorth.accountBalances.get(acc.id) ?? acc.initialBalanceCents;
-                return (
-                  <button
-                    key={acc.id}
-                    type="button"
-                    onClick={() => setActionAccount(acc)}
-                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-slate-50 dark:active:bg-slate-800/60 transition"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
-                        style={{ backgroundColor: `${acc.color}14`, color: acc.color }}
-                      >
-                        <DynamicIcon name={acc.icon} className="w-5 h-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                          <span className="truncate">{acc.name}</span>
-                          {acc.type === 'liability' && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950 text-rose-500">
-                              负债
-                            </span>
-                          )}
-                          {!acc.includeInNetWorth && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-400">
-                              不计净资产
-                            </span>
-                          )}
-                        </div>
-                        {acc.type === 'liability' && bal < 0 && (
-                          <div className="text-[11px] text-rose-400 mt-0.5">待还欠款</div>
-                        )}
-                      </div>
-                    </div>
+            {(() => {
+              const groups = [
+                {
+                  key: 'daily',
+                  label: '日常支付',
+                  items: activeAccounts.filter((a) => a.includeInNetWorth && a.type === 'asset' && a.subType !== 'bank')
+                },
+                {
+                  key: 'bank',
+                  label: '银行卡',
+                  items: activeAccounts.filter((a) => a.includeInNetWorth && a.type === 'asset' && a.subType === 'bank')
+                },
+                {
+                  key: 'liability',
+                  label: '信用负债',
+                  items: activeAccounts.filter((a) => a.includeInNetWorth && a.type === 'liability')
+                },
+                {
+                  key: 'excluded',
+                  label: '不计净资产',
+                  items: activeAccounts.filter((a) => !a.includeInNetWorth)
+                }
+              ].filter((g) => g.items.length > 0);
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span
-                        className={`text-[15px] font-bold tabular-nums ${
-                          bal < 0 ? 'text-rose-500' : 'text-slate-900 dark:text-white'
-                        }`}
+              return (
+                <div>
+                  {groups.map((grp, grpIdx) => {
+                    const grpTotal = grp.items.reduce(
+                      (sum, a) => sum + (netWorth.accountBalances.get(a.id) ?? a.initialBalanceCents),
+                      0
+                    );
+                    return (
+                      <div
+                        key={grp.key}
+                        className={grpIdx > 0 ? 'border-t border-slate-100 dark:border-slate-800' : ''}
                       >
-                        {maskAmount(formatMoney(bal), hideAmounts)}
-                      </span>
-                      <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600" />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+                        {groups.length > 1 && (
+                          <div className="px-4 py-1.5 bg-slate-50/60 dark:bg-white/[0.02] flex items-center justify-between text-[11px] font-bold text-slate-400">
+                            <span>
+                              {grp.label} ({grp.items.length})
+                            </span>
+                            <span className="font-mono tabular-nums">
+                              {maskAmount(formatMoney(grpTotal), hideAmounts)}
+                            </span>
+                          </div>
+                        )}
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {grp.items.map((acc) => {
+                            const bal = netWorth.accountBalances.get(acc.id) ?? acc.initialBalanceCents;
+                            return (
+                              <button
+                                key={acc.id}
+                                type="button"
+                                onClick={() => setActionAccount(acc)}
+                                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-slate-50 dark:active:bg-slate-800/60 transition"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div
+                                    className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+                                    style={{ backgroundColor: `${acc.color}14`, color: acc.color }}
+                                  >
+                                    <DynamicIcon name={acc.icon} className="w-5 h-5" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                      <span className="truncate">{acc.name}</span>
+                                      {acc.type === 'liability' && (
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950 text-rose-500">
+                                          负债
+                                        </span>
+                                      )}
+                                      {!acc.includeInNetWorth && (
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-400">
+                                          不计净资产
+                                        </span>
+                                      )}
+                                    </div>
+                                    {acc.type === 'liability' && bal < 0 && (
+                                      <div className="text-[11px] text-rose-400 mt-0.5">待还欠款</div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span
+                                    className={`text-[15px] font-bold tabular-nums ${
+                                      bal < 0 ? 'text-rose-500' : 'text-slate-900 dark:text-white'
+                                    }`}
+                                  >
+                                    {maskAmount(formatMoney(bal), hideAmounts)}
+                                  </span>
+                                  <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600" />
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
 
           {/* 可折叠的已归档账户分组 */}
@@ -474,7 +526,7 @@ export function AssetsPage({
                       <div key={acc.id} className="px-4 py-3 flex items-center justify-between text-xs">
                         <div>
                           <span className="font-semibold text-slate-600 dark:text-slate-300">{acc.name}</span>
-                          <span className="ml-2 text-slate-400 tabular-nums">{formatMoney(bal)}</span>
+                          <span className="ml-2 text-slate-400 tabular-nums">{maskAmount(formatMoney(bal), hideAmounts)}</span>
                         </div>
                         <button
                           type="button"

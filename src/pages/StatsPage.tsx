@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpDown, CalendarClock, ChevronLeft, ChevronRight, Coffee, Download, FileText, Settings, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, CalendarClock, ChevronLeft, ChevronRight, Download, FileText, Settings, Sparkles, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../db/database';
 import type { Transaction } from '../types';
@@ -50,7 +50,6 @@ interface StatsPageProps {
   onOpenDebtDetail: (debtId: string) => void;
   onOpenAIAnalysis: (scope: 'month' | 'year', month: string) => void;
   onOpenFixedPlans: () => void;
-  onOpenDrinkModal: () => void;
   onOpenSettings: () => void;
 }
 
@@ -64,7 +63,6 @@ export function StatsPage({
   onOpenDebtDetail,
   onOpenAIAnalysis,
   onOpenFixedPlans,
-  onOpenDrinkModal,
   onOpenSettings
 }: StatsPageProps) {
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
@@ -667,7 +665,7 @@ export function StatsPage({
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
             AI 财务分析 · 深度诊断
           </button>
-          <div className={`grid gap-2 ${scholarMode ? 'grid-cols-3' : 'grid-cols-2'}`}>
+          <div className={`grid gap-2 ${scholarMode ? 'grid-cols-2' : 'grid-cols-1'}`}>
             <button
               type="button"
               onClick={onOpenFixedPlans}
@@ -675,14 +673,6 @@ export function StatsPage({
             >
               <CalendarClock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
               固定规划
-            </button>
-            <button
-              type="button"
-              onClick={onOpenDrinkModal}
-              className="py-2 px-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.99] transition whitespace-nowrap"
-            >
-              <Coffee className="w-3.5 h-3.5 text-[#3C5488] dark:text-[#6E88C4] shrink-0" />
-              咖啡因
             </button>
             {scholarMode && (
               <button

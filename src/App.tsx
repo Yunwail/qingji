@@ -350,10 +350,6 @@ export default function App() {
               onOpenDebtDetail={handleOpenDebtFromTx}
               onOpenAIAnalysis={(scope, m) => setAiAnalysisState({ open: true, scope, month: m })}
               onOpenFixedPlans={() => setFixedPlansOpen(true)}
-              onOpenDrinkModal={() => {
-                setActiveTab('health');
-                setHealthSubTab('caffeine');
-              }}
               onOpenSettings={() => openSettings(null)}
             />
           )}

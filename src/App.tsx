@@ -15,6 +15,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { RecordModal } from './components/record/RecordModal';
 import { AIRecordModal } from './components/ai/AIRecordModal';
 import { AIAnalysisModal } from './components/ai/AIAnalysisModal';
+import { AIHealthAnalysisModal } from './components/health/AIHealthAnalysisModal';
 import { InvoiceCenterModal } from './components/invoice/InvoiceCenterModal';
 import { FixedExpensePlanModal } from './components/plan/FixedExpensePlanModal';
 import { REIMBURSE_CATEGORY_ID } from './services/reimburseService';
@@ -48,6 +49,7 @@ export default function App() {
     scope: 'month',
     month: getLocalMonthString()
   });
+  const [aiHealthOpen, setAiHealthOpen] = useState(false);
   const [highlightedReimburseTxId, setHighlightedReimburseTxId] = useState<string | null>(null);
   const [fixedPlansOpen, setFixedPlansOpen] = useState(false);
 
@@ -364,7 +366,7 @@ export default function App() {
               hideAmounts={hideAmounts}
               onOpenSettings={() => openSettings(null)}
               onOpenAISettings={() => openSettings('ai')}
-              onOpenAIAnalysis={() => setAiAnalysisState({ open: true, scope: 'month', month })}
+              onOpenHealthAI={() => setAiHealthOpen(true)}
               onToast={(m, v) => showToast(m, v)}
             />
           )}
@@ -558,6 +560,14 @@ export default function App() {
           scope={aiAnalysisState.scope}
           month={aiAnalysisState.month}
           onClose={() => setAiAnalysisState((prev) => ({ ...prev, open: false }))}
+          onOpenAISettings={() => openSettings('ai')}
+          onToast={(m, v) => showToast(m, v)}
+        />
+
+        {/* AI 健康分析独立全屏弹窗（仅传健康数据，与财务分析彻底分开） */}
+        <AIHealthAnalysisModal
+          isOpen={aiHealthOpen}
+          onClose={() => setAiHealthOpen(false)}
           onOpenAISettings={() => openSettings('ai')}
           onToast={(m, v) => showToast(m, v)}
         />

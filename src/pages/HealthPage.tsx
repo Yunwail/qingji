@@ -1,4 +1,4 @@
-import { Coffee, FlaskConical, Moon, Pill, Settings } from 'lucide-react';
+import { Coffee, FlaskConical, Moon, Pill, Settings, Sparkles } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/database';
 import { DrinkCaffeineModal } from '../components/drink/DrinkCaffeineModal';
@@ -15,7 +15,7 @@ interface HealthPageProps {
   hideAmounts: boolean;
   onOpenSettings: () => void;
   onOpenAISettings: () => void;
-  onOpenAIAnalysis: () => void;
+  onOpenHealthAI: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
@@ -26,7 +26,7 @@ export function HealthPage({
   hideAmounts,
   onOpenSettings,
   onOpenAISettings,
-  onOpenAIAnalysis,
+  onOpenHealthAI,
   onToast
 }: HealthPageProps) {
   const sleepRecords = useLiveQuery(() => db.sleepRecords.toArray(), []) ?? [];
@@ -35,25 +35,35 @@ export function HealthPage({
 
   return (
     <div className="pt-3">
-      {/* 顶部标题栏 + 设置齿轮 */}
+      {/* 顶部标题栏 + AI 健康分析按钮 + 设置齿轮 */}
       <div className="px-4 flex items-center justify-between gap-2 mb-3">
-        <div>
-          <h1 className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
+        <div className="min-w-0">
+          <h1 className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-1.5">
             <span>健康监测</span>
-            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg bg-[#3C5488]/10 text-[#3C5488] dark:text-[#6E88C4]">
+            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-lg bg-[#3C5488]/10 text-[#3C5488] dark:text-[#6E88C4]">
               N-of-1
             </span>
           </h1>
-          <p className="text-[11px] text-slate-400">咖啡因代谢 × 华为睡眠心率 × 补剂药箱打卡</p>
+          <p className="text-[11px] text-slate-400 truncate">咖啡因代谢 × 华为睡眠心率 × 补剂药箱</p>
         </div>
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="p-2.5 rounded-2xl surface-card text-slate-600 dark:text-slate-300 active:scale-95 transition"
-          aria-label="打开设置与数据"
-        >
-          <Settings className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenHealthAI}
+            className="px-2.5 py-2 rounded-2xl bg-[#00A087]/10 hover:bg-[#00A087]/15 text-[#00A087] dark:text-[#19B89D] text-xs font-bold flex items-center gap-1 active:scale-95 transition whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>AI 健康</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="p-2 rounded-2xl surface-card text-slate-600 dark:text-slate-300 active:scale-95 transition"
+            aria-label="打开设置与数据"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* 四段式等宽胶囊导航：咖啡因 | 睡眠 | 补剂 | 耐受 */}
@@ -138,13 +148,13 @@ export function HealthPage({
         <SupplementsTab hideAmounts={hideAmounts} onToast={onToast} />
       )}
 
-      {/* Tab 3: N-of-1 咖啡因耐受与个人安睡安全线研究台 */}
+      {/* Tab 4: N-of-1 咖啡因耐受与个人安睡安全线研究台 */}
       {activeSubTab === 'tolerance' && (
         <ToleranceTab
           isDark={isDark}
           onGoSleepTab={() => onChangeSubTab('sleep')}
           onGoCaffeineTab={() => onChangeSubTab('caffeine')}
-          onOpenAIAnalysis={onOpenAIAnalysis}
+          onOpenAIAnalysis={onOpenHealthAI}
           onToast={onToast}
         />
       )}

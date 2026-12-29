@@ -34,6 +34,7 @@ import { buildCategoryTree } from '../../services/catalogService';
 import { getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { MoneyDisplay } from '../common/MoneyDisplay';
 import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 type StatusFilter = 'active' | 'archived' | 'all';
@@ -323,52 +324,53 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
   return (
     <div className="space-y-4">
       {/* 顶部装备资产总览看板 */}
-      <div className="rounded-2xl bg-gradient-to-br from-indigo-600 via-blue-600 to-sky-600 text-white p-4 shadow-sm space-y-3">
-        <div className="flex items-start justify-between gap-2">
+      <div className="hero-obsidian hero-glow-indigo rounded-[24px] text-white p-5 space-y-3.5">
+        <div className="relative z-10 flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5">
-              <span className="text-xs text-blue-100">在役装备总投入（{overview.activeCount} 件）</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
+              <span className="text-xs font-medium text-white/60">在役装备总投入（{overview.activeCount} 件）</span>
               <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
             </div>
-            <div className="text-2xl font-extrabold tabular-nums mt-0.5">
-              {maskAmount(formatMoney(overview.activeTotalInvestedCents), hideAmounts)}
+            <div className="text-[30px] leading-tight font-extrabold mt-1">
+              <MoneyDisplay cents={overview.activeTotalInvestedCents} hidden={hideAmounts} />
             </div>
           </div>
           <button
             type="button"
             onClick={openCreateForm}
-            className="px-3 py-2 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold flex items-center gap-1 shrink-0"
+            className="px-3 py-2 rounded-xl bg-white text-slate-900 hover:bg-white/90 text-xs font-bold flex items-center gap-1 shrink-0"
           >
             <Plus className="w-4 h-4" />
             记装备
           </button>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-white/15 text-center">
+        <div className="relative z-10 grid grid-cols-3 gap-2 pt-3 border-t border-white/10 text-center">
           <div>
-            <div className="text-[10px] text-blue-100">在役合计日均</div>
-            <div className="text-sm font-extrabold tabular-nums mt-0.5">
+            <div className="text-[10px] text-white/50">在役合计日均</div>
+            <div className="text-sm font-extrabold text-indigo-300 tabular-nums mt-0.5">
               {maskAmount(formatMoney(overview.activeDailyCostCents), hideAmounts)}
-              {!hideAmounts && <span className="text-[10px] font-normal text-blue-100">/天</span>}
+              {!hideAmounts && <span className="text-[10px] font-normal text-white/50">/天</span>}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-blue-100">全部累计投入</div>
-            <div className="text-sm font-extrabold tabular-nums mt-0.5">
+            <div className="text-[10px] text-white/50">全部累计投入</div>
+            <div className="text-sm font-extrabold text-white tabular-nums mt-0.5">
               {maskAmount(formatMoney(overview.allTotalInvestedCents, { compact: true }), hideAmounts)}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-blue-100">二手累计回血</div>
-            <div className="text-sm font-extrabold text-emerald-200 tabular-nums mt-0.5">
+            <div className="text-[10px] text-white/50">二手累计回血</div>
+            <div className="text-sm font-extrabold text-emerald-400 tabular-nums mt-0.5">
               {maskAmount(formatMoney(overview.totalResaleRecoveredCents, { compact: true }), hideAmounts)}
             </div>
           </div>
         </div>
 
         {overview.warrantySoonCount > 0 && (
-          <div className="flex items-center gap-1.5 text-[11px] bg-amber-400/20 border border-amber-200/40 rounded-xl px-2.5 py-1.5 text-amber-50 font-semibold">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+          <div className="relative z-10 flex items-center gap-1.5 text-[11px] bg-amber-400/15 border border-amber-300/30 rounded-xl px-2.5 py-1.5 text-amber-200 font-semibold">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
             <span>有 {overview.warrantySoonCount} 件装备将在 30 天内过保，建议提前检查/保养</span>
           </div>
         )}
@@ -459,17 +461,15 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
             return (
               <div
                 key={item.id}
-                className={`bg-white dark:bg-slate-900 rounded-2xl border shadow-sm overflow-hidden ${
-                  isWarrantySoon
-                    ? 'border-amber-300 dark:border-amber-700'
-                    : 'border-slate-200/70 dark:border-slate-800'
+                className={`surface-card rounded-[22px] overflow-hidden ${
+                  isWarrantySoon ? 'ring-1 ring-amber-400/80 dark:ring-amber-600/80' : ''
                 }`}
               >
                 {/* 醒目视觉重点标题栏：装备名 + 日均成本 */}
                 <button
                   type="button"
                   onClick={() => setDetailId(item.id)}
-                  className="w-full px-4 py-3 bg-slate-100/80 dark:bg-slate-800/75 border-b border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2 text-left"
+                  className="w-full px-4 py-3 bg-slate-50/90 dark:bg-white/[0.03] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between gap-2 text-left"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">

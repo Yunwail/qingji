@@ -7,7 +7,8 @@ import { addDebtRepayment, createDebt, deleteDebt, deleteDebtRepayment } from '.
 import { daysBetween, getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
-import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
+import { MoneyDisplay } from '../common/MoneyDisplay';
+import { PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 interface DebtSectionProps {
   hideAmounts: boolean;
@@ -187,37 +188,38 @@ export function DebtSection({
   return (
     <div className="space-y-4">
       {/* 汇总看板 */}
-      <div className="rounded-2xl bg-gradient-to-br from-slate-800 to-slate-900 dark:from-slate-800 dark:to-slate-950 text-white p-4 shadow-sm">
-        <div className="flex items-center justify-between mb-3">
+      <div className="hero-obsidian hero-glow-emerald rounded-[24px] text-white p-5">
+        <div className="relative z-10 flex items-start justify-between mb-3.5 gap-2">
           <div>
             <div className="flex items-center gap-1.5">
-              <span className="text-xs text-slate-300">净借贷差额（应收 - 应付）</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span className="text-xs font-medium text-white/60">净借贷差额（应收 - 应付）</span>
               <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
             </div>
-            <div className="text-2xl font-bold tabular-nums mt-0.5">
-              {maskAmount(formatMoney(summary.net, { showSign: true }), hideAmounts)}
+            <div className="text-[30px] leading-tight font-extrabold mt-1">
+              <MoneyDisplay cents={summary.net} hidden={hideAmounts} showSign />
             </div>
           </div>
           <button
             type="button"
             onClick={() => setShowCreateModal(true)}
-            className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
+            className="px-3 py-2 rounded-xl bg-white text-slate-900 hover:bg-white/90 text-xs font-bold flex items-center gap-1 shrink-0"
           >
             <Plus className="w-4 h-4" />
             记借贷
           </button>
         </div>
-        <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/10">
+        <div className="relative z-10 grid grid-cols-2 gap-3 pt-3 border-t border-white/10">
           <div>
-            <div className="text-[11px] text-slate-300">待收回（他人欠我）</div>
-            <div className="text-base font-bold text-emerald-300 tabular-nums mt-0.5">
-              {maskAmount(formatMoney(summary.receivable), hideAmounts)}
+            <div className="text-[11px] text-white/50">待收回（他人欠我）</div>
+            <div className="text-base font-bold text-emerald-400 mt-0.5">
+              <MoneyDisplay cents={summary.receivable} hidden={hideAmounts} />
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-slate-300">待归还（我欠他人）</div>
-            <div className="text-base font-bold text-rose-300 tabular-nums mt-0.5">
-              {maskAmount(formatMoney(summary.payable), hideAmounts)}
+            <div className="text-[11px] text-white/50">待归还（我欠他人）</div>
+            <div className="text-base font-bold text-rose-400 mt-0.5">
+              <MoneyDisplay cents={summary.payable} hidden={hideAmounts} />
             </div>
           </div>
         </div>

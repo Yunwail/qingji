@@ -12,6 +12,7 @@ import {
 import { getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { MoneyDisplay } from '../common/MoneyDisplay';
 import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 type SortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
@@ -158,22 +159,23 @@ export function ReimburseSection({
   return (
     <div className="space-y-4">
       {/* 汇总看板 */}
-      <div className="rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-700 text-white p-4 shadow-sm">
-        <div className="flex items-start justify-between gap-2 mb-3">
+      <div className="hero-obsidian hero-glow-teal rounded-[24px] text-white p-5">
+        <div className="relative z-10 flex items-start justify-between gap-2 mb-3.5">
           <div>
             <div className="flex items-center gap-1.5">
-              <span className="text-xs text-teal-100">未报销垫付总额（{stats.pendingCount} 笔）</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-teal-400" />
+              <span className="text-xs font-medium text-white/60">未报销垫付总额（{stats.pendingCount} 笔）</span>
               <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
             </div>
-            <div className="text-2xl font-extrabold tabular-nums mt-0.5">
-              {maskAmount(formatMoney(stats.pendingCents), hideAmounts)}
+            <div className="text-[30px] leading-tight font-extrabold mt-1">
+              <MoneyDisplay cents={stats.pendingCents} hidden={hideAmounts} />
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => onOpenInvoiceCenter({ tab: 'invoices' })}
-              className="px-2.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1"
+              className="px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white text-xs font-semibold flex items-center gap-1"
             >
               <FileText className="w-3.5 h-3.5" />
               发票/抬头
@@ -181,16 +183,19 @@ export function ReimburseSection({
             <button
               type="button"
               onClick={onQuickAddReimburse}
-              className="px-2.5 py-2 rounded-xl bg-white/25 hover:bg-white/35 text-white text-xs font-bold flex items-center gap-1"
+              className="px-2.5 py-2 rounded-xl bg-white text-slate-900 hover:bg-white/90 text-xs font-bold flex items-center gap-1"
             >
               <Plus className="w-3.5 h-3.5" />
               记待报销
             </button>
           </div>
         </div>
-        <div className="flex items-center justify-between pt-2.5 border-t border-white/15 text-xs text-teal-100">
+        <div className="relative z-10 flex items-center justify-between pt-3 border-t border-white/10 text-xs text-white/55">
           <span>
-            已累计报销：{stats.reimbursedCount} 笔 · {maskAmount(formatMoney(stats.reimbursedCents), hideAmounts)}
+            已累计报销：{stats.reimbursedCount} 笔 ·{' '}
+            <strong className="text-teal-300 font-bold">
+              {maskAmount(formatMoney(stats.reimbursedCents), hideAmounts)}
+            </strong>
           </span>
           <span>到账自动冲减支出</span>
         </div>

@@ -295,7 +295,7 @@ export function StatsInsightsSection({
     <div className="space-y-4">
       {/* ==================== 模块 3：月度消费日历 & 零消费日打卡 ==================== */}
       {scope === 'month' && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+        <div className="surface-card rounded-[22px] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="w-1 h-4 rounded-full bg-emerald-500 shrink-0" />
@@ -402,7 +402,7 @@ export function StatsInsightsSection({
       )}
 
       {/* ==================== 模块 4：长期收支对比 & 储蓄率 & 净资产趋势 ==================== */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+      <div className="surface-card rounded-[22px] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="w-1 h-4 rounded-full bg-sky-500 shrink-0" />
@@ -513,7 +513,7 @@ export function StatsInsightsSection({
       </div>
 
       {/* ==================== 模块 2：专项事件 #标签 汇总 ==================== */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+      <div className="surface-card rounded-[22px] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="w-1 h-4 rounded-full bg-indigo-500 shrink-0" />

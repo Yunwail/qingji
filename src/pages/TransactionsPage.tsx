@@ -9,6 +9,7 @@ import { isPendingReimbursement } from '../services/reimburseService';
 import { formatFriendlyDate, formatMonthLabel, getMonthPrefix, shiftMonth } from '../utils/date';
 import { formatMoney } from '../utils/money';
 import { DynamicIcon } from '../components/common/DynamicIcon';
+import { MoneyDisplay } from '../components/common/MoneyDisplay';
 import { maskAmount, PrivacyEyeButton } from '../components/common/PrivacyEyeButton';
 
 type TxSortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
@@ -236,10 +237,10 @@ export function TransactionsPage({
   };
 
   return (
-    <div className="px-4 pt-3 pb-24 space-y-4">
-      {/* 顶部月份切换 + 搜索 */}
+    <div className="px-4 pt-3 pb-32 space-y-4">
+      {/* 顶部月份切换 + 排序筛选 */}
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 rounded-2xl px-2 py-1 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+        <div className="flex items-center gap-0.5 surface-card rounded-2xl px-1.5 py-1">
           <button
             type="button"
             onClick={() => onChangeMonth(shiftMonth(month, -1))}
@@ -248,7 +249,9 @@ export function TransactionsPage({
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
-          <span className="text-sm font-bold px-2 text-slate-900 dark:text-white">{formatMonthLabel(month)}</span>
+          <span className="text-sm font-extrabold tracking-tight px-2 text-slate-900 dark:text-white">
+            {formatMonthLabel(month)}
+          </span>
           <button
             type="button"
             onClick={() => onChangeMonth(shiftMonth(month, 1))}
@@ -260,7 +263,7 @@ export function TransactionsPage({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <label className="flex items-center gap-1 bg-white dark:bg-slate-900 rounded-2xl px-2.5 py-2 border border-slate-200/80 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 shadow-sm">
+          <label className="flex items-center gap-1 surface-card rounded-2xl px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
             <ArrowUpDown className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
             <select
               value={sortBy}
@@ -277,10 +280,10 @@ export function TransactionsPage({
           <button
             type="button"
             onClick={() => setShowFilters((v) => !v)}
-            className={`p-2.5 rounded-2xl border transition ${
+            className={`p-2.5 rounded-2xl transition ${
               showFilters || keyword || filterAccountId || filterType
-                ? 'bg-emerald-50 dark:bg-emerald-950 border-emerald-300 dark:border-emerald-800 text-emerald-600'
-                : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                ? 'bg-slate-900 dark:bg-emerald-500 text-white shadow-sm'
+                : 'surface-card text-slate-600 dark:text-slate-300'
             }`}
             aria-label="搜索与筛选"
           >
@@ -289,29 +292,32 @@ export function TransactionsPage({
         </div>
       </div>
 
-      {/* 渐变收支总览卡片 */}
-      <div className="rounded-3xl bg-gradient-to-br from-emerald-500 via-emerald-600 to-teal-700 text-white p-5 shadow-md shadow-emerald-500/20 space-y-4">
-        <div>
+      {/* Apple / Sure 哑光黑曜石月度总览卡片 */}
+      <div className="hero-obsidian hero-glow-emerald rounded-[26px] text-white p-5 space-y-4">
+        <div className="relative z-10">
           <div className="flex items-center justify-between gap-2">
-            <div className="text-xs text-emerald-100">本月净支出</div>
+            <div className="flex items-center gap-1.5 text-xs font-medium text-white/60">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              本月净支出
+            </div>
             <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
           </div>
-          <div className="text-3xl font-extrabold tracking-tight tabular-nums mt-1">
-            {maskAmount(formatMoney(summary.netExpenseCents), hideAmounts)}
+          <div className="text-[34px] leading-tight font-extrabold text-white mt-1.5">
+            <MoneyDisplay cents={summary.netExpenseCents} hidden={hideAmounts} />
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/15">
+        <div className="relative z-10 grid grid-cols-2 gap-4 pt-3.5 border-t border-white/10">
           <div>
-            <div className="text-[11px] text-emerald-100">本月收入</div>
-            <div className="text-base font-bold tabular-nums mt-0.5">
-              {maskAmount(formatMoney(summary.netIncomeCents), hideAmounts)}
+            <div className="text-[11px] font-medium text-white/50">本月收入</div>
+            <div className="text-base font-bold text-emerald-400 mt-0.5">
+              <MoneyDisplay cents={summary.netIncomeCents} hidden={hideAmounts} />
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-emerald-100">本月结余</div>
-            <div className="text-base font-bold tabular-nums mt-0.5">
-              {maskAmount(formatMoney(summary.balanceCents, { showSign: true }), hideAmounts)}
+            <div className="text-[11px] font-medium text-white/50">本月结余</div>
+            <div className="text-base font-bold text-white mt-0.5">
+              <MoneyDisplay cents={summary.balanceCents} hidden={hideAmounts} showSign />
             </div>
           </div>
         </div>
@@ -321,26 +327,34 @@ export function TransactionsPage({
           <button
             type="button"
             onClick={onOpenBudgetSettings}
-            className="w-full text-left bg-black/15 rounded-2xl p-3 space-y-1.5 active:scale-[0.99] transition"
+            className="relative z-10 w-full text-left bg-white/[0.06] hover:bg-white/[0.09] rounded-2xl p-3 space-y-1.5 active:scale-[0.99] transition border border-white/[0.06]"
           >
             <div className="flex items-center justify-between text-xs">
-              <span className="text-emerald-50 font-medium">
+              <span className="text-white/70 font-medium">
                 月总预算 {maskAmount(formatMoney(budgetProgress.total.budgetCents, { compact: true }), hideAmounts)}
               </span>
-              <span className="font-bold">
+              <span
+                className={`font-bold ${
+                  budgetProgress.total.status === 'exceeded'
+                    ? 'text-rose-400'
+                    : budgetProgress.total.status === 'warning'
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
+                }`}
+              >
                 {budgetProgress.total.status === 'exceeded'
                   ? `超支 ${maskAmount(formatMoney(Math.abs(budgetProgress.total.remainingCents)), hideAmounts)}`
                   : `剩余 ${maskAmount(formatMoney(budgetProgress.total.remainingCents), hideAmounts)}`}
               </span>
             </div>
-            <div className="h-2 rounded-full bg-white/25 overflow-hidden">
+            <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all ${
                   budgetProgress.total.status === 'exceeded'
                     ? 'bg-rose-400'
                     : budgetProgress.total.status === 'warning'
-                      ? 'bg-amber-300'
-                      : 'bg-white'
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-400'
                 }`}
                 style={{ width: `${budgetProgress.total.barPercent}%` }}
               />
@@ -350,7 +364,7 @@ export function TransactionsPage({
           <button
             type="button"
             onClick={onOpenBudgetSettings}
-            className="text-xs text-emerald-100 underline underline-offset-2"
+            className="relative z-10 text-xs text-white/55 hover:text-white/85 transition underline underline-offset-4"
           >
             + 设置本月预算，实时掌控花销进度
           </button>
@@ -383,7 +397,7 @@ export function TransactionsPage({
 
       {/* 常驻显眼搜索栏（支持搜索本月或一键切换搜全部月份） */}
       <div className="space-y-2">
-        <div className="flex items-center gap-2 bg-white dark:bg-slate-900 rounded-2xl px-3.5 py-2.5 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+        <div className="flex items-center gap-2 surface-card rounded-2xl px-3.5 py-2.5">
           <Search className="w-4 h-4 text-emerald-500 shrink-0" />
           <input
             type="text"
@@ -514,8 +528,8 @@ export function TransactionsPage({
           <p className="text-xs text-slate-400">点击底部「+」手动记一笔，或点右下角用 AI 一句话/截图快速记账</p>
         </div>
       ) : sortBy === 'amount_desc' || sortBy === 'amount_asc' ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden shadow-sm">
-          <div className="px-4 py-3 bg-slate-100/85 dark:bg-slate-800/80 border-b border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
+        <div className="surface-card rounded-[22px] overflow-hidden">
+          <div className="px-4 py-3 bg-slate-50/90 dark:bg-white/[0.03] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <span className="w-1 h-4 rounded-full bg-emerald-500 shrink-0" />
               <span className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
@@ -579,9 +593,9 @@ export function TransactionsPage({
           {groupedByDate.map((group) => (
             <div
               key={group.date}
-              className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden shadow-sm"
+              className="surface-card rounded-[22px] overflow-hidden"
             >
-              <div className="px-4 py-3 bg-slate-100/85 dark:bg-slate-800/80 border-b border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
+              <div className="px-4 py-3 bg-slate-50/90 dark:bg-white/[0.03] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 shrink-0">
                   <span className="w-1 h-4 rounded-full bg-emerald-500 shrink-0" />
                   <span className="text-[15px] font-extrabold text-slate-900 dark:text-white tracking-tight whitespace-nowrap">
@@ -667,14 +681,14 @@ export function TransactionsPage({
         </div>
       )}
 
-      {/* 右下角悬浮 AI 快记按钮 */}
+      {/* 右下角轻盈毛玻璃 AI 快记胶囊 */}
       <button
         type="button"
         onClick={onOpenAI}
-        className="fixed right-4 bottom-24 z-30 h-12 px-4 rounded-full bg-slate-900 dark:bg-emerald-500 text-white shadow-lg shadow-slate-900/25 flex items-center gap-1.5 active:scale-95 transition"
+        className="fixed right-4 bottom-20 z-30 h-11 px-3.5 rounded-full bg-slate-900/92 dark:bg-white/95 backdrop-blur-md text-white dark:text-slate-900 shadow-lg shadow-black/15 border border-white/10 dark:border-black/10 flex items-center gap-1.5 active:scale-95 transition"
         aria-label="AI 识别快记"
       >
-        <Sparkles className="w-4 h-4 text-emerald-400 dark:text-white" />
+        <Sparkles className="w-4 h-4 text-emerald-400 dark:text-emerald-600" />
         <span className="text-xs font-bold">AI 快记</span>
       </button>
     </div>

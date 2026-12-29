@@ -14,6 +14,7 @@ import {
 import { formatMonthLabel, getMonthPrefix, getYearPrefix, shiftMonth } from '../utils/date';
 import { centsToYuanString, formatMoney } from '../utils/money';
 import { DynamicIcon } from '../components/common/DynamicIcon';
+import { MoneyDisplay } from '../components/common/MoneyDisplay';
 import { maskAmount, PrivacyEyeButton } from '../components/common/PrivacyEyeButton';
 import { StatsInsightsSection } from '../components/stats/StatsInsightsSection';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
@@ -453,21 +454,23 @@ export function StatsPage({
       </div>
 
       {/* 总览数字卡 + AI 财务分析对话入口 */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
-        <div className="flex items-center justify-between">
+      <div className="surface-card rounded-[24px] p-5 space-y-4">
+        <div className="flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5">
-              <span className="text-xs text-slate-400">
+              <span className="text-xs font-medium text-slate-400">
                 {scope === 'month' ? '本月' : '本年'}净{metric === 'expense' ? '支出' : '收入'}
               </span>
               <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onLight" />
             </div>
-            <div className={`text-2xl font-extrabold tabular-nums mt-0.5 ${metric === 'expense' ? 'text-rose-500' : 'text-emerald-500'}`}>
-              {maskAmount(formatMoney(totalMetricCents), hideAmounts)}
+            <div className={`text-[30px] leading-tight font-extrabold mt-1 ${metric === 'expense' ? 'text-slate-900 dark:text-white' : 'text-emerald-600 dark:text-emerald-400'}`}>
+              <MoneyDisplay cents={totalMetricCents} hidden={hideAmounts} />
             </div>
           </div>
-          <div className="text-right text-xs text-slate-400 space-y-0.5">
-            <div>净结余 {maskAmount(formatMoney(summary.balanceCents, { showSign: true }), hideAmounts)}</div>
+          <div className="text-right text-xs text-slate-400 space-y-1 pt-0.5">
+            <div className="font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+              净结余 {maskAmount(formatMoney(summary.balanceCents, { showSign: true }), hideAmounts)}
+            </div>
             <div>共 {listItems.reduce((s, c) => s + c.count, 0)} 笔有效记录</div>
           </div>
         </div>
@@ -476,24 +479,24 @@ export function StatsPage({
           <button
             type="button"
             onClick={() => onOpenAIAnalysis(scope, month)}
-            className="col-span-3 py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.99] transition"
+            className="col-span-3 py-2.5 px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.99] transition"
           >
-            <Sparkles className="w-4 h-4 shrink-0" />
+            <Sparkles className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600 shrink-0" />
             AI 财务分析对话
           </button>
           <button
             type="button"
             onClick={onOpenFixedPlans}
-            className="col-span-2 py-2.5 px-2.5 rounded-xl bg-violet-50 dark:bg-violet-950/60 border border-violet-200/80 dark:border-violet-800 text-violet-700 dark:text-violet-300 text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.99] transition"
+            className="col-span-2 py-2.5 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.99] transition"
           >
-            <CalendarClock className="w-4 h-4 shrink-0" />
+            <CalendarClock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
             固定支出规划
           </button>
         </div>
       </div>
 
       {/* 分类占比环形图 */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm">
+      <div className="surface-card rounded-[22px] p-4">
         <div className="flex items-center justify-between mb-2.5">
           <div className="flex items-center gap-2">
             <span className={`w-1 h-4 rounded-full shrink-0 ${metric === 'expense' ? 'bg-rose-500' : 'bg-emerald-500'}`} />
@@ -570,7 +573,7 @@ export function StatsPage({
       </div>
 
       {/* 趋势柱状图 */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm">
+      <div className="surface-card rounded-[22px] p-4">
         <div className="flex items-center gap-2 mb-2.5">
           <span className={`w-1 h-4 rounded-full shrink-0 ${metric === 'expense' ? 'bg-rose-500' : 'bg-emerald-500'}`} />
           <div className="text-[15px] font-extrabold text-slate-900 dark:text-white">
@@ -581,7 +584,7 @@ export function StatsPage({
       </div>
 
       {/* 分类排行榜 */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+      <div className="surface-card rounded-[22px] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className={`w-1 h-4 rounded-full shrink-0 ${metric === 'expense' ? 'bg-rose-500' : 'bg-emerald-500'}`} />

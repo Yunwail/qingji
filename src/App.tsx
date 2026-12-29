@@ -171,7 +171,7 @@ export default function App() {
       document.documentElement.classList.toggle('dark', dark);
       const metaTheme = document.querySelector('meta[name="theme-color"]');
       if (metaTheme) {
-        metaTheme.setAttribute('content', dark ? '#020617' : '#10b981');
+        metaTheme.setAttribute('content', dark ? '#0A0A0C' : '#F5F5F7');
       }
     };
     apply();
@@ -338,29 +338,33 @@ export default function App() {
           )}
         </main>
 
-        {/* 底部 5-Tab 导航栏（居中突出 + 记一笔按钮） */}
-        <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200/80 dark:border-slate-800 safe-pb">
+        {/* 底部 5-Tab 毛玻璃导航栏（Apple / Sure 极简克制风格） */}
+        <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-t border-black/[0.06] dark:border-white/[0.07] safe-pb">
           <div className="max-w-lg mx-auto grid grid-cols-5 items-center h-16 px-2">
             <button
               type="button"
               onClick={() => setActiveTab('transactions')}
-              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 ${
-                activeTab === 'transactions' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 transition ${
+                activeTab === 'transactions'
+                  ? 'text-slate-900 dark:text-white'
+                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
               }`}
             >
-              <ListOrdered className="w-5 h-5" />
-              <span className="text-[11px] font-semibold">明细</span>
+              <ListOrdered className={`w-5 h-5 ${activeTab === 'transactions' ? 'stroke-[2.3]' : 'stroke-[1.8]'}`} />
+              <span className={`text-[10px] ${activeTab === 'transactions' ? 'font-bold' : 'font-medium'}`}>明细</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('stats')}
-              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 ${
-                activeTab === 'stats' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 transition ${
+                activeTab === 'stats'
+                  ? 'text-slate-900 dark:text-white'
+                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
               }`}
             >
-              <BarChart3 className="w-5 h-5" />
-              <span className="text-[11px] font-semibold">统计</span>
+              <BarChart3 className={`w-5 h-5 ${activeTab === 'stats' ? 'stroke-[2.3]' : 'stroke-[1.8]'}`} />
+              <span className={`text-[10px] ${activeTab === 'stats' ? 'font-bold' : 'font-medium'}`}>统计</span>
             </button>
 
             <div className="flex justify-center">
@@ -368,32 +372,36 @@ export default function App() {
                 type="button"
                 onClick={() => handleOpenNewRecord('expense')}
                 aria-label="记一笔"
-                className="-mt-5 w-14 h-14 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg shadow-emerald-500/35 flex items-center justify-center active:scale-95 transition border-4 border-slate-50 dark:border-slate-950"
+                className="w-12 h-11 rounded-2xl bg-slate-900 dark:bg-emerald-500 hover:bg-slate-800 dark:hover:bg-emerald-400 text-white shadow-md shadow-black/15 dark:shadow-emerald-500/25 flex items-center justify-center active:scale-95 transition"
               >
-                <Plus className="w-7 h-7 stroke-[2.5]" />
+                <Plus className="w-6 h-6 stroke-[2.4]" />
               </button>
             </div>
 
             <button
               type="button"
               onClick={() => setActiveTab('assets')}
-              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 ${
-                activeTab === 'assets' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 transition ${
+                activeTab === 'assets'
+                  ? 'text-slate-900 dark:text-white'
+                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
               }`}
             >
-              <Wallet className="w-5 h-5" />
-              <span className="text-[11px] font-semibold">资产</span>
+              <Wallet className={`w-5 h-5 ${activeTab === 'assets' ? 'stroke-[2.3]' : 'stroke-[1.8]'}`} />
+              <span className={`text-[10px] ${activeTab === 'assets' ? 'font-bold' : 'font-medium'}`}>资产</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 ${
-                activeTab === 'settings' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 transition ${
+                activeTab === 'settings'
+                  ? 'text-slate-900 dark:text-white'
+                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
               }`}
             >
-              <Settings className="w-5 h-5" />
-              <span className="text-[11px] font-semibold">我的</span>
+              <Settings className={`w-5 h-5 ${activeTab === 'settings' ? 'stroke-[2.3]' : 'stroke-[1.8]'}`} />
+              <span className={`text-[10px] ${activeTab === 'settings' ? 'font-bold' : 'font-medium'}`}>我的</span>
             </button>
           </div>
         </nav>

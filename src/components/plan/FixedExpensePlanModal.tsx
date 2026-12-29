@@ -16,6 +16,7 @@ import {
 import { buildCategoryTree, formatCategoryDisplayName } from '../../services/catalogService';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { MoneyDisplay } from '../common/MoneyDisplay';
 import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 interface FixedExpensePlanModalProps {
@@ -177,40 +178,41 @@ export function FixedExpensePlanModal({
       {/* 主体内容 */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
         {/* 月摊销 & 全年固定总额看板 */}
-        <div className="rounded-3xl bg-gradient-to-br from-violet-600 via-purple-600 to-indigo-700 text-white p-5 shadow-md space-y-4">
-          <div className="flex items-start justify-between gap-2">
+        <div className="hero-obsidian hero-glow-violet rounded-[26px] text-white p-5 space-y-4">
+          <div className="relative z-10 flex items-start justify-between gap-2">
             <div>
               <div className="flex items-center gap-1.5">
-                <span className="text-xs text-violet-100">每月需前置预留（月摊销）</span>
+                <span className="w-1.5 h-1.5 rounded-full bg-violet-400" />
+                <span className="text-xs font-medium text-white/60">每月需前置预留（月摊销）</span>
                 <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
               </div>
-              <div className="text-3xl font-extrabold tabular-nums mt-1">
-                {maskAmount(formatMoney(summary.monthlyReserveCents), hideAmounts)}
-                {!hideAmounts && <span className="text-xs font-medium text-violet-200 ml-1">/ 月</span>}
+              <div className="text-[32px] leading-tight font-extrabold mt-1.5 flex items-baseline">
+                <MoneyDisplay cents={summary.monthlyReserveCents} hidden={hideAmounts} />
+                {!hideAmounts && <span className="text-xs font-medium text-white/50 ml-1">/ 月</span>}
               </div>
             </div>
             <div className="text-right">
-              <div className="text-[11px] text-violet-200">启用项</div>
-              <div className="text-lg font-bold">{summary.activeCount} 项</div>
+              <div className="text-[11px] text-white/50">启用项</div>
+              <div className="text-lg font-bold text-white">{summary.activeCount} 项</div>
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 pt-3 border-t border-white/15 text-center">
+          <div className="relative z-10 grid grid-cols-3 gap-2 pt-3 border-t border-white/10 text-center">
             <div>
-              <div className="text-[10px] text-violet-200">全年固定总额</div>
-              <div className="text-sm font-bold tabular-nums mt-0.5">
+              <div className="text-[10px] text-white/50">全年固定总额</div>
+              <div className="text-sm font-bold text-violet-300 tabular-nums mt-0.5">
                 {maskAmount(formatMoney(summary.yearlyTotalCents, { compact: true }), hideAmounts)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-violet-200">按月付合计</div>
-              <div className="text-sm font-bold tabular-nums mt-0.5">
+              <div className="text-[10px] text-white/50">按月付合计</div>
+              <div className="text-sm font-bold text-white tabular-nums mt-0.5">
                 {maskAmount(`${formatMoney(summary.monthlyCycleCents, { compact: true })}/月`, hideAmounts)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-violet-200">按年付合计</div>
-              <div className="text-sm font-bold tabular-nums mt-0.5">
+              <div className="text-[10px] text-white/50">按年付合计</div>
+              <div className="text-sm font-bold text-white tabular-nums mt-0.5">
                 {maskAmount(`${formatMoney(summary.yearlyCycleCents, { compact: true })}/年`, hideAmounts)}
               </div>
             </div>

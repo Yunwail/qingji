@@ -34,6 +34,7 @@ import { buildCategoryTree } from '../../services/catalogService';
 import { getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { MoneyDisplay } from '../common/MoneyDisplay';
 import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
 
 interface ConsumableSectionProps {
@@ -258,42 +259,43 @@ export function ConsumableSection({
   return (
     <div className="space-y-4">
       {/* 顶部总览看板 */}
-      <div className="rounded-2xl bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 text-white p-4 shadow-sm space-y-3">
-        <div className="flex items-start justify-between gap-2">
+      <div className="hero-obsidian hero-glow-amber rounded-[24px] text-white p-5 space-y-3.5">
+        <div className="relative z-10 flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5">
-              <span className="text-xs text-amber-100">使用中消耗品日均总摊销</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+              <span className="text-xs font-medium text-white/60">使用中消耗品日均总摊销</span>
               <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
             </div>
-            <div className="text-2xl font-extrabold tabular-nums mt-0.5">
-              {maskAmount(formatMoney(overview.activeDailyBurnCents), hideAmounts)}
-              {!hideAmounts && <span className="text-xs font-medium text-amber-100 ml-1">/ 天</span>}
+            <div className="text-[30px] leading-tight font-extrabold mt-1 flex items-baseline">
+              <MoneyDisplay cents={overview.activeDailyBurnCents} hidden={hideAmounts} />
+              {!hideAmounts && <span className="text-xs font-medium text-white/50 ml-1">/ 天</span>}
             </div>
           </div>
           <button
             type="button"
             onClick={() => openCreateForm()}
-            className="px-3 py-2 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold flex items-center gap-1 shrink-0"
+            className="px-3 py-2 rounded-xl bg-white text-slate-900 hover:bg-white/90 text-xs font-bold flex items-center gap-1 shrink-0"
           >
             <Plus className="w-4 h-4" />
             记消耗品
           </button>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-white/20 text-center text-xs">
+        <div className="relative z-10 grid grid-cols-3 gap-2 pt-3 border-t border-white/10 text-center text-xs">
           <div>
-            <div className="text-[10px] text-amber-100">使用中总价</div>
-            <div className="font-bold tabular-nums mt-0.5">
+            <div className="text-[10px] text-white/50">使用中总价</div>
+            <div className="font-bold text-amber-300 tabular-nums mt-0.5">
               {maskAmount(formatMoney(overview.inUseTotalValueCents, { compact: true }), hideAmounts)}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-amber-100">未开封囤货</div>
-            <div className="font-bold mt-0.5">{overview.unopenedCount} 件</div>
+            <div className="text-[10px] text-white/50">未开封囤货</div>
+            <div className="font-bold text-white mt-0.5">{overview.unopenedCount} 件</div>
           </div>
           <div>
-            <div className="text-[10px] text-amber-100">已耗尽复盘</div>
-            <div className="font-bold mt-0.5">{overview.finishedCount} 件</div>
+            <div className="text-[10px] text-white/50">已耗尽复盘</div>
+            <div className="font-bold text-white mt-0.5">{overview.finishedCount} 件</div>
           </div>
         </div>
       </div>

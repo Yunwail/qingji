@@ -412,7 +412,7 @@ export function SettingsPage({
       )}
 
       {/* 核心功能配置入口 */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 shadow-sm">
+      <div className="surface-card rounded-[22px] divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
         <button
           type="button"
           onClick={() => setActiveDrawer('budget')}
@@ -643,7 +643,7 @@ export function SettingsPage({
       </div>
 
       {/* 偏好与鸿蒙指引 */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm space-y-3">
+      <div className="surface-card rounded-[22px] p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold">
             {prefs?.theme === 'dark' ? <Moon className="w-4 h-4 text-indigo-400" /> : <Sun className="w-4 h-4 text-amber-500" />}

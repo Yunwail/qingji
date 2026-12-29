@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -43,6 +43,7 @@ import {
   SCI_FONT_FAMILY
 } from '../../utils/sciChartTheme';
 import { exportEChartPng, type ExportableEChart } from '../../utils/sciExport';
+import { EChartBox } from '../common/EChartBox';
 
 interface SleepTabProps {
   isDark: boolean;
@@ -139,9 +140,7 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const trendChartRef = useRef<HTMLDivElement | null>(null);
   const trendChartInstRef = useRef<ExportableEChart | null>(null);
-  const detailChartRef = useRef<HTMLDivElement | null>(null);
   const detailChartInstRef = useRef<ExportableEChart | null>(null);
 
   const draftSheetOpen = drafts.length > 0;
@@ -184,277 +183,205 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
     };
   }, [recentRecordsAsc]);
 
-  // 渲染 14/30 天 SCI 睡眠结构堆叠柱 + 最低心率双轴图
-  useEffect(() => {
-    if (recentRecordsAsc.length === 0) return;
-    let disposed = false;
-    let chart: { dispose: () => void; resize: () => void } | null = null;
+  // 14/30 天 SCI 睡眠结构堆叠柱 + 最低心率双轴图配置
+  const trendChartOption = useMemo(() => {
+    if (recentRecordsAsc.length === 0) return null;
+    const sciColors = getSciSemanticColors(isDark);
+    const sciAxis = buildSciAxisBase(isDark);
+    const sciTooltip = buildSciTooltipBase(isDark);
 
-    const render = async () => {
-      const [
-        echarts,
-        { BarChart, LineChart },
-        { TooltipComponent, GridComponent, LegendComponent, MarkLineComponent },
-        { CanvasRenderer }
-      ] = await Promise.all([
-        import('echarts/core'),
-        import('echarts/charts'),
-        import('echarts/components'),
-        import('echarts/renderers')
-      ]);
+    const xLabels = recentRecordsAsc.map((r) => r.date.slice(5));
+    const deepHrs = recentRecordsAsc.map((r) => Math.round((r.deepMinutes / 60) * 100) / 100);
+    const lightHrs = recentRecordsAsc.map((r) => Math.round((r.lightMinutes / 60) * 100) / 100);
+    const remHrs = recentRecordsAsc.map((r) => Math.round((r.remMinutes / 60) * 100) / 100);
+    const minHrs = recentRecordsAsc.map((r) => r.minHr ?? null);
+    const deepAvgHrs = recentRecordsAsc.map((r) => r.deepSleepAvgHr ?? null);
 
-      if (disposed || !trendChartRef.current) return;
-      echarts.use([BarChart, LineChart, TooltipComponent, GridComponent, LegendComponent, MarkLineComponent, CanvasRenderer]);
+    const validHrs = [...minHrs, ...deepAvgHrs].filter((v): v is number => v !== null);
+    const hrYMin = validHrs.length > 0 ? Math.max(35, Math.floor((Math.min(...validHrs) - 5) / 5) * 5) : 40;
+    const hrYMax = validHrs.length > 0 ? Math.ceil((Math.max(...validHrs) + 6) / 5) * 5 : 80;
 
-      const sciColors = getSciSemanticColors(isDark);
-      const sciAxis = buildSciAxisBase(isDark);
-      const sciTooltip = buildSciTooltipBase(isDark);
-
-      const xLabels = recentRecordsAsc.map((r) => r.date.slice(5));
-      const deepHrs = recentRecordsAsc.map((r) => Math.round((r.deepMinutes / 60) * 100) / 100);
-      const lightHrs = recentRecordsAsc.map((r) => Math.round((r.lightMinutes / 60) * 100) / 100);
-      const remHrs = recentRecordsAsc.map((r) => Math.round((r.remMinutes / 60) * 100) / 100);
-      const minHrs = recentRecordsAsc.map((r) => r.minHr ?? null);
-      const deepAvgHrs = recentRecordsAsc.map((r) => r.deepSleepAvgHr ?? null);
-
-      const validHrs = [...minHrs, ...deepAvgHrs].filter((v): v is number => v !== null);
-      const hrYMin = validHrs.length > 0 ? Math.max(35, Math.floor((Math.min(...validHrs) - 5) / 5) * 5) : 40;
-      const hrYMax = validHrs.length > 0 ? Math.ceil((Math.max(...validHrs) + 6) / 5) * 5 : 80;
-
-      const inst = echarts.init(trendChartRef.current);
-      chart = inst;
-      trendChartInstRef.current = inst as unknown as ExportableEChart;
-
-      inst.setOption({
-        backgroundColor: 'transparent',
-        animationDuration: 360,
-        tooltip: {
-          ...sciTooltip,
-          trigger: 'axis',
-          axisPointer: { type: 'shadow' }
-        },
-        legend: {
-          top: 0,
-          left: 'center',
-          itemWidth: 10,
-          itemHeight: 8,
-          textStyle: { fontSize: 10, color: sciColors.axisLabel, fontFamily: SCI_FONT_FAMILY }
-        },
-        grid: { left: 36, right: 36, top: 32, bottom: 26 },
-        xAxis: {
+    return {
+      backgroundColor: 'transparent',
+      animationDuration: 360,
+      tooltip: {
+        ...sciTooltip,
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' }
+      },
+      legend: {
+        top: 0,
+        left: 'center',
+        itemWidth: 10,
+        itemHeight: 8,
+        textStyle: { fontSize: 10, color: sciColors.axisLabel, fontFamily: SCI_FONT_FAMILY }
+      },
+      grid: { left: 36, right: 36, top: 32, bottom: 26 },
+      xAxis: {
+        ...sciAxis,
+        type: 'category',
+        data: xLabels
+      },
+      yAxis: [
+        {
           ...sciAxis,
-          type: 'category',
-          data: xLabels
+          type: 'value',
+          name: '小时',
+          nameTextStyle: { color: sciColors.axisLabel, fontSize: 9, fontFamily: SCI_FONT_FAMILY },
+          min: 0,
+          max: (val: { max: number }) => Math.max(8, Math.ceil(val.max + 1))
         },
-        yAxis: [
-          {
-            ...sciAxis,
-            type: 'value',
-            name: '小时',
-            nameTextStyle: { color: sciColors.axisLabel, fontSize: 9, fontFamily: SCI_FONT_FAMILY },
-            min: 0,
-            max: (val: { max: number }) => Math.max(8, Math.ceil(val.max + 1))
-          },
-          {
-            ...sciAxis,
-            type: 'value',
-            name: 'bpm',
-            nameTextStyle: { color: '#E64B35', fontSize: 9, fontFamily: SCI_FONT_FAMILY },
-            min: hrYMin,
-            max: hrYMax,
-            splitLine: { show: false }
-          }
-        ],
-        series: [
-          {
-            name: '深睡',
-            type: 'bar',
-            stack: 'sleep',
-            barMaxWidth: 16,
-            itemStyle: { color: STAGE_COLORS.deep },
-            data: deepHrs
-          },
-          {
-            name: '浅睡',
-            type: 'bar',
-            stack: 'sleep',
-            barMaxWidth: 16,
-            itemStyle: { color: STAGE_COLORS.light },
-            data: lightHrs
-          },
-          {
-            name: 'REM',
-            type: 'bar',
-            stack: 'sleep',
-            barMaxWidth: 16,
-            itemStyle: { color: STAGE_COLORS.rem, borderRadius: [3, 3, 0, 0] },
-            data: remHrs
-          },
-          {
-            name: '最低心率',
-            type: 'line',
-            yAxisIndex: 1,
-            smooth: 0.25,
-            symbol: 'circle',
-            symbolSize: 5,
-            lineStyle: { color: '#E64B35', width: 2 },
-            itemStyle: { color: '#E64B35' },
-            markLine:
-              hrBaseline.baselineMinHr !== null
-                ? {
-                    silent: true,
-                    symbol: 'none',
-                    data: [
-                      {
-                        yAxis: hrBaseline.baselineMinHr,
-                        lineStyle: { color: '#E64B35', type: 'dashed', width: 1, opacity: 0.65 },
-                        label: {
-                          show: true,
-                          position: 'insideEndTop',
-                          formatter: `基线 ${hrBaseline.baselineMinHr}`,
-                          fontSize: 9,
-                          color: '#E64B35',
-                          fontFamily: SCI_FONT_FAMILY
-                        }
+        {
+          ...sciAxis,
+          type: 'value',
+          name: 'bpm',
+          nameTextStyle: { color: '#E64B35', fontSize: 9, fontFamily: SCI_FONT_FAMILY },
+          min: hrYMin,
+          max: hrYMax,
+          splitLine: { show: false }
+        }
+      ],
+      series: [
+        {
+          name: '深睡',
+          type: 'bar',
+          stack: 'sleep',
+          barMaxWidth: 16,
+          itemStyle: { color: STAGE_COLORS.deep },
+          data: deepHrs
+        },
+        {
+          name: '浅睡',
+          type: 'bar',
+          stack: 'sleep',
+          barMaxWidth: 16,
+          itemStyle: { color: STAGE_COLORS.light },
+          data: lightHrs
+        },
+        {
+          name: 'REM',
+          type: 'bar',
+          stack: 'sleep',
+          barMaxWidth: 16,
+          itemStyle: { color: STAGE_COLORS.rem, borderRadius: [3, 3, 0, 0] },
+          data: remHrs
+        },
+        {
+          name: '最低心率',
+          type: 'line',
+          yAxisIndex: 1,
+          smooth: 0.25,
+          symbol: 'circle',
+          symbolSize: 5,
+          lineStyle: { color: '#E64B35', width: 2 },
+          itemStyle: { color: '#E64B35' },
+          markLine:
+            hrBaseline.baselineMinHr !== null
+              ? {
+                  silent: true,
+                  symbol: 'none',
+                  data: [
+                    {
+                      yAxis: hrBaseline.baselineMinHr,
+                      lineStyle: { color: '#E64B35', type: 'dashed', width: 1, opacity: 0.65 },
+                      label: {
+                        show: true,
+                        position: 'insideEndTop',
+                        formatter: `基线 ${hrBaseline.baselineMinHr}`,
+                        fontSize: 9,
+                        color: '#E64B35',
+                        fontFamily: SCI_FONT_FAMILY
                       }
-                    ]
-                  }
-                : undefined,
-            data: minHrs
-          }
-        ]
-      });
-
-      const onResize = () => inst.resize();
-      window.addEventListener('resize', onResize);
-      return () => window.removeEventListener('resize', onResize);
-    };
-
-    const cleanupPromise = render();
-    return () => {
-      disposed = true;
-      void cleanupPromise.then((fn) => fn?.());
-      chart?.dispose();
-      trendChartInstRef.current = null;
+                    }
+                  ]
+                }
+              : undefined,
+          data: minHrs
+        }
+      ]
     };
   }, [recentRecordsAsc, isDark, hrBaseline.baselineMinHr]);
 
-  // 渲染单晚详情弹窗的双轴耦合图（Hypnogram × Overnight HR）
-  useEffect(() => {
-    if (!detailRecord || !detailRecord.hrSeries || detailRecord.hrSeries.length === 0) return;
-    let disposed = false;
-    let chart: { dispose: () => void; resize: () => void } | null = null;
+  // 单晚详情弹窗的双轴耦合图配置（Hypnogram × Overnight HR）
+  const detailChartOption = useMemo(() => {
+    if (!detailRecord || !detailRecord.hrSeries || detailRecord.hrSeries.length === 0) return null;
+    const sciAxis = buildSciAxisBase(isDark);
+    const sciTooltip = buildSciTooltipBase(isDark);
+    const pts = detailRecord.hrSeries;
+    const labels = pts.map((p) => {
+      const dt = new Date(detailRecord.fallAsleepAt + p.offsetMin * 60_000);
+      return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+    });
+    const values = pts.map((p) => p.bpm);
+    const yMin = Math.max(35, Math.floor((Math.min(...values) - 4) / 5) * 5);
+    const yMax = Math.ceil((Math.max(...values) + 5) / 5) * 5;
 
-    const render = async () => {
-      const [
-        echarts,
-        { LineChart },
-        { TooltipComponent, GridComponent, MarkLineComponent, MarkPointComponent },
-        { CanvasRenderer }
-      ] = await Promise.all([
-        import('echarts/core'),
-        import('echarts/charts'),
-        import('echarts/components'),
-        import('echarts/renderers')
-      ]);
-
-      if (disposed || !detailChartRef.current) return;
-      echarts.use([LineChart, TooltipComponent, GridComponent, MarkLineComponent, MarkPointComponent, CanvasRenderer]);
-
-      const sciAxis = buildSciAxisBase(isDark);
-      const sciTooltip = buildSciTooltipBase(isDark);
-      const pts = detailRecord.hrSeries!;
-      const labels = pts.map((p) => {
-        const dt = new Date(detailRecord.fallAsleepAt + p.offsetMin * 60_000);
-        return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
-      });
-      const values = pts.map((p) => p.bpm);
-      const yMin = Math.max(35, Math.floor((Math.min(...values) - 4) / 5) * 5);
-      const yMax = Math.ceil((Math.max(...values) + 5) / 5) * 5;
-
-      const inst = echarts.init(detailChartRef.current);
-      chart = inst;
-      detailChartInstRef.current = inst as unknown as ExportableEChart;
-
-      inst.setOption({
-        backgroundColor: 'transparent',
-        animationDuration: 320,
-        tooltip: {
-          ...sciTooltip,
-          trigger: 'axis',
-          formatter: (params: Array<{ name: string; value: number }>) => {
-            const p = params[0];
-            return p ? `${p.name} · <b>${p.value} bpm</b>` : '';
-          }
-        },
-        grid: { left: 36, right: 16, top: 22, bottom: 26 },
-        xAxis: {
-          ...sciAxis,
-          type: 'category',
-          data: labels,
-          axisLabel: {
-            ...sciAxis.axisLabel,
-            interval: Math.max(4, Math.floor(labels.length / 5))
-          }
-        },
-        yAxis: {
-          ...sciAxis,
-          type: 'value',
-          min: yMin,
-          max: yMax,
-          name: 'bpm',
-          nameTextStyle: { color: '#E64B35', fontSize: 9, fontFamily: SCI_FONT_FAMILY }
-        },
-        series: [
-          {
-            name: '夜间心率',
-            type: 'line',
-            smooth: 0.25,
-            showSymbol: false,
-            lineStyle: { color: '#E64B35', width: 2 },
-            areaStyle: { color: 'rgba(230, 75, 53, 0.10)' },
-            data: values,
-            markPoint: {
-              symbolSize: 34,
-              label: { fontSize: 9, fontFamily: SCI_FONT_FAMILY },
-              data: [{ type: 'min', name: '谷底', itemStyle: { color: '#00A087' } }]
-            },
-            markLine:
-              typeof detailRecord.deepSleepAvgHr === 'number'
-                ? {
-                    silent: true,
-                    symbol: 'none',
-                    data: [
-                      {
-                        yAxis: detailRecord.deepSleepAvgHr,
-                        lineStyle: { color: '#3C5488', type: 'dashed', width: 1.2 },
-                        label: {
-                          show: true,
-                          position: 'insideEndTop',
-                          formatter: `深睡均 ${detailRecord.deepSleepAvgHr} bpm`,
-                          fontSize: 9,
-                          color: '#3C5488',
-                          fontFamily: SCI_FONT_FAMILY
-                        }
+    return {
+      backgroundColor: 'transparent',
+      animationDuration: 320,
+      tooltip: {
+        ...sciTooltip,
+        trigger: 'axis',
+        formatter: (params: Array<{ name: string; value: number }>) => {
+          const p = params[0];
+          return p ? `${p.name} · <b>${p.value} bpm</b>` : '';
+        }
+      },
+      grid: { left: 36, right: 16, top: 22, bottom: 26 },
+      xAxis: {
+        ...sciAxis,
+        type: 'category',
+        data: labels,
+        axisLabel: {
+          ...sciAxis.axisLabel,
+          interval: Math.max(4, Math.floor(labels.length / 5))
+        }
+      },
+      yAxis: {
+        ...sciAxis,
+        type: 'value',
+        min: yMin,
+        max: yMax,
+        name: 'bpm',
+        nameTextStyle: { color: '#E64B35', fontSize: 9, fontFamily: SCI_FONT_FAMILY }
+      },
+      series: [
+        {
+          name: '夜间心率',
+          type: 'line',
+          smooth: 0.25,
+          showSymbol: false,
+          lineStyle: { color: '#E64B35', width: 2 },
+          areaStyle: { color: 'rgba(230, 75, 53, 0.10)' },
+          data: values,
+          markPoint: {
+            symbolSize: 34,
+            label: { fontSize: 9, fontFamily: SCI_FONT_FAMILY },
+            data: [{ type: 'min', name: '谷底', itemStyle: { color: '#00A087' } }]
+          },
+          markLine:
+            typeof detailRecord.deepSleepAvgHr === 'number'
+              ? {
+                  silent: true,
+                  symbol: 'none',
+                  data: [
+                    {
+                      yAxis: detailRecord.deepSleepAvgHr,
+                      lineStyle: { color: '#3C5488', type: 'dashed', width: 1.2 },
+                      label: {
+                        show: true,
+                        position: 'insideEndTop',
+                        formatter: `深睡均 ${detailRecord.deepSleepAvgHr} bpm`,
+                        fontSize: 9,
+                        color: '#3C5488',
+                        fontFamily: SCI_FONT_FAMILY
                       }
-                    ]
-                  }
-                : undefined
-          }
-        ]
-      });
-
-      const onResize = () => inst.resize();
-      window.addEventListener('resize', onResize);
-      return () => window.removeEventListener('resize', onResize);
-    };
-
-    const cleanupPromise = render();
-    return () => {
-      disposed = true;
-      void cleanupPromise.then((fn) => fn?.());
-      chart?.dispose();
-      detailChartInstRef.current = null;
+                    }
+                  ]
+                }
+              : undefined
+        }
+      ]
     };
   }, [detailRecord, isDark]);
 
@@ -941,7 +868,14 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
             </div>
           </div>
 
-          <div ref={trendChartRef} className="w-full h-56" />
+          <EChartBox
+            option={trendChartOption}
+            isDark={isDark}
+            className="w-full h-56"
+            onChartReady={(inst) => {
+              trendChartInstRef.current = inst;
+            }}
+          />
         </div>
       )}
 
@@ -1470,7 +1404,14 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
                       {detailRecord.minHr}–{detailRecord.maxHr} bpm · 均 {detailRecord.avgHr ?? '--'}
                     </span>
                   </div>
-                  <div ref={detailChartRef} className="w-full h-44" />
+                  <EChartBox
+                    option={detailChartOption}
+                    isDark={isDark}
+                    className="w-full h-44"
+                    onChartReady={(inst) => {
+                      detailChartInstRef.current = inst;
+                    }}
+                  />
                   <div className="grid grid-cols-3 gap-2 text-center text-[10px] font-mono pt-1 border-t border-slate-100 dark:border-slate-800">
                     <div>
                       <div className="text-slate-400">前 2h 均 HR</div>

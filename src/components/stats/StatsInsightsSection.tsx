@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { CalendarDays, ChevronRight, Coffee, Download, Hash, Leaf, TrendingUp, X } from 'lucide-react';
 import type { Account, Category, LedgerEntry, Transaction } from '../../types';
 import {
@@ -21,6 +21,7 @@ import {
   SCI_FONT_FAMILY
 } from '../../utils/sciChartTheme';
 import { exportEChartPng, type ExportableEChart } from '../../utils/sciExport';
+import { EChartBox } from '../common/EChartBox';
 
 interface StatsInsightsSectionProps {
   section?: 'all' | 'calendar' | 'trend' | 'tags';
@@ -102,7 +103,6 @@ export function StatsInsightsSection({
   // 2. 长期收支对比 & 储蓄率 & 净资产趋势
   const [trendRange, setTrendRange] = useState<6 | 12>(6);
   const [trendTab, setTrendTab] = useState<'cashflow' | 'networth'>('cashflow');
-  const trendChartRef = useRef<HTMLDivElement | null>(null);
   const trendChartInstRef = useRef<ExportableEChart | null>(null);
 
   const multiMonthCmp = useMemo(
@@ -114,238 +114,208 @@ export function StatsInsightsSection({
     [month, trendRange, accounts, ledgerEntries]
   );
 
-  useEffect(() => {
-    if (section !== 'all' && section !== 'trend') return;
-    let disposed = false;
-    let chart: { dispose: () => void; resize: () => void } | null = null;
+  const trendChartOption = useMemo(() => {
+    if (section !== 'all' && section !== 'trend') return null;
+    const textColor = isDark ? '#cbd5e1' : '#475569';
+    const splitColor = isDark ? '#1e293b' : '#f1f5f9';
+    const sciColors = getSciSemanticColors(isDark);
+    const sciAxis = buildSciAxisBase(isDark);
+    const sciTooltip = buildSciTooltipBase(isDark);
 
-    const renderChart = async () => {
-      const [echarts, { LineChart }, { TooltipComponent, GridComponent, LegendComponent }, { CanvasRenderer }] =
-        await Promise.all([
-          import('echarts/core'),
-          import('echarts/charts'),
-          import('echarts/components'),
-          import('echarts/renderers')
-        ]);
-
-      if (disposed || !trendChartRef.current) return;
-      echarts.use([LineChart, TooltipComponent, GridComponent, LegendComponent, CanvasRenderer]);
-
-      const textColor = isDark ? '#cbd5e1' : '#475569';
-      const splitColor = isDark ? '#1e293b' : '#f1f5f9';
-      const sciColors = getSciSemanticColors(isDark);
-      const sciAxis = buildSciAxisBase(isDark);
-      const sciTooltip = buildSciTooltipBase(isDark);
-
-      const instance = echarts.init(trendChartRef.current);
-      chart = instance;
-      trendChartInstRef.current = instance;
-
-      if (trendTab === 'cashflow') {
-        const pts = multiMonthCmp.points;
-        instance.setOption({
-          tooltip: {
-            ...(scholarMode ? sciTooltip : { confine: true }),
-            trigger: 'axis',
-            formatter: (params: Array<{ dataIndex: number; seriesName: string; value: number; color: string }>) => {
-              if (!params || params.length === 0) return '';
-              const pt = pts[params[0].dataIndex];
-              if (!pt) return '';
-              const rows = params.map(
-                (p) =>
-                  `<span style="display:inline-block;width:7px;height:7px;border-radius:1px;background:${escapeHtml(p.color)};margin-right:5px;"></span>${escapeHtml(p.seriesName)}: ${hideAmounts ? '****' : `¥${Number(p.value).toFixed(2)}`}`
-              );
-              const sr = pt.savingsRatePercent !== null ? `<br/>储蓄率: <b>${pt.savingsRatePercent}%</b>` : '';
-              return `<b>${escapeHtml(pt.month)}</b><br/>${rows.join('<br/>')}${sr}`;
-            }
+    if (trendTab === 'cashflow') {
+      const pts = multiMonthCmp.points;
+      return {
+        tooltip: {
+          ...(scholarMode ? sciTooltip : { confine: true }),
+          trigger: 'axis',
+          formatter: (params: Array<{ dataIndex: number; seriesName: string; value: number; color: string }>) => {
+            if (!params || params.length === 0) return '';
+            const pt = pts[params[0].dataIndex];
+            if (!pt) return '';
+            const rows = params.map(
+              (p) =>
+                `<span style="display:inline-block;width:7px;height:7px;border-radius:1px;background:${escapeHtml(p.color)};margin-right:5px;"></span>${escapeHtml(p.seriesName)}: ${hideAmounts ? '****' : `¥${Number(p.value).toFixed(2)}`}`
+            );
+            const sr = pt.savingsRatePercent !== null ? `<br/>储蓄率: <b>${pt.savingsRatePercent}%</b>` : '';
+            return `<b>${escapeHtml(pt.month)}</b><br/>${rows.join('<br/>')}${sr}`;
+          }
+        },
+        legend: {
+          top: 0,
+          textStyle: {
+            color: scholarMode ? sciColors.axisLabel : textColor,
+            fontSize: 10,
+            fontFamily: SCI_FONT_FAMILY
           },
-          legend: {
-            top: 0,
-            textStyle: {
-              color: scholarMode ? sciColors.axisLabel : textColor,
-              fontSize: 10,
-              fontFamily: SCI_FONT_FAMILY
+          itemWidth: 14,
+          itemHeight: 8
+        },
+        grid: { left: 46, right: 14, top: 32, bottom: 28 },
+        xAxis: scholarMode
+          ? {
+              type: 'category',
+              data: pts.map((p) => p.label),
+              ...sciAxis
+            }
+          : {
+              type: 'category',
+              data: pts.map((p) => p.label),
+              axisLabel: { color: textColor, fontSize: 10 },
+              axisLine: { lineStyle: { color: splitColor } }
             },
-            itemWidth: 14,
-            itemHeight: 8
-          },
-          grid: { left: 46, right: 14, top: 32, bottom: 28 },
-          xAxis: scholarMode
-            ? {
-                type: 'category',
-                data: pts.map((p) => p.label),
-                ...sciAxis
-              }
-            : {
-                type: 'category',
-                data: pts.map((p) => p.label),
-                axisLabel: { color: textColor, fontSize: 10 },
-                axisLine: { lineStyle: { color: splitColor } }
+        yAxis: scholarMode
+          ? {
+              type: 'value',
+              ...sciAxis,
+              axisLabel: {
+                ...sciAxis.axisLabel,
+                formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
               },
-          yAxis: scholarMode
-            ? {
-                type: 'value',
-                ...sciAxis,
-                axisLabel: {
-                  ...sciAxis.axisLabel,
-                  formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
-                },
-                splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
-              }
-            : {
-                type: 'value',
-                axisLabel: {
-                  color: textColor,
-                  fontSize: 10,
-                  formatter: (v: number) => (hideAmounts ? '*' : v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
-                },
-                splitLine: { lineStyle: { color: splitColor } }
-              },
-          series: scholarMode
-            ? [
-                {
-                  name: '收入',
-                  type: 'line',
-                  smooth: false,
-                  symbol: 'circle',
-                  symbolSize: 6,
-                  itemStyle: { color: sciColors.cardBg, borderColor: sciColors.income, borderWidth: 1.8 },
-                  lineStyle: { width: 2, color: sciColors.income },
-                  data: pts.map((p) => Number(centsToYuanString(p.incomeCents)))
-                },
-                {
-                  name: '支出',
-                  type: 'line',
-                  smooth: false,
-                  symbol: 'rect',
-                  symbolSize: 6,
-                  itemStyle: { color: sciColors.expense, borderColor: sciColors.expense, borderWidth: 1 },
-                  lineStyle: { width: 2, color: sciColors.expense },
-                  data: pts.map((p) => Number(centsToYuanString(p.expenseCents)))
-                },
-                {
-                  name: '结余',
-                  type: 'line',
-                  smooth: false,
-                  symbol: 'diamond',
-                  symbolSize: 6,
-                  itemStyle: { color: sciColors.balance },
-                  lineStyle: { width: 1.6, type: 'dashed', color: sciColors.balance },
-                  data: pts.map((p) => Number(centsToYuanString(p.balanceCents)))
-                }
-              ]
-            : [
-                {
-                  name: '收入',
-                  type: 'line',
-                  smooth: true,
-                  symbolSize: 5,
-                  itemStyle: { color: '#10b981' },
-                  lineStyle: { width: 2.5, color: '#10b981' },
-                  data: pts.map((p) => Number(centsToYuanString(p.incomeCents)))
-                },
-                {
-                  name: '支出',
-                  type: 'line',
-                  smooth: true,
-                  symbolSize: 5,
-                  itemStyle: { color: '#f43f5e' },
-                  lineStyle: { width: 2.5, color: '#f43f5e' },
-                  data: pts.map((p) => Number(centsToYuanString(p.expenseCents)))
-                },
-                {
-                  name: '结余',
-                  type: 'line',
-                  smooth: true,
-                  symbolSize: 4,
-                  itemStyle: { color: '#6366f1' },
-                  lineStyle: { width: 2, type: 'dashed', color: '#6366f1' },
-                  data: pts.map((p) => Number(centsToYuanString(p.balanceCents)))
-                }
-              ]
-        });
-      } else {
-        const pts = netWorthTrend.points;
-        instance.setOption({
-          tooltip: {
-            ...(scholarMode ? sciTooltip : { confine: true }),
-            trigger: 'axis',
-            formatter: (params: Array<{ dataIndex: number }>) => {
-              if (!params || params.length === 0) return '';
-              const pt = pts[params[0].dataIndex];
-              if (!pt) return '';
-              return `<b>${escapeHtml(pt.month)} 月末</b><br/>账户净资产: ${
-                hideAmounts ? '****' : formatMoney(pt.netWorthCents)
-              }<br/>资产: ${hideAmounts ? '****' : formatMoney(pt.assetsCents)} · 负债: ${
-                hideAmounts ? '****' : formatMoney(pt.liabilitiesCents)
-              }`;
+              splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
             }
-          },
-          grid: { left: 48, right: 14, top: 20, bottom: 28 },
-          xAxis: scholarMode
-            ? {
-                type: 'category',
-                data: pts.map((p) => p.label),
-                ...sciAxis
+          : {
+              type: 'value',
+              axisLabel: {
+                color: textColor,
+                fontSize: 10,
+                formatter: (v: number) => (hideAmounts ? '*' : v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+              },
+              splitLine: { lineStyle: { color: splitColor } }
+            },
+        series: scholarMode
+          ? [
+              {
+                name: '收入',
+                type: 'line',
+                smooth: false,
+                symbol: 'circle',
+                symbolSize: 6,
+                itemStyle: { color: sciColors.cardBg, borderColor: sciColors.income, borderWidth: 1.8 },
+                lineStyle: { width: 2, color: sciColors.income },
+                data: pts.map((p) => Number(centsToYuanString(p.incomeCents)))
+              },
+              {
+                name: '支出',
+                type: 'line',
+                smooth: false,
+                symbol: 'rect',
+                symbolSize: 6,
+                itemStyle: { color: sciColors.expense, borderColor: sciColors.expense, borderWidth: 1 },
+                lineStyle: { width: 2, color: sciColors.expense },
+                data: pts.map((p) => Number(centsToYuanString(p.expenseCents)))
+              },
+              {
+                name: '结余',
+                type: 'line',
+                smooth: false,
+                symbol: 'diamond',
+                symbolSize: 6,
+                itemStyle: { color: sciColors.balance },
+                lineStyle: { width: 1.6, type: 'dashed', color: sciColors.balance },
+                data: pts.map((p) => Number(centsToYuanString(p.balanceCents)))
               }
-            : {
-                type: 'category',
-                data: pts.map((p) => p.label),
-                axisLabel: { color: textColor, fontSize: 10 },
-                axisLine: { lineStyle: { color: splitColor } }
+            ]
+          : [
+              {
+                name: '收入',
+                type: 'line',
+                smooth: true,
+                symbolSize: 5,
+                itemStyle: { color: '#10b981' },
+                lineStyle: { width: 2.5, color: '#10b981' },
+                data: pts.map((p) => Number(centsToYuanString(p.incomeCents)))
               },
-          yAxis: scholarMode
-            ? {
-                type: 'value',
-                ...sciAxis,
-                axisLabel: {
-                  ...sciAxis.axisLabel,
-                  formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
-                },
-                splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
+              {
+                name: '支出',
+                type: 'line',
+                smooth: true,
+                symbolSize: 5,
+                itemStyle: { color: '#f43f5e' },
+                lineStyle: { width: 2.5, color: '#f43f5e' },
+                data: pts.map((p) => Number(centsToYuanString(p.expenseCents)))
+              },
+              {
+                name: '结余',
+                type: 'line',
+                smooth: true,
+                symbolSize: 4,
+                itemStyle: { color: '#6366f1' },
+                lineStyle: { width: 2, type: 'dashed', color: '#6366f1' },
+                data: pts.map((p) => Number(centsToYuanString(p.balanceCents)))
               }
-            : {
-                type: 'value',
-                axisLabel: {
-                  color: textColor,
-                  fontSize: 10,
-                  formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
-                },
-                splitLine: { lineStyle: { color: splitColor } }
-              },
-          series: [
-            {
-              name: '账户净资产',
-              type: 'line',
-              smooth: !scholarMode,
-              symbol: 'circle',
-              symbolSize: 6,
-              itemStyle: scholarMode
-                ? { color: sciColors.cardBg, borderColor: sciColors.netWorth, borderWidth: 2 }
-                : { color: '#0ea5e9' },
-              lineStyle: { width: scholarMode ? 2.2 : 2.5, color: scholarMode ? sciColors.netWorth : '#0ea5e9' },
-              areaStyle: {
-                color: scholarMode
-                  ? sciColors.netWorthArea
-                  : isDark
-                    ? 'rgba(14, 165, 233, 0.16)'
-                    : 'rgba(14, 165, 233, 0.14)'
-              },
-              data: pts.map((p) => Number(centsToYuanString(p.netWorthCents)))
-            }
-          ]
-        });
-      }
-    };
+            ]
+      };
+    }
 
-    void renderChart();
-    const handleResize = () => chart?.resize();
-    window.addEventListener('resize', handleResize);
-    return () => {
-      disposed = true;
-      window.removeEventListener('resize', handleResize);
-      trendChartInstRef.current = null;
-      chart?.dispose();
+    const pts = netWorthTrend.points;
+    return {
+      tooltip: {
+        ...(scholarMode ? sciTooltip : { confine: true }),
+        trigger: 'axis',
+        formatter: (params: Array<{ dataIndex: number }>) => {
+          if (!params || params.length === 0) return '';
+          const pt = pts[params[0].dataIndex];
+          if (!pt) return '';
+          return `<b>${escapeHtml(pt.month)} 月末</b><br/>账户净资产: ${
+            hideAmounts ? '****' : formatMoney(pt.netWorthCents)
+          }<br/>资产: ${hideAmounts ? '****' : formatMoney(pt.assetsCents)} · 负债: ${
+            hideAmounts ? '****' : formatMoney(pt.liabilitiesCents)
+          }`;
+        }
+      },
+      grid: { left: 48, right: 14, top: 20, bottom: 28 },
+      xAxis: scholarMode
+        ? {
+            type: 'category',
+            data: pts.map((p) => p.label),
+            ...sciAxis
+          }
+        : {
+            type: 'category',
+            data: pts.map((p) => p.label),
+            axisLabel: { color: textColor, fontSize: 10 },
+            axisLine: { lineStyle: { color: splitColor } }
+          },
+      yAxis: scholarMode
+        ? {
+            type: 'value',
+            ...sciAxis,
+            axisLabel: {
+              ...sciAxis.axisLabel,
+              formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+            },
+            splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
+          }
+        : {
+            type: 'value',
+            axisLabel: {
+              color: textColor,
+              fontSize: 10,
+              formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+            },
+            splitLine: { lineStyle: { color: splitColor } }
+          },
+      series: [
+        {
+          name: '账户净资产',
+          type: 'line',
+          smooth: !scholarMode,
+          symbol: 'circle',
+          symbolSize: 6,
+          itemStyle: scholarMode
+            ? { color: sciColors.cardBg, borderColor: sciColors.netWorth, borderWidth: 2 }
+            : { color: '#0ea5e9' },
+          lineStyle: { width: scholarMode ? 2.2 : 2.5, color: scholarMode ? sciColors.netWorth : '#0ea5e9' },
+          areaStyle: {
+            color: scholarMode
+              ? sciColors.netWorthArea
+              : isDark
+                ? 'rgba(14, 165, 233, 0.16)'
+                : 'rgba(14, 165, 233, 0.14)'
+          },
+          data: pts.map((p) => Number(centsToYuanString(p.netWorthCents)))
+        }
+      ]
     };
   }, [section, trendTab, multiMonthCmp, netWorthTrend, isDark, hideAmounts, scholarMode]);
 
@@ -725,7 +695,14 @@ export function StatsInsightsSection({
               </div>
             )}
 
-            <div ref={trendChartRef} className="w-full h-56" />
+            <EChartBox
+            option={trendChartOption}
+            isDark={isDark}
+            className="w-full h-56"
+            onChartReady={(inst) => {
+              trendChartInstRef.current = inst;
+            }}
+          />
           </div>
 
           {/* SCI 生物/医学论文三线表：多月量化明细表（Table 2） */}

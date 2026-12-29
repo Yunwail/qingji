@@ -12,6 +12,12 @@ import { isValidDateString } from '../utils/date';
 import { MAX_AMOUNT_CENTS } from '../utils/money';
 
 export function generateId(prefix: string): string {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    const uuid = cryptoObj.randomUUID().replace(/-/g, '').slice(0, 14);
+    return `${prefix}_${uuid}`;
+  }
+  // 非安全上下文（如局域网 HTTP 真机）降级方案
   const rand = Math.random().toString(36).slice(2, 10);
   const ts = Date.now().toString(36);
   return `${prefix}_${ts}_${rand}`;

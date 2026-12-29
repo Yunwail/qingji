@@ -196,8 +196,16 @@ export interface CloudSyncConfig {
   token: string;
   gistId: string;
   lastSyncAt: number | null;
-  lastSyncStatus: 'idle' | 'success' | 'error';
+  lastSyncStatus: 'idle' | 'success' | 'error' | 'conflict';
   lastSyncMessage: string;
+  /** 上次成功同步/拉取时云端 Gist 的 ETag（用于 If-None-Match 零流量冲突预检） */
+  lastRemoteEtag?: string;
+  /** 上次成功同步/拉取时云端 Gist 的 updated_at（配合 ETag 二次校验防止弱 ETag 轮换误报） */
+  lastRemoteUpdatedAt?: string;
+  /** 最近一次备份 JSON 的字节大小（用于 5MB 提示 / 8MB 警告） */
+  lastBackupBytes?: number;
+  /** 检测到云端冲突时的远端 updated_at */
+  conflictRemoteUpdatedAt?: string;
 }
 
 export type InvoiceStatus = 'unused' | 'submitted' | 'reimbursed';

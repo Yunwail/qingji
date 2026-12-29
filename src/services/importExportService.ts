@@ -5,6 +5,7 @@ import {
   getCustomDrinkPresets,
   getPreferences,
   savePreferences,
+  withRevisionSuppressed,
   type QingJiDB
 } from '../db/database';
 import type {
@@ -1238,7 +1239,15 @@ const AppBackupSchema = z.object({
 
 export type AppBackupPayload = z.infer<typeof AppBackupSchema>;
 
-export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string> {
+export interface ExportBackupOptions {
+  /** 设为 true 时不写回 lastBackupAt/lastBackupTxCount（用于崩溃兜底只读导出，避免二次副作用） */
+  skipMetaWrite?: boolean;
+}
+
+export async function exportBackupJson(
+  targetDb: QingJiDB = db,
+  options: ExportBackupOptions = {}
+): Promise<string> {
   const [
     accounts,
     categories,
@@ -1282,12 +1291,21 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
   ]);
 
   const now = Date.now();
-  const nextPrefs: AppPreferences = {
-    ...preferences,
-    lastBackupAt: now,
-    lastBackupTxCount: transactions.length
-  };
-  await savePreferences({ lastBackupAt: now, lastBackupTxCount: transactions.length }, targetDb);
+  const nextPrefs: AppPreferences = options.skipMetaWrite
+    ? preferences
+    : {
+        ...preferences,
+        lastBackupAt: now,
+        lastBackupTxCount: transactions.length
+      };
+
+  if (!options.skipMetaWrite) {
+    // 暂停 dataRevision 通知，避免导出/自动备份写回 lastBackupAt 触发无限自循环
+    await withRevisionSuppressed(
+      () => savePreferences({ lastBackupAt: now, lastBackupTxCount: transactions.length }, targetDb),
+      targetDb
+    );
+  }
 
   // 注意：刻意不导出 aiConfig 与 cloudSyncConfig（彻底排除密钥避免备份文件泄密）
   const data = {
@@ -1324,6 +1342,64 @@ export async function exportBackupJson(targetDb: QingJiDB = db): Promise<string>
   };
 
   return JSON.stringify(payload, null, 2);
+}
+
+/**
+ * 极端崩溃兜底只读导出：不做任何写入、不抛整包异常，使用 Promise.allSettled 尽力抢救所有本地表数据，
+ * 并主动剥离 aiConfig 与 cloudSyncConfig 敏感凭据。
+ */
+export async function emergencyDumpAllTablesJson(targetDb: QingJiDB = db): Promise<string> {
+  const tableReaders: Array<[string, () => Promise<unknown>]> = [
+    ['accounts', () => targetDb.accounts.toArray()],
+    ['categories', () => targetDb.categories.toArray()],
+    ['transactions', () => targetDb.transactions.toArray()],
+    ['ledgerEntries', () => targetDb.ledgerEntries.toArray()],
+    ['debts', () => targetDb.debts.toArray()],
+    ['debtRepayments', () => targetDb.debtRepayments.toArray()],
+    ['budgets', () => targetDb.budgets.toArray()],
+    ['importBatches', () => targetDb.importBatches.toArray()],
+    ['invoices', () => targetDb.invoices.toArray()],
+    ['invoiceHeaders', () => targetDb.invoiceHeaders.toArray()],
+    ['fixedPlans', () => targetDb.fixedPlans.toArray()],
+    ['consumables', () => targetDb.consumables.toArray()],
+    ['gearItems', () => targetDb.gearItems.toArray()],
+    ['drinkLogs', () => targetDb.drinkLogs.toArray()],
+    ['wishlistItems', () => targetDb.wishlistItems.toArray()],
+    ['sleepRecords', () => targetDb.sleepRecords.toArray()],
+    ['careRoutines', () => targetDb.careRoutines.toArray()],
+    [
+      'settings',
+      async () => {
+        const rows = await targetDb.settings.toArray();
+        return rows.filter((r) => r.key !== 'aiConfig' && r.key !== 'cloudSyncConfig');
+      }
+    ]
+  ];
+
+  const settled = await Promise.allSettled(tableReaders.map(([, fn]) => fn()));
+  const tables: Record<string, unknown> = {};
+  const errors: Record<string, string> = {};
+
+  settled.forEach((result, idx) => {
+    const name = tableReaders[idx][0];
+    if (result.status === 'fulfilled') {
+      tables[name] = result.value;
+    } else {
+      tables[name] = [];
+      errors[name] = result.reason instanceof Error ? result.reason.message : String(result.reason);
+    }
+  });
+
+  return JSON.stringify(
+    {
+      emergencyDump: true,
+      exportedAt: new Date().toISOString(),
+      tables,
+      errors
+    },
+    null,
+    2
+  );
 }
 
 /**
@@ -1401,73 +1477,75 @@ export async function restoreBackupJson(
   const payload = validateBackupPayload(rawJson);
   const { data } = payload;
 
-  await targetDb.transaction(
-    'rw',
-    [
-      targetDb.accounts,
-      targetDb.categories,
-      targetDb.transactions,
-      targetDb.ledgerEntries,
-      targetDb.debts,
-      targetDb.debtRepayments,
-      targetDb.budgets,
-      targetDb.importBatches,
-      targetDb.invoices,
-      targetDb.invoiceHeaders,
-      targetDb.fixedPlans,
-      targetDb.consumables,
-      targetDb.gearItems,
-      targetDb.drinkLogs,
-      targetDb.wishlistItems,
-      targetDb.sleepRecords,
-      targetDb.careRoutines,
-      targetDb.settings
-    ],
-    async () => {
-      await targetDb.accounts.clear();
-      await targetDb.categories.clear();
-      await targetDb.transactions.clear();
-      await targetDb.ledgerEntries.clear();
-      await targetDb.debts.clear();
-      await targetDb.debtRepayments.clear();
-      await targetDb.budgets.clear();
-      await targetDb.importBatches.clear();
-      await targetDb.invoices.clear();
-      await targetDb.invoiceHeaders.clear();
-      await targetDb.fixedPlans.clear();
-      await targetDb.consumables.clear();
-      await targetDb.gearItems.clear();
-      await targetDb.drinkLogs.clear();
-      await targetDb.wishlistItems.clear();
-      await targetDb.sleepRecords.clear();
-      await targetDb.careRoutines.clear();
+  await withRevisionSuppressed(async () => {
+    await targetDb.transaction(
+      'rw',
+      [
+        targetDb.accounts,
+        targetDb.categories,
+        targetDb.transactions,
+        targetDb.ledgerEntries,
+        targetDb.debts,
+        targetDb.debtRepayments,
+        targetDb.budgets,
+        targetDb.importBatches,
+        targetDb.invoices,
+        targetDb.invoiceHeaders,
+        targetDb.fixedPlans,
+        targetDb.consumables,
+        targetDb.gearItems,
+        targetDb.drinkLogs,
+        targetDb.wishlistItems,
+        targetDb.sleepRecords,
+        targetDb.careRoutines,
+        targetDb.settings
+      ],
+      async () => {
+        await targetDb.accounts.clear();
+        await targetDb.categories.clear();
+        await targetDb.transactions.clear();
+        await targetDb.ledgerEntries.clear();
+        await targetDb.debts.clear();
+        await targetDb.debtRepayments.clear();
+        await targetDb.budgets.clear();
+        await targetDb.importBatches.clear();
+        await targetDb.invoices.clear();
+        await targetDb.invoiceHeaders.clear();
+        await targetDb.fixedPlans.clear();
+        await targetDb.consumables.clear();
+        await targetDb.gearItems.clear();
+        await targetDb.drinkLogs.clear();
+        await targetDb.wishlistItems.clear();
+        await targetDb.sleepRecords.clear();
+        await targetDb.careRoutines.clear();
 
-      if (data.accounts.length > 0) await targetDb.accounts.bulkAdd(data.accounts);
-      if (data.categories.length > 0) await targetDb.categories.bulkAdd(data.categories);
-      if (data.transactions.length > 0) await targetDb.transactions.bulkAdd(data.transactions);
-      if (data.ledgerEntries.length > 0) await targetDb.ledgerEntries.bulkAdd(data.ledgerEntries);
-      if (data.debts.length > 0) await targetDb.debts.bulkAdd(data.debts);
-      if (data.debtRepayments.length > 0) await targetDb.debtRepayments.bulkAdd(data.debtRepayments);
-      if (data.budgets.length > 0) await targetDb.budgets.bulkAdd(data.budgets);
-      if (data.importBatches.length > 0) await targetDb.importBatches.bulkAdd(data.importBatches);
-      if (data.invoices && data.invoices.length > 0) await targetDb.invoices.bulkAdd(data.invoices);
-      if (data.invoiceHeaders && data.invoiceHeaders.length > 0) await targetDb.invoiceHeaders.bulkAdd(data.invoiceHeaders);
-      if (data.fixedPlans && data.fixedPlans.length > 0) await targetDb.fixedPlans.bulkAdd(data.fixedPlans);
-      if (data.consumables && data.consumables.length > 0) await targetDb.consumables.bulkAdd(data.consumables);
-      if (data.gearItems && data.gearItems.length > 0) await targetDb.gearItems.bulkAdd(data.gearItems);
-      if (data.drinkLogs && data.drinkLogs.length > 0) await targetDb.drinkLogs.bulkAdd(data.drinkLogs);
-      if (data.wishlistItems && data.wishlistItems.length > 0) await targetDb.wishlistItems.bulkAdd(data.wishlistItems);
-      if (data.sleepRecords && data.sleepRecords.length > 0) await targetDb.sleepRecords.bulkAdd(data.sleepRecords);
-      if (data.careRoutines && data.careRoutines.length > 0) await targetDb.careRoutines.bulkAdd(data.careRoutines);
+        if (data.accounts.length > 0) await targetDb.accounts.bulkAdd(data.accounts);
+        if (data.categories.length > 0) await targetDb.categories.bulkAdd(data.categories);
+        if (data.transactions.length > 0) await targetDb.transactions.bulkAdd(data.transactions);
+        if (data.ledgerEntries.length > 0) await targetDb.ledgerEntries.bulkAdd(data.ledgerEntries);
+        if (data.debts.length > 0) await targetDb.debts.bulkAdd(data.debts);
+        if (data.debtRepayments.length > 0) await targetDb.debtRepayments.bulkAdd(data.debtRepayments);
+        if (data.budgets.length > 0) await targetDb.budgets.bulkAdd(data.budgets);
+        if (data.importBatches.length > 0) await targetDb.importBatches.bulkAdd(data.importBatches);
+        if (data.invoices && data.invoices.length > 0) await targetDb.invoices.bulkAdd(data.invoices);
+        if (data.invoiceHeaders && data.invoiceHeaders.length > 0) await targetDb.invoiceHeaders.bulkAdd(data.invoiceHeaders);
+        if (data.fixedPlans && data.fixedPlans.length > 0) await targetDb.fixedPlans.bulkAdd(data.fixedPlans);
+        if (data.consumables && data.consumables.length > 0) await targetDb.consumables.bulkAdd(data.consumables);
+        if (data.gearItems && data.gearItems.length > 0) await targetDb.gearItems.bulkAdd(data.gearItems);
+        if (data.drinkLogs && data.drinkLogs.length > 0) await targetDb.drinkLogs.bulkAdd(data.drinkLogs);
+        if (data.wishlistItems && data.wishlistItems.length > 0) await targetDb.wishlistItems.bulkAdd(data.wishlistItems);
+        if (data.sleepRecords && data.sleepRecords.length > 0) await targetDb.sleepRecords.bulkAdd(data.sleepRecords);
+        if (data.careRoutines && data.careRoutines.length > 0) await targetDb.careRoutines.bulkAdd(data.careRoutines);
 
-      if (data.preferences) {
-        await targetDb.settings.put({ key: 'preferences', value: data.preferences });
+        if (data.preferences) {
+          await targetDb.settings.put({ key: 'preferences', value: data.preferences });
+        }
+        if (data.customDrinkPresets) {
+          await targetDb.settings.put({ key: 'customDrinkPresets', value: data.customDrinkPresets });
+        }
       }
-      if (data.customDrinkPresets) {
-        await targetDb.settings.put({ key: 'customDrinkPresets', value: data.customDrinkPresets });
-      }
-    }
-  );
+    );
+  }, targetDb);
 
   return {
     accounts: data.accounts.length,

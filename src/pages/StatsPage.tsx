@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUpDown, CalendarClock, ChevronLeft, ChevronRight, Download, FileText, Settings, Sparkles, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../db/database';
@@ -28,6 +28,7 @@ import {
   SCI_FONT_FAMILY
 } from '../utils/sciChartTheme';
 import { exportEChartPng, type ExportableEChart } from '../utils/sciExport';
+import { EChartBox } from '../components/common/EChartBox';
 
 type DrillSortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
 
@@ -251,256 +252,186 @@ export function StatsPage({
     };
   }, [drillParent]);
 
-  const pieRef = useRef<HTMLDivElement | null>(null);
-  const barRef = useRef<HTMLDivElement | null>(null);
-  const subPieRef = useRef<HTMLDivElement | null>(null);
   const pieInstRef = useRef<ExportableEChart | null>(null);
   const barInstRef = useRef<ExportableEChart | null>(null);
 
-  // 主页面：一级/二级饼图 + 趋势柱状图（科研模式下采用 Nature/Cell NPG + GraphPad Prism 绘图规范）
-  useEffect(() => {
-    let disposed = false;
-    let pieChart: { dispose: () => void; resize: () => void } | null = null;
-    let barChart: { dispose: () => void; resize: () => void } | null = null;
-
-    const renderCharts = async () => {
-      const [
-        echarts,
-        { PieChart, BarChart },
-        { TooltipComponent, GridComponent, MarkLineComponent },
-        { CanvasRenderer }
-      ] = await Promise.all([
-        import('echarts/core'),
-        import('echarts/charts'),
-        import('echarts/components'),
-        import('echarts/renderers')
-      ]);
-
-      if (disposed) return;
-      echarts.use([PieChart, BarChart, TooltipComponent, GridComponent, MarkLineComponent, CanvasRenderer]);
-
-      const textColor = isDark ? '#cbd5e1' : '#475569';
-      const splitColor = isDark ? '#1e293b' : '#f1f5f9';
-      const sciColors = getSciSemanticColors(isDark);
-      const sciAxis = buildSciAxisBase(isDark);
-      const sciTooltip = buildSciTooltipBase(isDark);
-
-      if (pieRef.current && pieItems.length > 0) {
-        const instance = echarts.init(pieRef.current);
-        pieChart = instance;
-        pieInstRef.current = instance;
-        instance.setOption({
-          tooltip: {
-            ...(scholarMode ? sciTooltip : { confine: true }),
-            trigger: 'item',
-            formatter: (params: { name: string; value: number; percent: number }) =>
-              `<b>${escapeHtml(params.name)}</b><br/>${hideAmounts ? '****' : `¥${params.value.toFixed(2)}`} (${params.percent}%)`
+  // 主页面：一级/二级饼图配置（科研模式下采用 Nature/Cell NPG 配色）
+  const pieOption = useMemo(() => {
+    if (pieItems.length === 0) return null;
+    const sciColors = getSciSemanticColors(isDark);
+    const sciTooltip = buildSciTooltipBase(isDark);
+    return {
+      tooltip: {
+        ...(scholarMode ? sciTooltip : { confine: true }),
+        trigger: 'item',
+        formatter: (params: { name: string; value: number; percent: number }) =>
+          `<b>${escapeHtml(params.name)}</b><br/>${hideAmounts ? '****' : `¥${params.value.toFixed(2)}`} (${params.percent}%)`
+      },
+      series: [
+        {
+          type: 'pie',
+          radius: scholarMode ? ['54%', '82%'] : ['52%', '82%'],
+          center: ['50%', '50%'],
+          avoidLabelOverlap: true,
+          itemStyle: {
+            borderRadius: scholarMode ? 2 : 6,
+            borderColor: sciColors.cardBg,
+            borderWidth: scholarMode ? 1.8 : 2
           },
-          series: [
-            {
-              type: 'pie',
-              radius: scholarMode ? ['54%', '82%'] : ['52%', '82%'],
-              center: ['50%', '50%'],
-              avoidLabelOverlap: true,
-              itemStyle: {
-                borderRadius: scholarMode ? 2 : 6,
-                borderColor: sciColors.cardBg,
-                borderWidth: scholarMode ? 1.8 : 2
-              },
-              label: { show: false },
-              labelLine: { show: false },
-              emphasis: {
-                scale: true,
-                scaleSize: 5
-              },
-              data: pieItems.slice(0, 10).map((item, idx) => ({
-                name: item.name,
-                value: Number(centsToYuanString(item.netCents)),
-                itemStyle: { color: scholarMode ? getNpgColor(idx, isDark) : item.color }
-              }))
-            }
-          ]
-        });
-      }
-
-      if (barRef.current) {
-        const instance = echarts.init(barRef.current);
-        barChart = instance;
-        barInstRef.current = instance;
-        const barFill = scholarMode
-          ? metric === 'expense'
-            ? sciColors.expense
-            : sciColors.income
-          : metric === 'expense'
-            ? '#f43f5e'
-            : '#10b981';
-        const barBorder = scholarMode
-          ? metric === 'expense'
-            ? sciColors.expenseBorder
-            : sciColors.incomeBorder
-          : 'transparent';
-        const meanYuan = Number((barDescriptiveStats.mean / 100).toFixed(2));
-
-        instance.setOption({
-          tooltip: {
-            ...(scholarMode ? sciTooltip : { confine: true }),
-            trigger: 'axis',
-            axisPointer: { type: 'shadow' },
-            formatter: (params: Array<{ name: string; value: number }>) => {
-              const p = params[0];
-              if (!p) return '';
-              return `<b>${escapeHtml(p.name)}</b><br/>${metric === 'expense' ? '支出' : '收入'}: ${
-                hideAmounts ? '****' : `¥${Number(p.value).toFixed(2)}`
-              }`;
-            }
+          label: { show: false },
+          labelLine: { show: false },
+          emphasis: {
+            scale: true,
+            scaleSize: 5
           },
-          grid: { left: 46, right: 14, top: scholarMode ? 22 : 16, bottom: 28 },
-          xAxis: scholarMode
-            ? {
-                type: 'category',
-                data: trendPoints.map((p) => p.label),
-                ...sciAxis
-              }
-            : {
-                type: 'category',
-                data: trendPoints.map((p) => p.label),
-                axisLabel: { color: textColor, fontSize: 10 },
-                axisLine: { lineStyle: { color: splitColor } }
-              },
-          yAxis: scholarMode
-            ? {
-                type: 'value',
-                name: 'CNY (¥)',
-                nameTextStyle: {
-                  color: sciColors.axisTitle,
-                  fontSize: 9,
-                  fontFamily: SCI_FONT_FAMILY,
-                  padding: [0, 0, 0, -14]
-                },
-                ...sciAxis,
-                axisLabel: {
-                  ...sciAxis.axisLabel,
-                  formatter: (v: number) => (hideAmounts ? '*' : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v))
-                },
-                splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
-              }
-            : {
-                type: 'value',
-                axisLabel: { color: textColor, fontSize: 10 },
-                splitLine: { lineStyle: { color: splitColor } }
-              },
-          series: [
-            {
-              type: 'bar',
-              barMaxWidth: scholarMode ? 14 : 18,
-              itemStyle: {
-                borderRadius: scholarMode ? [1, 1, 0, 0] : [4, 4, 0, 0],
-                color: barFill,
-                borderColor: barBorder,
-                borderWidth: scholarMode ? 0.9 : 0
-              },
-              markLine:
-                scholarMode && meanYuan > 0
-                  ? {
-                      silent: true,
-                      symbol: ['none', 'none'],
-                      lineStyle: { color: sciColors.meanLine, type: 'dashed', width: 1.1 },
-                      label: {
-                        show: true,
-                        position: 'insideEndTop',
-                        color: sciColors.axisLabel,
-                        fontSize: 9,
-                        fontFamily: SCI_FONT_FAMILY,
-                        formatter: () => (hideAmounts ? 'Mean' : `Mean ¥${meanYuan.toFixed(0)}`)
-                      },
-                      data: [{ yAxis: meanYuan }]
-                    }
-                  : undefined,
-              data: trendPoints.map((p) => {
-                const raw = metric === 'expense' ? p.expenseCents : p.incomeCents;
-                return Number(centsToYuanString(Math.max(0, raw)));
-              })
-            }
-          ]
-        });
-      }
+          data: pieItems.slice(0, 10).map((item, idx) => ({
+            name: item.name,
+            value: Number(centsToYuanString(item.netCents)),
+            itemStyle: { color: scholarMode ? getNpgColor(idx, isDark) : item.color }
+          }))
+        }
+      ]
     };
+  }, [pieItems, isDark, scholarMode, hideAmounts]);
 
-    void renderCharts();
+  // 主页面：趋势柱状图配置（GraphPad Prism 规范 + Mean 虚线）
+  const barOption = useMemo(() => {
+    const textColor = isDark ? '#cbd5e1' : '#475569';
+    const splitColor = isDark ? '#1e293b' : '#f1f5f9';
+    const sciColors = getSciSemanticColors(isDark);
+    const sciAxis = buildSciAxisBase(isDark);
+    const sciTooltip = buildSciTooltipBase(isDark);
 
-    const handleResize = () => {
-      pieChart?.resize();
-      barChart?.resize();
-    };
-    window.addEventListener('resize', handleResize);
+    const barFill = scholarMode
+      ? metric === 'expense'
+        ? sciColors.expense
+        : sciColors.income
+      : metric === 'expense'
+        ? '#f43f5e'
+        : '#10b981';
+    const barBorder = scholarMode
+      ? metric === 'expense'
+        ? sciColors.expenseBorder
+        : sciColors.incomeBorder
+      : 'transparent';
+    const meanYuan = Number((barDescriptiveStats.mean / 100).toFixed(2));
 
-    return () => {
-      disposed = true;
-      window.removeEventListener('resize', handleResize);
-      pieInstRef.current = null;
-      barInstRef.current = null;
-      pieChart?.dispose();
-      barChart?.dispose();
-    };
-  }, [pieItems, trendPoints, metric, isDark, statsTab, scholarMode, hideAmounts, barDescriptiveStats.mean]);
-
-  // 下钻抽屉内：一级分类下的「二级分类占比饼状图」
-  useEffect(() => {
-    if (!drillParent || drillLeaf || subBreakdown.pie.length === 0) return;
-    let disposed = false;
-    let chart: { dispose: () => void; resize: () => void } | null = null;
-
-    const renderSubPie = async () => {
-      const [echarts, { PieChart }, { TooltipComponent }, { CanvasRenderer }] = await Promise.all([
-        import('echarts/core'),
-        import('echarts/charts'),
-        import('echarts/components'),
-        import('echarts/renderers')
-      ]);
-      if (disposed || !subPieRef.current) return;
-      echarts.use([PieChart, TooltipComponent, CanvasRenderer]);
-
-      const sciColors = getSciSemanticColors(isDark);
-      const sciTooltip = buildSciTooltipBase(isDark);
-      const instance = echarts.init(subPieRef.current);
-      chart = instance;
-      instance.setOption({
-        tooltip: {
-          ...(scholarMode ? sciTooltip : { confine: true }),
-          trigger: 'item',
-          formatter: (params: { name: string; value: number; percent: number }) =>
-            `<b>${escapeHtml(params.name)}</b><br/>${hideAmounts ? '****' : `¥${params.value.toFixed(2)}`} (${params.percent}%)`
-        },
-        series: [
-          {
-            type: 'pie',
-            radius: scholarMode ? ['54%', '82%'] : ['52%', '82%'],
-            center: ['50%', '50%'],
-            itemStyle: {
-              borderRadius: scholarMode ? 2 : 6,
-              borderColor: sciColors.cardBg,
-              borderWidth: scholarMode ? 1.8 : 2
-            },
-            label: { show: false },
-            labelLine: { show: false },
-            emphasis: { scale: true, scaleSize: 5 },
-            data: subBreakdown.pie.map((item, idx) => ({
-              name: item.name,
-              value: Number(centsToYuanString(item.netCents)),
-              itemStyle: { color: scholarMode ? getNpgColor(idx, isDark) : item.color }
-            }))
+    return {
+      tooltip: {
+        ...(scholarMode ? sciTooltip : { confine: true }),
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params: Array<{ name: string; value: number }>) => {
+          const p = params[0];
+          if (!p) return '';
+          return `<b>${escapeHtml(p.name)}</b><br/>${metric === 'expense' ? '支出' : '收入'}: ${
+            hideAmounts ? '****' : `¥${Number(p.value).toFixed(2)}`
+          }`;
+        }
+      },
+      grid: { left: 46, right: 14, top: scholarMode ? 22 : 16, bottom: 28 },
+      xAxis: scholarMode
+        ? {
+            type: 'category',
+            data: trendPoints.map((p) => p.label),
+            ...sciAxis
           }
-        ]
-      });
+        : {
+            type: 'category',
+            data: trendPoints.map((p) => p.label),
+            axisLabel: { color: textColor, fontSize: 10 },
+            axisLine: { lineStyle: { color: splitColor } }
+          },
+      yAxis: scholarMode
+        ? {
+            type: 'value',
+            name: 'CNY (¥)',
+            nameTextStyle: {
+              color: sciColors.axisTitle,
+              fontSize: 9,
+              fontFamily: SCI_FONT_FAMILY,
+              padding: [0, 0, 0, -14]
+            },
+            ...sciAxis,
+            axisLabel: {
+              ...sciAxis.axisLabel,
+              formatter: (v: number) => (hideAmounts ? '*' : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v))
+            },
+            splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
+          }
+        : {
+            type: 'value',
+            axisLabel: { color: textColor, fontSize: 10 },
+            splitLine: { lineStyle: { color: splitColor } }
+          },
+      series: [
+        {
+          type: 'bar',
+          barMaxWidth: scholarMode ? 14 : 18,
+          itemStyle: {
+            borderRadius: scholarMode ? [1, 1, 0, 0] : [4, 4, 0, 0],
+            color: barFill,
+            borderColor: barBorder,
+            borderWidth: scholarMode ? 0.9 : 0
+          },
+          markLine:
+            scholarMode && meanYuan > 0
+              ? {
+                  silent: true,
+                  symbol: ['none', 'none'],
+                  lineStyle: { color: sciColors.meanLine, type: 'dashed', width: 1.1 },
+                  label: {
+                    show: true,
+                    position: 'insideEndTop',
+                    color: sciColors.axisLabel,
+                    fontSize: 9,
+                    fontFamily: SCI_FONT_FAMILY,
+                    formatter: () => (hideAmounts ? 'Mean' : `Mean ¥${meanYuan.toFixed(0)}`)
+                  },
+                  data: [{ yAxis: meanYuan }]
+                }
+              : undefined,
+          data: trendPoints.map((p) => {
+            const raw = metric === 'expense' ? p.expenseCents : p.incomeCents;
+            return Number(centsToYuanString(Math.max(0, raw)));
+          })
+        }
+      ]
     };
+  }, [trendPoints, metric, isDark, scholarMode, hideAmounts, barDescriptiveStats.mean]);
 
-    void renderSubPie();
-    const handleResize = () => chart?.resize();
-    window.addEventListener('resize', handleResize);
-    return () => {
-      disposed = true;
-      window.removeEventListener('resize', handleResize);
-      chart?.dispose();
+  // 下钻抽屉内：一级分类下的「二级分类占比饼状图」配置
+  const subPieOption = useMemo(() => {
+    if (!drillParent || drillLeaf || subBreakdown.pie.length === 0) return null;
+    const sciColors = getSciSemanticColors(isDark);
+    const sciTooltip = buildSciTooltipBase(isDark);
+    return {
+      tooltip: {
+        ...(scholarMode ? sciTooltip : { confine: true }),
+        trigger: 'item',
+        formatter: (params: { name: string; value: number; percent: number }) =>
+          `<b>${escapeHtml(params.name)}</b><br/>${hideAmounts ? '****' : `¥${params.value.toFixed(2)}`} (${params.percent}%)`
+      },
+      series: [
+        {
+          type: 'pie',
+          radius: scholarMode ? ['54%', '82%'] : ['52%', '82%'],
+          center: ['50%', '50%'],
+          itemStyle: {
+            borderRadius: scholarMode ? 2 : 6,
+            borderColor: sciColors.cardBg,
+            borderWidth: scholarMode ? 1.8 : 2
+          },
+          label: { show: false },
+          labelLine: { show: false },
+          emphasis: { scale: true, scaleSize: 5 },
+          data: subBreakdown.pie.map((item, idx) => ({
+            name: item.name,
+            value: Number(centsToYuanString(item.netCents)),
+            itemStyle: { color: scholarMode ? getNpgColor(idx, isDark) : item.color }
+          }))
+        }
+      ]
     };
   }, [drillParent, drillLeaf, subBreakdown.pie, isDark, scholarMode, hideAmounts]);
 
@@ -775,7 +706,14 @@ export function StatsPage({
             ) : (
               <div className="space-y-3">
                 <div className="relative flex items-center justify-center">
-                  <div ref={pieRef} className="w-full h-48" />
+                  <EChartBox
+                    option={pieOption}
+                    isDark={isDark}
+                    className="w-full h-48"
+                    onChartReady={(inst) => {
+                      pieInstRef.current = inst;
+                    }}
+                  />
                   <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-16">
                     <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
                       {scholarMode
@@ -1086,7 +1024,14 @@ export function StatsPage({
                 <Download className="w-3.5 h-3.5" />
               </button>
             </div>
-            <div ref={barRef} className="w-full h-56" />
+            <EChartBox
+              option={barOption}
+              isDark={isDark}
+              className="w-full h-56"
+              onChartReady={(inst) => {
+                barInstRef.current = inst;
+              }}
+            />
             {scholarMode && barDescriptiveStats.n > 0 && (
               <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
                 <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg px-2.5 py-1.5">
@@ -1192,7 +1137,7 @@ export function StatsPage({
                       </div>
                     </div>
                     <div className="relative flex items-center justify-center">
-                      <div ref={subPieRef} className="w-full h-44" />
+                      <EChartBox option={subPieOption} isDark={isDark} className="w-full h-44" />
                       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-16">
                         <span className="text-[11px] text-slate-400">{drillParent.name}</span>
                         <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">

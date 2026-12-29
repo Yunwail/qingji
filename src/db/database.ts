@@ -1,4 +1,4 @@
-import Dexie, { type Table } from 'dexie';
+import Dexie, { type Table, type Transaction as DexieTransaction } from 'dexie';
 import {
   SYSTEM_CATEGORY_IDS,
   type Account,
@@ -256,6 +256,13 @@ export class QingJiDB extends Dexie {
   careRoutines!: Table<CareRoutineItem, string>;
   settings!: Table<SettingRecord, string>;
 
+  /** 纯内存数据变更版本号（绝不在写钩子中发起新的 IndexedDB 写入，避免事务作用域 NotFoundError） */
+  private _dataRevision = 0;
+  private _revisionListeners = new Set<(rev: number) => void>();
+  private _suppressRevisionDepth = 0;
+  private _trackedTransactions = new WeakSet<DexieTransaction>();
+  private _pendingUnscopedBump = false;
+
   constructor(name = 'QingJiLedgerDB') {
     super(name);
     // 严格遵守 W3C IndexedDB Key 规范：不对 boolean 或可 null 字段建立查询依赖
@@ -410,10 +417,119 @@ export class QingJiDB extends Dexie {
       careRoutines: 'id, sortOrder, createdAt',
       settings: 'key'
     });
+
+    this.installRevisionHooks();
+  }
+
+  private emitRevisionBump(): void {
+    this._dataRevision += 1;
+    const rev = this._dataRevision;
+    for (const listener of this._revisionListeners) {
+      try {
+        listener(rev);
+      } catch {
+        // 隔离订阅者异常，防止影响数据库正常写入
+      }
+    }
+  }
+
+  private scheduleRevisionBump(): void {
+    if (this._suppressRevisionDepth > 0) return;
+    const tx = Dexie.currentTransaction;
+    if (tx) {
+      // 同一事务多次写入去重，且仅在事务真正 commit 完成后递增（回滚事务不触发）
+      if (this._trackedTransactions.has(tx)) return;
+      this._trackedTransactions.add(tx);
+      tx.on('complete', () => {
+        if (this._suppressRevisionDepth > 0) return;
+        this.emitRevisionBump();
+      });
+      return;
+    }
+    if (!this._pendingUnscopedBump) {
+      this._pendingUnscopedBump = true;
+      queueMicrotask(() => {
+        this._pendingUnscopedBump = false;
+        if (this._suppressRevisionDepth > 0) return;
+        this.emitRevisionBump();
+      });
+    }
+  }
+
+  private installRevisionHooks(): void {
+    const isIgnoredSettingKey = (key: unknown): boolean => {
+      const k = String(key ?? '');
+      return k === 'cloudSyncConfig' || k === 'aiConfig' || k === 'careRoutinesSeeded';
+    };
+
+    for (const table of this.tables) {
+      if (table.name === 'settings') {
+        table.hook('creating', (primKey, obj: SettingRecord) => {
+          if (isIgnoredSettingKey(primKey ?? obj?.key)) return;
+          this.scheduleRevisionBump();
+        });
+        table.hook('updating', (_mods, primKey, obj: SettingRecord) => {
+          if (isIgnoredSettingKey(primKey ?? obj?.key)) return;
+          this.scheduleRevisionBump();
+        });
+        table.hook('deleting', (primKey, obj: SettingRecord) => {
+          if (isIgnoredSettingKey(primKey ?? obj?.key)) return;
+          this.scheduleRevisionBump();
+        });
+      } else {
+        table.hook('creating', () => {
+          this.scheduleRevisionBump();
+        });
+        table.hook('updating', () => {
+          this.scheduleRevisionBump();
+        });
+        table.hook('deleting', () => {
+          this.scheduleRevisionBump();
+        });
+      }
+    }
+  }
+
+  public getDataRevision(): number {
+    return this._dataRevision;
+  }
+
+  public subscribeDataRevision(listener: (rev: number) => void): () => void {
+    this._revisionListeners.add(listener);
+    return () => {
+      this._revisionListeners.delete(listener);
+    };
+  }
+
+  public async withRevisionSuppressed<T>(fn: () => Promise<T>): Promise<T> {
+    this._suppressRevisionDepth += 1;
+    try {
+      return await fn();
+    } finally {
+      this._suppressRevisionDepth = Math.max(0, this._suppressRevisionDepth - 1);
+    }
   }
 }
 
 export const db = new QingJiDB();
+
+export function getDataRevision(targetDb: QingJiDB = db): number {
+  return targetDb.getDataRevision();
+}
+
+export function subscribeDataRevision(
+  listener: (rev: number) => void,
+  targetDb: QingJiDB = db
+): () => void {
+  return targetDb.subscribeDataRevision(listener);
+}
+
+export function withRevisionSuppressed<T>(
+  fn: () => Promise<T>,
+  targetDb: QingJiDB = db
+): Promise<T> {
+  return targetDb.withRevisionSuppressed(fn);
+}
 
 let initPromise: Promise<void> | null = null;
 
@@ -423,10 +539,11 @@ export async function ensureDatabaseInitialized(targetDb: QingJiDB = db): Promis
   }
 
   const run = async () => {
-    await targetDb.transaction(
-      'rw',
-      [targetDb.accounts, targetDb.categories, targetDb.transactions, targetDb.budgets, targetDb.careRoutines, targetDb.settings],
-      async () => {
+    await targetDb.withRevisionSuppressed(async () => {
+      await targetDb.transaction(
+        'rw',
+        [targetDb.accounts, targetDb.categories, targetDb.transactions, targetDb.budgets, targetDb.careRoutines, targetDb.settings],
+        async () => {
         const accountCount = await targetDb.accounts.count();
         if (accountCount === 0) {
           await targetDb.accounts.bulkPut(DEFAULT_ACCOUNTS);
@@ -548,7 +665,8 @@ export async function ensureDatabaseInitialized(targetDb: QingJiDB = db): Promis
           await targetDb.settings.put({ key: 'careRoutinesSeeded', value: true });
         }
       }
-    );
+      );
+    });
   };
 
   if (targetDb === db) {

@@ -1,6 +1,5 @@
 import { db, getCloudSyncConfig, saveCloudSyncConfig, type QingJiDB } from '../db/database';
 import type { CloudSyncConfig } from '../types';
-import { exportBackupJson, restoreBackupJson } from './importExportService';
 
 export const CLOUD_GIST_FILENAME = 'qingji-ledger-backup.json';
 export const CLOUD_GIST_DESCRIPTION = '轻记 QingJi 个人账本私有云备份（自动管理，请勿公开）';
@@ -8,6 +7,34 @@ export const GITHUB_CREATE_TOKEN_URL =
   'https://github.com/settings/tokens/new?scopes=gist&description=QingJi-Ledger-Backup';
 
 const GITHUB_API_BASE = 'https://api.github.com';
+
+export const CLOUD_BACKUP_SOFT_WARN_BYTES = 5 * 1024 * 1024;
+export const CLOUD_BACKUP_HARD_WARN_BYTES = 8 * 1024 * 1024;
+
+const DEFAULT_SEEDED_CARE_IDS = new Set(['care_underwear', 'care_socks', 'care_clothes']);
+
+export class CloudSyncConflictError extends Error {
+  public readonly remoteUpdatedAt?: string;
+  public readonly remoteEtag?: string;
+
+  constructor(message: string, remoteUpdatedAt?: string, remoteEtag?: string) {
+    super(message);
+    this.name = 'CloudSyncConflictError';
+    this.remoteUpdatedAt = remoteUpdatedAt;
+    this.remoteEtag = remoteEtag;
+  }
+}
+
+function getUtf8ByteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).length;
+  }
+  return text.length * 2;
+}
+
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 interface GitHubGistFile {
   filename?: string;
@@ -106,16 +133,19 @@ export interface CloudBackupResult {
   syncedAt: number;
   createdNew: boolean;
   skippedEmpty?: boolean;
+  payloadBytes?: number;
+  sizeWarning?: 'none' | 'soft' | 'hard';
 }
 
 /**
  * 将当前账本备份至 GitHub 私有 Gist（public: false）。
- * - 自动备份模式（isAuto = true）下，若本地无任何流水和借贷，安全跳过以防新手机空库覆盖云端历史数据！
- * - 自动先复用配置中的 gistId，若为空则先查云端是否已有备份避免重复创建垃圾 Gist。
+ * - 自动备份模式（isAuto = true）下，若本地 11 张业务表全为空，安全跳过以防新手机空库覆盖云端历史数据！
+ * - 存在已有 gistId 且非强制覆盖（force !== true）时，通过 If-None-Match (ETag) + updated_at 双校验防止多设备静默覆盖！
  */
 export async function pushBackupToGitHubGist(
   options: {
     isAuto?: boolean;
+    force?: boolean;
     overrideConfig?: Partial<CloudSyncConfig>;
   } = {},
   targetDb: QingJiDB = db
@@ -128,17 +158,36 @@ export async function pushBackupToGitHubGist(
     throw new Error('尚未配置 GitHub Token');
   }
 
-  // 防空白覆盖保护：自动静默备份绝不拿空账本去覆盖云端
+  // 防空白覆盖保护：自动静默备份绝不拿空账本去覆盖云端（覆盖全部 11 张业务表；默认预置且无打卡的洗护项不计为有效数据）
   if (options.isAuto) {
-    const [txCount, debtCount, gearCount, consCount, invCount, drinkCount, wishCount] = await Promise.all([
+    const [
+      txCount,
+      debtCount,
+      gearCount,
+      consCount,
+      invCount,
+      drinkCount,
+      wishCount,
+      sleepCount,
+      fixedPlanCount,
+      budgetCount,
+      careItems
+    ] = await Promise.all([
       targetDb.transactions.count(),
       targetDb.debts.count(),
       targetDb.gearItems.count(),
       targetDb.consumables.count(),
       targetDb.invoices.count(),
       targetDb.drinkLogs.count(),
-      targetDb.wishlistItems.count()
+      targetDb.wishlistItems.count(),
+      targetDb.sleepRecords.count(),
+      targetDb.fixedPlans.count(),
+      targetDb.budgets.count(),
+      targetDb.careRoutines.toArray()
     ]);
+    const hasCareData = careItems.some(
+      (item) => item.logs.length > 0 || !DEFAULT_SEEDED_CARE_IDS.has(item.id)
+    );
     if (
       txCount === 0 &&
       debtCount === 0 &&
@@ -146,7 +195,11 @@ export async function pushBackupToGitHubGist(
       consCount === 0 &&
       invCount === 0 &&
       drinkCount === 0 &&
-      wishCount === 0
+      wishCount === 0 &&
+      sleepCount === 0 &&
+      fixedPlanCount === 0 &&
+      budgetCount === 0 &&
+      !hasCareData
     ) {
       return {
         gistId: config.gistId,
@@ -158,7 +211,16 @@ export async function pushBackupToGitHubGist(
   }
 
   try {
+    const { exportBackupJson } = await import('./importExportService');
     const jsonContent = await exportBackupJson(targetDb);
+    const payloadBytes = getUtf8ByteLength(jsonContent);
+    const sizeWarning: 'none' | 'soft' | 'hard' =
+      payloadBytes >= CLOUD_BACKUP_HARD_WARN_BYTES
+        ? 'hard'
+        : payloadBytes >= CLOUD_BACKUP_SOFT_WARN_BYTES
+          ? 'soft'
+          : 'none';
+
     let gistId = config.gistId.trim();
 
     if (!gistId) {
@@ -168,8 +230,51 @@ export async function pushBackupToGitHubGist(
       }
     }
 
+    // 乐观锁冲突预检：If-None-Match (304 零响应体放行) + updated_at 二次校验（防 GitHub 弱 ETag 轮换误报）
+    if (gistId && !options.force && (config.lastRemoteEtag || config.lastRemoteUpdatedAt)) {
+      const checkHeaders = buildHeaders(token);
+      if (config.lastRemoteEtag) {
+        checkHeaders['If-None-Match'] = config.lastRemoteEtag;
+      }
+      const checkRes = await fetchWithTimeout(`${GITHUB_API_BASE}/gists/${encodeURIComponent(gistId)}`, {
+        method: 'GET',
+        headers: checkHeaders
+      });
+
+      // Fetch API 中 304 的 res.ok 为 false，必须先判 304 放行！
+      if (checkRes.status === 304) {
+        // 远端未变化，零流量通过预检
+      } else if (checkRes.status === 404) {
+        gistId = '';
+      } else if (!checkRes.ok) {
+        throw new Error(await parseGitHubError(checkRes));
+      } else {
+        const remote = (await checkRes.json()) as GitHubGistResponse;
+        const remoteEtag = checkRes.headers.get('etag') ?? undefined;
+        const remoteChanged = config.lastRemoteUpdatedAt
+          ? Boolean(remote.updated_at && remote.updated_at !== config.lastRemoteUpdatedAt)
+          : Boolean(config.lastRemoteEtag && remoteEtag && remoteEtag !== config.lastRemoteEtag);
+
+        if (remoteChanged) {
+          const msg = '检测到云端备份已被其他设备更新，已中止覆盖。请在「设置 → 云同步」选择拉取恢复或强制覆盖。';
+          await saveCloudSyncConfig(
+            {
+              lastSyncStatus: 'conflict',
+              lastSyncMessage: msg,
+              conflictRemoteUpdatedAt: remote.updated_at,
+              lastBackupBytes: payloadBytes
+            },
+            targetDb
+          );
+          throw new CloudSyncConflictError(msg, remote.updated_at, remoteEtag);
+        }
+      }
+    }
+
     let createdNew = false;
-    let res: Response;
+    let res: Response | null = null;
+    let nextRemoteEtag: string | undefined;
+    let nextRemoteUpdatedAt: string | undefined;
 
     if (gistId) {
       res = await fetchWithTimeout(`${GITHUB_API_BASE}/gists/${encodeURIComponent(gistId)}`, {
@@ -188,8 +293,13 @@ export async function pushBackupToGitHubGist(
       // 若旧 gistId 已被用户在 GitHub 删除（404），重新创建一个私有 Gist
       if (res.status === 404) {
         gistId = '';
+        res = null;
       } else if (!res.ok) {
         throw new Error(await parseGitHubError(res));
+      } else {
+        nextRemoteEtag = res.headers.get('etag') ?? undefined;
+        const patched = (await res.json().catch(() => ({}))) as Partial<GitHubGistResponse>;
+        nextRemoteUpdatedAt = patched.updated_at ?? undefined;
       }
     }
 
@@ -211,9 +321,23 @@ export async function pushBackupToGitHubGist(
       if (!res.ok) {
         throw new Error(await parseGitHubError(res));
       }
+      nextRemoteEtag = res.headers.get('etag') ?? undefined;
       const created = (await res.json()) as GitHubGistResponse;
       gistId = created.id;
+      nextRemoteUpdatedAt = created.updated_at ?? undefined;
     }
+
+    const baseMsg = options.force
+      ? '已以本机为准强制覆盖 GitHub 私有云'
+      : options.isAuto
+        ? '已自动备份至 GitHub 私有云'
+        : '已手动备份至 GitHub 私有云';
+    const sizeNote =
+      sizeWarning === 'hard'
+        ? `（备份达 ${formatMegabytes(payloadBytes)}，建议清理旧 PDF 附件或导出本地保存）`
+        : sizeWarning === 'soft'
+          ? `（当前 ${formatMegabytes(payloadBytes)}）`
+          : '';
 
     const now = Date.now();
     await saveCloudSyncConfig(
@@ -223,13 +347,20 @@ export async function pushBackupToGitHubGist(
         gistId,
         lastSyncAt: now,
         lastSyncStatus: 'success',
-        lastSyncMessage: options.isAuto ? '已自动备份至 GitHub 私有云' : '已手动备份至 GitHub 私有云'
+        lastSyncMessage: `${baseMsg}${sizeNote}`,
+        lastRemoteEtag: nextRemoteEtag ?? config.lastRemoteEtag,
+        lastRemoteUpdatedAt: nextRemoteUpdatedAt ?? config.lastRemoteUpdatedAt,
+        lastBackupBytes: payloadBytes,
+        conflictRemoteUpdatedAt: undefined
       },
       targetDb
     );
 
-    return { gistId, syncedAt: now, createdNew };
+    return { gistId, syncedAt: now, createdNew, payloadBytes, sizeWarning };
   } catch (err) {
+    if (err instanceof CloudSyncConflictError) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : '云端备份失败';
     await saveCloudSyncConfig(
       {
@@ -275,6 +406,7 @@ export async function pullBackupFromGitHubGist(
     throw new Error(await parseGitHubError(res));
   }
 
+  const remoteEtag = res.headers.get('etag') ?? undefined;
   const gist = (await res.json()) as GitHubGistResponse;
   const fileObj = gist.files?.[CLOUD_GIST_FILENAME];
   if (!fileObj) {
@@ -296,6 +428,7 @@ export async function pullBackupFromGitHubGist(
   }
 
   // 两阶段安全校验与原子恢复（自动保留 settings 中的 aiConfig 与 cloudSyncConfig）
+  const { restoreBackupJson } = await import('./importExportService');
   const stats = await restoreBackupJson(rawJson, targetDb);
   const now = Date.now();
   await saveCloudSyncConfig(
@@ -305,7 +438,11 @@ export async function pullBackupFromGitHubGist(
       gistId,
       lastSyncAt: now,
       lastSyncStatus: 'success',
-      lastSyncMessage: `已从云端恢复 ${stats.transactions} 条流水`
+      lastSyncMessage: `已从云端恢复 ${stats.transactions} 条流水`,
+      lastRemoteEtag: remoteEtag,
+      lastRemoteUpdatedAt: gist.updated_at,
+      lastBackupBytes: getUtf8ByteLength(rawJson),
+      conflictRemoteUpdatedAt: undefined
     },
     targetDb
   );

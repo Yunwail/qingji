@@ -2,16 +2,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ensureDatabaseInitialized,
   getCloudSyncConfig,
+  getDataRevision,
   QingJiDB,
   saveAIConfig,
-  saveCloudSyncConfig
+  saveCloudSyncConfig,
+  subscribeDataRevision
 } from '../db/database';
-import { createTransaction, getAccountCurrentBalance } from './ledgerService';
+import { createCategory, upsertBudget } from './catalogService';
+import { checkInCareRoutine } from './careRoutineService';
+import { createTransaction, generateId, getAccountCurrentBalance } from './ledgerService';
+import { upsertSleepRecord } from './sleepService';
+import { emergencyDumpAllTablesJson, exportBackupJson, restoreBackupJson } from './importExportService';
 import {
   CLOUD_GIST_FILENAME,
+  CloudSyncConflictError,
   pullBackupFromGitHubGist,
   pushBackupToGitHubGist
 } from './cloudSyncService';
+
+const flushTicks = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
 
 let testDb: QingJiDB;
 let seq = 0;
@@ -143,5 +152,220 @@ describe('GitHub private Gist cloud backup & restore', () => {
     const res = await pushBackupToGitHubGist({ isAuto: true }, testDb);
     expect(res.skippedEmpty).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('tracks dataRevision in pure memory for account/budget/category changes while ignoring cloudSyncConfig, export lastBackupAt and restore', async () => {
+    const events: number[] = [];
+    const unsub = subscribeDataRevision((rev) => events.push(rev), testDb);
+    const startRev = getDataRevision(testDb);
+
+    // 1. 修改账户初始余额触发递增
+    await testDb.accounts.update('acc_wechat', { initialBalanceCents: 10000 });
+    await flushTicks();
+    expect(getDataRevision(testDb)).toBe(startRev + 1);
+
+    // 2. 修改预算触发递增
+    await upsertBudget('2026-12', 'cat_s_daily_meals', 150000, testDb);
+    await flushTicks();
+    expect(getDataRevision(testDb)).toBe(startRev + 2);
+
+    // 3. 新增分类触发递增
+    await createCategory(
+      { name: '测试分类', type: 'expense', parentId: 'cat_p_daily', icon: 'Utensils', color: '#10b981' },
+      testDb
+    );
+    await flushTicks();
+    expect(getDataRevision(testDb)).toBe(startRev + 3);
+
+    // 4. 复式记账单事务写 transactions + ledgerEntries，按事务去重仅递增 1 次
+    const revBeforeTx = getDataRevision(testDb);
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 2500,
+        categoryId: 'cat_s_daily_meals',
+        accountId: 'acc_wechat',
+        date: '2026-12-29',
+        note: '事务去重测试'
+      },
+      testDb
+    );
+    await flushTicks();
+    expect(getDataRevision(testDb)).toBe(revBeforeTx + 1);
+
+    // 5. 写入 cloudSyncConfig、aiConfig、导出备份（含写 lastBackupAt）、整库恢复均不触发递增（防自动备份死循环）
+    const revBeforeIgnored = getDataRevision(testDb);
+    await saveCloudSyncConfig({ enabled: true, token: 'ghp_xxx', lastSyncStatus: 'success' }, testDb);
+    await saveAIConfig(
+      {
+        presetId: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-chat',
+        supportsVision: false,
+        keyStorageMode: 'local',
+        apiKey: 'sk-ignored'
+      },
+      testDb
+    );
+    const exported = await exportBackupJson(testDb);
+    const readOnlyExported = await exportBackupJson(testDb, { skipMetaWrite: true });
+    expect(readOnlyExported).toContain('"schemaVersion": 1');
+    await restoreBackupJson(exported, testDb);
+    await flushTicks();
+    expect(getDataRevision(testDb)).toBe(revBeforeIgnored);
+    expect(events.length).toBeGreaterThanOrEqual(4);
+
+    // 6. 验证紧急只读直出导出不泄露密钥且包含账户/流水
+    const dumpRaw = await emergencyDumpAllTablesJson(testDb);
+    expect(dumpRaw).not.toContain('ghp_xxx');
+    expect(dumpRaw).not.toContain('sk-ignored');
+    const dumpObj = JSON.parse(dumpRaw) as { emergencyDump: boolean; tables: { transactions: unknown[] } };
+    expect(dumpObj.emergencyDump).toBe(true);
+    expect(dumpObj.tables.transactions).toHaveLength(1);
+
+    // 7. 验证 generateId 格式有效
+    expect(generateId('tx')).toMatch(/^tx_[a-z0-9_]+$/i);
+
+    unsub();
+  });
+
+  it('does not falsely treat sleepRecords-only or careRoutines-logged DB as empty during auto-backup', async () => {
+    await saveCloudSyncConfig({ enabled: true, autoBackup: true, token: 'ghp_test_token', gistId: '' }, testDb);
+
+    // 仅录入一条睡眠记录（其余财务表均为空）
+    await upsertSleepRecord(
+      {
+        date: '2026-12-29',
+        fallAsleepTime: '01:00',
+        wakeUpTime: '08:30',
+        totalSleepMinutes: 450,
+        deepPct: 22,
+        lightPct: 58,
+        remPct: 20,
+        awakeCount: 0,
+        source: 'manual',
+        note: ''
+      },
+      testDb
+    );
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (url.includes('/gists?per_page=100') && method === 'GET') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith('/gists') && method === 'POST') {
+        return new Response(JSON.stringify({ id: 'gist_sleep', public: false, updated_at: '2026-12-29T10:00:00Z' }), {
+          status: 201,
+          headers: { etag: 'W/"etag-sleep-1"' }
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res1 = await pushBackupToGitHubGist({ isAuto: true }, testDb);
+    expect(res1.skippedEmpty).toBeFalsy();
+    expect(res1.gistId).toBe('gist_sleep');
+
+    // 另一空库仅打卡一条洗护记录（洗内裤）
+    const careDb = new QingJiDB(`QingJiCareOnly_${Date.now()}_${seq}`);
+    await ensureDatabaseInitialized(careDb);
+    await saveCloudSyncConfig({ enabled: true, autoBackup: true, token: 'ghp_test_token', gistId: '' }, careDb);
+    await checkInCareRoutine('care_underwear', {}, careDb);
+
+    const res2 = await pushBackupToGitHubGist({ isAuto: true }, careDb);
+    expect(res2.skippedEmpty).toBeFalsy();
+  });
+
+  it('uses ETag If-None-Match (304 fast-path) and aborts overwrite on remote conflict while preventing weak-ETag false positives', async () => {
+    await saveCloudSyncConfig({ enabled: true, autoBackup: true, token: 'ghp_test_token', gistId: '' }, testDb);
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 1800,
+        categoryId: 'cat_s_daily_meals',
+        accountId: 'acc_wechat',
+        date: '2026-12-29',
+        note: 'ETag 测试'
+      },
+      testDb
+    );
+
+    let remoteEtag = 'W/"etag-v1"';
+    let remoteUpdatedAt = '2026-12-29T10:00:00Z';
+    let patchCount = 0;
+    let lastIfNoneMatch: string | null = null;
+    let simulateWeakEtagRotation = false;
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+
+      if (url.includes('/gists?per_page=100') && method === 'GET') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith('/gists') && method === 'POST') {
+        return new Response(
+          JSON.stringify({ id: 'gist_etag', public: false, updated_at: remoteUpdatedAt }),
+          { status: 201, headers: { etag: remoteEtag } }
+        );
+      }
+      if (url.endsWith('/gists/gist_etag') && method === 'GET') {
+        lastIfNoneMatch = headers['If-None-Match'] ?? null;
+        if (!simulateWeakEtagRotation && lastIfNoneMatch === remoteEtag) {
+          return new Response(null, { status: 304, headers: { etag: remoteEtag } });
+        }
+        return new Response(
+          JSON.stringify({ id: 'gist_etag', public: false, updated_at: remoteUpdatedAt }),
+          { status: 200, headers: { etag: simulateWeakEtagRotation ? 'W/"etag-rotated"' : remoteEtag } }
+        );
+      }
+      if (url.endsWith('/gists/gist_etag') && method === 'PATCH') {
+        patchCount += 1;
+        remoteEtag = `W/"etag-v${patchCount + 1}"`;
+        remoteUpdatedAt = `2026-12-29T10:0${patchCount}:00Z`;
+        return new Response(
+          JSON.stringify({ id: 'gist_etag', public: false, updated_at: remoteUpdatedAt }),
+          { status: 200, headers: { etag: remoteEtag } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. 首次创建：记录 ETag 和 updated_at
+    await pushBackupToGitHubGist({}, testDb);
+    const conf1 = await getCloudSyncConfig(testDb);
+    expect(conf1.lastRemoteEtag).toBe('W/"etag-v1"');
+    expect(conf1.lastRemoteUpdatedAt).toBe('2026-12-29T10:00:00Z');
+
+    // 2. 远端未变更：带 If-None-Match 收到 304（res.ok === false）正常放行 PATCH
+    await pushBackupToGitHubGist({ isAuto: true }, testDb);
+    expect(lastIfNoneMatch).toBe('W/"etag-v1"');
+    expect(patchCount).toBe(1);
+
+    // 3. 模拟 GitHub 弱 ETag 轮换（返回 200 但 updated_at 相同）→ 不误报冲突，正常放行 PATCH
+    simulateWeakEtagRotation = true;
+    await pushBackupToGitHubGist({ isAuto: true }, testDb);
+    expect(patchCount).toBe(2);
+    simulateWeakEtagRotation = false;
+
+    // 4. 模拟另一台设备更新了云端（ETag 和 updated_at 均变化）→ 中止覆盖，抛 CloudSyncConflictError
+    remoteEtag = 'W/"etag-other-device"';
+    remoteUpdatedAt = '2026-12-29T11:30:00Z';
+    await expect(pushBackupToGitHubGist({ isAuto: true }, testDb)).rejects.toBeInstanceOf(CloudSyncConflictError);
+    expect(patchCount).toBe(2); // 绝未执行 PATCH！
+
+    const confConflict = await getCloudSyncConfig(testDb);
+    expect(confConflict.lastSyncStatus).toBe('conflict');
+    expect(confConflict.conflictRemoteUpdatedAt).toBe('2026-12-29T11:30:00Z');
+
+    // 5. 用户明确选择「强制覆盖云端」（force: true）→ 放行 PATCH 并清除冲突态
+    await pushBackupToGitHubGist({ isAuto: false, force: true }, testDb);
+    expect(patchCount).toBe(3);
+    const confResolved = await getCloudSyncConfig(testDb);
+    expect(confResolved.lastSyncStatus).toBe('success');
+    expect(confResolved.conflictRemoteUpdatedAt).toBeUndefined();
   });
 });

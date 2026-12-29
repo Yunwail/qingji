@@ -47,6 +47,9 @@ import {
   type ThemeMode
 } from '../types';
 import {
+  CLOUD_BACKUP_HARD_WARN_BYTES,
+  CLOUD_BACKUP_SOFT_WARN_BYTES,
+  CloudSyncConflictError,
   GITHUB_CREATE_TOKEN_URL,
   pullBackupFromGitHubGist,
   pushBackupToGitHubGist,
@@ -74,7 +77,7 @@ import { useModalBackHandler } from '../hooks/useModalBackHandler';
 
 interface SettingsPageProps {
   month: string;
-  externalDrawer?: 'budget' | 'ai' | null;
+  externalDrawer?: 'budget' | 'ai' | 'cloud' | null;
   onClearExternalDrawer?: () => void;
   onClose?: () => void;
   onOpenInvoiceCenter: (tab?: 'invoices' | 'headers') => void;
@@ -229,15 +232,22 @@ export function SettingsPage({
     }
   };
 
-  const handleCloudPush = async () => {
+  const handleCloudPush = async (force = false) => {
     if (!cloudForm?.token.trim()) {
       onToast('请先粘贴 GitHub Token', 'error');
+      return;
+    }
+    if (
+      force &&
+      !window.confirm('确认以当前本机账本强制覆盖云端 Gist？（云端其他设备的未拉取修改将被覆盖）')
+    ) {
       return;
     }
     setCloudBusy('push');
     try {
       const res = await pushBackupToGitHubGist({
         isAuto: false,
+        force,
         overrideConfig: {
           token: cloudForm.token.trim(),
           gistId: cloudForm.gistId.trim(),
@@ -246,11 +256,28 @@ export function SettingsPage({
       });
       const refreshed = await getCloudSyncConfig();
       setCloudForm(refreshed);
-      onToast(res.createdNew ? '已创建私有云备份并上传成功！' : '已同步最新账本至 GitHub 私有云！', 'success');
+      if (res.sizeWarning === 'hard') {
+        onToast('备份成功！但体积已超过 8 MB，建议清理旧 PDF 附件或改用本地备份', 'info');
+      } else if (res.sizeWarning === 'soft') {
+        onToast('备份成功！（当前备份体积已超 5 MB，可定期整理大发票附件）', 'success');
+      } else {
+        onToast(
+          force
+            ? '已以本机为准强制覆盖 GitHub 私有云！'
+            : res.createdNew
+              ? '已创建私有云备份并上传成功！'
+              : '已同步最新账本至 GitHub 私有云！',
+          'success'
+        );
+      }
     } catch (err) {
       const refreshed = await getCloudSyncConfig();
       setCloudForm(refreshed);
-      onToast(err instanceof Error ? err.message : '云端备份失败', 'error');
+      if (err instanceof CloudSyncConflictError) {
+        onToast('检测到云端已被其他设备更新，请在下方选择拉取或强制覆盖', 'error');
+      } else {
+        onToast(err instanceof Error ? err.message : '云端备份失败', 'error');
+      }
     } finally {
       setCloudBusy('idle');
     }
@@ -1285,10 +1312,71 @@ export function SettingsPage({
               {cloudForm.gistId && (
                 <div className="text-[11px] text-slate-400 px-1 truncate">
                   已绑定私有 Gist ID：<code>{cloudForm.gistId}</code>
+                  {typeof cloudForm.lastBackupBytes === 'number' && cloudForm.lastBackupBytes > 0
+                    ? ` · 最近体积 ${formatBytes(cloudForm.lastBackupBytes)}`
+                    : ''}
                 </div>
               )}
 
-              {cloudForm.lastSyncMessage && (
+              {/* 备份体积分级提醒（>=5MB 软提示，>=8MB 硬警告） */}
+              {typeof cloudForm.lastBackupBytes === 'number' &&
+                cloudForm.lastBackupBytes >= CLOUD_BACKUP_SOFT_WARN_BYTES && (
+                  <div
+                    className={`text-xs px-3 py-2.5 rounded-xl border leading-relaxed ${
+                      cloudForm.lastBackupBytes >= CLOUD_BACKUP_HARD_WARN_BYTES
+                        ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-200'
+                        : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                    }`}
+                  >
+                    <div className="font-bold">
+                      {cloudForm.lastBackupBytes >= CLOUD_BACKUP_HARD_WARN_BYTES
+                        ? `⚠️ 备份体积已达 ${formatBytes(cloudForm.lastBackupBytes)}（≥ 8 MB 警戒线）`
+                        : `备份体积提示：当前 ${formatBytes(cloudForm.lastBackupBytes)}（≥ 5 MB）`}
+                    </div>
+                    <div className="text-[11px] opacity-90 mt-0.5">
+                      {cloudForm.lastBackupBytes >= CLOUD_BACKUP_HARD_WARN_BYTES
+                        ? '继续上传大体积 PDF 发票可能触发 GitHub Gist 截断或同步失败，建议删除已报销旧 PDF 原件并定期导出本地 JSON 备份。'
+                        : '主要由发票原件附件占用，建议已报销归档的旧 PDF 发票导出留存后适当精简。'}
+                    </div>
+                  </div>
+                )}
+
+              {/* 云端冲突提示与双选项解决卡片 */}
+              {cloudForm.lastSyncStatus === 'conflict' && (
+                <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 p-3 space-y-2.5">
+                  <div className="text-xs font-bold text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
+                    <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span>检测到云端冲突（已自动中止覆盖）</span>
+                  </div>
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
+                    远端 Gist 在其他设备上已有更新
+                    {cloudForm.conflictRemoteUpdatedAt
+                      ? `（远端时间 ${new Date(cloudForm.conflictRemoteUpdatedAt).toLocaleString()}）`
+                      : ''}
+                    。请选择处理方式：
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={cloudBusy !== 'idle'}
+                      onClick={() => void handleCloudPull()}
+                      className="py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      拉取云端覆盖本机
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cloudBusy !== 'idle'}
+                      onClick={() => void handleCloudPush(true)}
+                      className="py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      以本机强制覆盖云端
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {cloudForm.lastSyncMessage && cloudForm.lastSyncStatus !== 'conflict' && (
                 <div
                   className={`text-xs px-3 py-2 rounded-xl ${
                     cloudForm.lastSyncStatus === 'error'

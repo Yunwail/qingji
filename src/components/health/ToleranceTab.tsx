@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -32,6 +32,7 @@ import {
   SCI_FONT_FAMILY
 } from '../../utils/sciChartTheme';
 import { exportEChartPng, type ExportableEChart } from '../../utils/sciExport';
+import { EChartBox } from '../common/EChartBox';
 
 interface ToleranceTabProps {
   isDark: boolean;
@@ -138,162 +139,125 @@ export function ToleranceTab({
     [drinkLogs, activeToleranceMg, estimate.medianBedtime, settings.halfLifeHours]
   );
 
-  const chartRef = useRef<HTMLDivElement | null>(null);
   const chartInstRef = useRef<ExportableEChart | null>(null);
 
-  // 渲染 GraphPad Prism 风格散点 + OLS 线性回归图
-  useEffect(() => {
-    if (scatterData.items.length === 0) return;
-    let disposed = false;
-    let chart: { dispose: () => void; resize: () => void } | null = null;
+  // GraphPad Prism 风格散点 + OLS 线性回归图配置
+  const scatterOption = useMemo(() => {
+    if (scatterData.items.length === 0) return null;
+    const sciColors = getSciSemanticColors(isDark);
+    const sciAxis = buildSciAxisBase(isDark);
+    const sciTooltip = buildSciTooltipBase(isDark);
 
-    const render = async () => {
-      const [
-        echarts,
-        { ScatterChart, LineChart },
-        { TooltipComponent, GridComponent, MarkLineComponent },
-        { CanvasRenderer }
-      ] = await Promise.all([
-        import('echarts/core'),
-        import('echarts/charts'),
-        import('echarts/components'),
-        import('echarts/renderers')
-      ]);
+    const maxX = Math.max(
+      100,
+      activeToleranceMg + 25,
+      ...scatterData.items.map((i) => i.x + 15)
+    );
+    const ys = scatterData.items.map((i) => i.y);
+    const rawMinY = Math.min(...ys);
+    const rawMaxY = Math.max(...ys);
+    const yPad = Math.max(1, (rawMaxY - rawMinY) * 0.18);
+    const yMin = selectedMetric === 'awakeCount' ? 0 : Math.max(0, Math.floor(rawMinY - yPad));
+    const yMax = Math.ceil(rawMaxY + yPad);
 
-      if (disposed || !chartRef.current) return;
-      echarts.use([ScatterChart, LineChart, TooltipComponent, GridComponent, MarkLineComponent, CanvasRenderer]);
+    const scatterSeriesData = scatterData.items.map((item) => {
+      const curveColor = item.pair.hrCurveType
+        ? HR_CURVE_META[item.pair.hrCurveType].color
+        : metricMeta.color;
+      return {
+        value: [item.x, item.y],
+        date: item.pair.date,
+        fallAsleepTime: item.pair.fallAsleepTime,
+        curveLabel: item.pair.hrCurveType ? HR_CURVE_META[item.pair.hrCurveType].label : '未分型',
+        itemStyle: {
+          color: curveColor,
+          borderColor: isDark ? '#0f172a' : '#ffffff',
+          borderWidth: 1.5
+        }
+      };
+    });
 
-      const sciColors = getSciSemanticColors(isDark);
-      const sciAxis = buildSciAxisBase(isDark);
-      const sciTooltip = buildSciTooltipBase(isDark);
-
-      const maxX = Math.max(
-        100,
-        activeToleranceMg + 25,
-        ...scatterData.items.map((i) => i.x + 15)
-      );
-      const ys = scatterData.items.map((i) => i.y);
-      const rawMinY = Math.min(...ys);
-      const rawMaxY = Math.max(...ys);
-      const yPad = Math.max(1, (rawMaxY - rawMinY) * 0.18);
-      const yMin = selectedMetric === 'awakeCount' ? 0 : Math.max(0, Math.floor(rawMinY - yPad));
-      const yMax = Math.ceil(rawMaxY + yPad);
-
-      const inst = echarts.init(chartRef.current);
-      chart = inst;
-      chartInstRef.current = inst as unknown as ExportableEChart;
-
-      const scatterSeriesData = scatterData.items.map((item) => {
-        const curveColor = item.pair.hrCurveType
-          ? HR_CURVE_META[item.pair.hrCurveType].color
-          : metricMeta.color;
-        return {
-          value: [item.x, item.y],
-          date: item.pair.date,
-          fallAsleepTime: item.pair.fallAsleepTime,
-          curveLabel: item.pair.hrCurveType ? HR_CURVE_META[item.pair.hrCurveType].label : '未分型',
-          itemStyle: {
-            color: curveColor,
-            borderColor: isDark ? '#0f172a' : '#ffffff',
-            borderWidth: 1.5
-          }
-        };
-      });
-
-      inst.setOption({
-        backgroundColor: 'transparent',
-        animationDuration: 360,
-        tooltip: {
-          ...sciTooltip,
-          trigger: 'item',
-          formatter: (p: {
-            seriesType?: string;
-            data?: { value?: [number, number]; date?: string; fallAsleepTime?: string; curveLabel?: string };
-          }) => {
-            if (p.seriesType !== 'scatter' || !p.data?.value) return '';
-            const [xVal, yVal] = p.data.value;
-            return [
-              `<b>${p.data.date ?? ''}</b>（入睡 ${p.data.fallAsleepTime ?? '--'}）`,
-              `入睡残余：<b>${xVal} mg</b>`,
-              `${metricMeta.label}：<b>${yVal} ${metricMeta.unit}</b>`,
-              `心率分型：${p.data.curveLabel ?? '--'}`
-            ].join('<br/>');
-          }
-        },
-        grid: { left: 42, right: 18, top: 24, bottom: 34 },
-        xAxis: {
-          ...sciAxis,
-          type: 'value',
-          min: 0,
-          max: Math.ceil(maxX / 20) * 20,
-          name: '入睡残余 C_bed (mg)',
-          nameLocation: 'middle',
-          nameGap: 20,
-          nameTextStyle: { color: sciColors.axisLabel, fontSize: 9, fontFamily: SCI_FONT_FAMILY }
-        },
-        yAxis: {
-          ...sciAxis,
-          type: 'value',
-          min: yMin,
-          max: yMax,
-          name: `${metricMeta.shortLabel} (${metricMeta.unit})`,
-          nameTextStyle: { color: sciColors.axisLabel, fontSize: 9, fontFamily: SCI_FONT_FAMILY }
-        },
-        series: [
-          {
-            name: '样本夜',
-            type: 'scatter',
-            symbolSize: 10,
-            data: scatterSeriesData,
-            markLine: {
-              silent: true,
-              symbol: 'none',
-              data: [
-                {
-                  xAxis: activeToleranceMg,
-                  lineStyle: { color: '#00A087', type: 'dashed', width: 1.3 },
-                  label: {
-                    show: true,
-                    position: 'insideEndTop',
-                    formatter: `C_tol ${activeToleranceMg}mg`,
-                    fontSize: 9,
-                    color: '#00A087',
-                    fontFamily: SCI_FONT_FAMILY
-                  }
+    return {
+      backgroundColor: 'transparent',
+      animationDuration: 360,
+      tooltip: {
+        ...sciTooltip,
+        trigger: 'item',
+        formatter: (p: {
+          seriesType?: string;
+          data?: { value?: [number, number]; date?: string; fallAsleepTime?: string; curveLabel?: string };
+        }) => {
+          if (p.seriesType !== 'scatter' || !p.data?.value) return '';
+          const [xVal, yVal] = p.data.value;
+          return [
+            `<b>${p.data.date ?? ''}</b>（入睡 ${p.data.fallAsleepTime ?? '--'}）`,
+            `入睡残余：<b>${xVal} mg</b>`,
+            `${metricMeta.label}：<b>${yVal} ${metricMeta.unit}</b>`,
+            `心率分型：${p.data.curveLabel ?? '--'}`
+          ].join('<br/>');
+        }
+      },
+      grid: { left: 42, right: 18, top: 24, bottom: 34 },
+      xAxis: {
+        ...sciAxis,
+        type: 'value',
+        min: 0,
+        max: Math.ceil(maxX / 20) * 20,
+        name: '入睡残余 C_bed (mg)',
+        nameLocation: 'middle',
+        nameGap: 20,
+        nameTextStyle: { color: sciColors.axisLabel, fontSize: 9, fontFamily: SCI_FONT_FAMILY }
+      },
+      yAxis: {
+        ...sciAxis,
+        type: 'value',
+        min: yMin,
+        max: yMax,
+        name: `${metricMeta.shortLabel} (${metricMeta.unit})`,
+        nameTextStyle: { color: sciColors.axisLabel, fontSize: 9, fontFamily: SCI_FONT_FAMILY }
+      },
+      series: [
+        {
+          name: '样本夜',
+          type: 'scatter',
+          symbolSize: 10,
+          data: scatterSeriesData,
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            data: [
+              {
+                xAxis: activeToleranceMg,
+                lineStyle: { color: '#00A087', type: 'dashed', width: 1.3 },
+                label: {
+                  show: true,
+                  position: 'insideEndTop',
+                  formatter: `C_tol ${activeToleranceMg}mg`,
+                  fontSize: 9,
+                  color: '#00A087',
+                  fontFamily: SCI_FONT_FAMILY
                 }
-              ]
-            }
-          },
-          ...(scatterData.regression.linePoints.length === 2
-            ? [
-                {
-                  name: 'OLS 回归线',
-                  type: 'line',
-                  showSymbol: false,
-                  silent: true,
-                  lineStyle: {
-                    color: isDark ? '#e2e8f0' : '#1e293b',
-                    width: 1.8,
-                    type: scatterData.regression.pValue !== null && scatterData.regression.pValue < 0.05 ? 'solid' : 'dashed'
-                  },
-                  data: scatterData.regression.linePoints
-                }
-              ]
-            : [])
-        ]
-      });
-
-      const onResize = () => inst.resize();
-      window.addEventListener('resize', onResize);
-      return () => window.removeEventListener('resize', onResize);
-    };
-
-    const cleanupPromise = render();
-    return () => {
-      disposed = true;
-      void cleanupPromise.then((fn) => fn?.());
-      chart?.dispose();
-      chartInstRef.current = null;
+              }
+            ]
+          }
+        },
+        ...(scatterData.regression.linePoints.length === 2
+          ? [
+              {
+                name: 'OLS 回归线',
+                type: 'line',
+                showSymbol: false,
+                silent: true,
+                lineStyle: {
+                  color: isDark ? '#e2e8f0' : '#1e293b',
+                  width: 1.8,
+                  type: scatterData.regression.pValue !== null && scatterData.regression.pValue < 0.05 ? 'solid' : 'dashed'
+                },
+                data: scatterData.regression.linePoints
+              }
+            ]
+          : [])
+      ]
     };
   }, [scatterData, metricMeta, selectedMetric, isDark, activeToleranceMg]);
 
@@ -464,7 +428,14 @@ export function ToleranceTab({
 
         {scatterData.items.length > 0 ? (
           <>
-            <div ref={chartRef} className="w-full h-56" />
+            <EChartBox
+              option={scatterOption}
+              isDark={isDark}
+              className="w-full h-56"
+              onChartReady={(inst) => {
+                chartInstRef.current = inst;
+              }}
+            />
             <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] text-slate-400">
               {(['hammock', 'downward_slope', 'elevated', 'fragmented'] as const).map((k) => (
                 <span key={k} className="inline-flex items-center gap-1">

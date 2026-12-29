@@ -50,6 +50,7 @@ import {
   SCI_FONT_FAMILY
 } from '../../utils/sciChartTheme';
 import { exportEChartPng, type ExportableEChart } from '../../utils/sciExport';
+import { EChartBox } from '../common/EChartBox';
 
 interface DrinkCaffeineModalProps {
   isOpen: boolean;
@@ -204,336 +205,269 @@ export function DrinkCaffeineModal({
     return simulateAdditionalDrink(drinkLogs, mg, ts, nowMs, settings, editingLog?.id);
   }, [formOpen, formCaffeineMg, formDate, formTime, drinkLogs, nowMs, settings, editingLog?.id]);
 
-  // ECharts 实时药代动力学曲线 + 近 14/30 天每日柱状分布（GraphPad Prism 风格）
-  const chartRef = useRef<HTMLDivElement | null>(null);
+  // ECharts 实时药代动力学曲线 + 近 14/30 天每日柱状分布（GraphPad Prism 风格，统一交由 EChartBox 渲染）
   const pkChartInstRef = useRef<ExportableEChart | null>(null);
-  const dailyBarRef = useRef<HTMLDivElement | null>(null);
   const dailyBarInstRef = useRef<ExportableEChart | null>(null);
-  useEffect(() => {
-    if (!isOpen) return;
-    let disposed = false;
-    let chart: { dispose: () => void; resize: () => void } | null = null;
 
-    const render = async () => {
-      const [
-        echarts,
-        { LineChart },
-        { TooltipComponent, GridComponent, MarkLineComponent, MarkPointComponent },
-        { CanvasRenderer }
-      ] = await Promise.all([
-        import('echarts/core'),
-        import('echarts/charts'),
-        import('echarts/components'),
-        import('echarts/renderers')
-      ]);
+  const pkChartOption = useMemo(() => {
+    if (!isOpen) return null;
+    const sciColors = getSciSemanticColors(isDark);
+    const sciAxis = buildSciAxisBase(isDark);
+    const sciTooltip = buildSciTooltipBase(isDark);
 
-      if (disposed || !chartRef.current) return;
-      echarts.use([LineChart, TooltipComponent, GridComponent, MarkLineComponent, MarkPointComponent, CanvasRenderer]);
+    const pts = snapshot.curve;
+    const nowIdx = pts.findIndex((p) => p.isNow);
 
-      const sciColors = getSciSemanticColors(isDark);
-      const sciAxis = buildSciAxisBase(isDark);
-      const sciTooltip = buildSciTooltipBase(isDark);
+    // 找到曲线上最接近目标入睡时刻的索引
+    let bedtimeIdx = -1;
+    let minBedDiff = Infinity;
+    pts.forEach((p, idx) => {
+      const diff = Math.abs(p.timestampMs - snapshot.bedtimeMs);
+      if (diff < minBedDiff && diff <= 20 * 60_000) {
+        minBedDiff = diff;
+        bedtimeIdx = idx;
+      }
+    });
 
-      const pts = snapshot.curve;
-      const nowIdx = pts.findIndex((p) => p.isNow);
+    const maxCurveMg = pts.reduce((m, p) => Math.max(m, p.mg), 0);
+    const yMax = Math.max(
+      Math.ceil(Math.max(maxCurveMg * 1.18, settings.sleepThresholdMg * 2, 100) / 25) * 25,
+      100
+    );
 
-      // 找到曲线上最接近目标入睡时刻的索引
-      let bedtimeIdx = -1;
-      let minBedDiff = Infinity;
-      pts.forEach((p, idx) => {
-        const diff = Math.abs(p.timestampMs - snapshot.bedtimeMs);
-        if (diff < minBedDiff && diff <= 20 * 60_000) {
-          minBedDiff = diff;
-          bedtimeIdx = idx;
+    const markLineData: Array<Record<string, unknown>> = [
+      {
+        yAxis: settings.sleepThresholdMg,
+        lineStyle: { color: sciColors.income, type: 'dashed', width: 1.2 },
+        label: {
+          show: true,
+          position: 'insideEndTop',
+          formatter: `安睡 ≤ ${settings.sleepThresholdMg}mg`,
+          color: sciColors.income,
+          fontSize: 9,
+          fontFamily: SCI_FONT_FAMILY
+        }
+      }
+    ];
+
+    if (maxCurveMg >= 150) {
+      markLineData.push({
+        yAxis: 200,
+        lineStyle: { color: sciColors.expense, type: 'dotted', width: 1.1 },
+        label: {
+          show: true,
+          position: 'insideEndTop',
+          formatter: '高负荷 200mg',
+          color: sciColors.expense,
+          fontSize: 9,
+          fontFamily: SCI_FONT_FAMILY
         }
       });
+    }
 
-      const maxCurveMg = pts.reduce((m, p) => Math.max(m, p.mg), 0);
-      const yMax = Math.max(
-        Math.ceil(Math.max(maxCurveMg * 1.18, settings.sleepThresholdMg * 2, 100) / 25) * 25,
-        100
-      );
+    if (nowIdx >= 0) {
+      markLineData.push({
+        xAxis: nowIdx,
+        lineStyle: { color: sciColors.axisLine, type: 'solid', width: 1.3 },
+        label: {
+          show: true,
+          position: 'insideEndTop',
+          formatter: `Now ${Math.round(snapshot.currentMg)}mg`,
+          color: sciColors.axisLine,
+          fontSize: 9,
+          fontWeight: 'bold',
+          fontFamily: SCI_FONT_FAMILY
+        }
+      });
+    }
 
-      const markLineData: Array<Record<string, unknown>> = [
+    if (bedtimeIdx >= 0 && bedtimeIdx !== nowIdx) {
+      markLineData.push({
+        xAxis: bedtimeIdx,
+        lineStyle: { color: '#8491B4', type: 'dashed', width: 1.1 },
+        label: {
+          show: true,
+          position: 'insideStartTop',
+          formatter: `睡 ${settings.bedtime}`,
+          color: '#8491B4',
+          fontSize: 9,
+          fontFamily: SCI_FONT_FAMILY
+        }
+      });
+    }
+
+    const markPointData = snapshot.intakeMarkers.map((m) => ({
+      coord: [m.curveIndex, pts[m.curveIndex]?.mg ?? 0],
+      value: `+${m.caffeineMg}`,
+      itemStyle: { color: sciColors.expense, borderColor: sciColors.cardBg, borderWidth: 1.5 }
+    }));
+
+    return {
+      tooltip: {
+        ...sciTooltip,
+        trigger: 'axis',
+        formatter: (params: Array<{ dataIndex: number }>) => {
+          const p = params[0];
+          if (!p) return '';
+          const pt = pts[p.dataIndex];
+          if (!pt) return '';
+          const timeDesc = formatClockWithDayHint(pt.timestampMs, nowMs);
+          const status =
+            pt.mg <= settings.sleepThresholdMg
+              ? '<span style="color:#00A087">适合入睡</span>'
+              : pt.mg >= 200
+                ? '<span style="color:#E64B35">高兴奋负荷</span>'
+                : '<span style="color:#3C5488">代谢中</span>';
+          return `<b>${escapeHtml(timeDesc)}</b><br/>体内残余: <b>${pt.mg.toFixed(1)} mg</b><br/>状态: ${status}`;
+        }
+      },
+      grid: { left: 42, right: 14, top: 24, bottom: 26 },
+      xAxis: {
+        type: 'category',
+        boundaryGap: false,
+        data: pts.map((p) => p.label),
+        ...sciAxis,
+        axisLabel: {
+          ...sciAxis.axisLabel,
+          interval: 15
+        }
+      },
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: yMax,
+        name: 'mg',
+        nameTextStyle: {
+          color: sciColors.axisTitle,
+          fontSize: 9,
+          fontFamily: SCI_FONT_FAMILY,
+          padding: [0, 0, 0, -18]
+        },
+        ...sciAxis,
+        splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
+      },
+      series: [
         {
-          yAxis: settings.sleepThresholdMg,
-          lineStyle: { color: sciColors.income, type: 'dashed', width: 1.2 },
-          label: {
-            show: true,
-            position: 'insideEndTop',
-            formatter: `安睡 ≤ ${settings.sleepThresholdMg}mg`,
-            color: sciColors.income,
-            fontSize: 9,
-            fontFamily: SCI_FONT_FAMILY
-          }
-        }
-      ];
-
-      if (maxCurveMg >= 150) {
-        markLineData.push({
-          yAxis: 200,
-          lineStyle: { color: sciColors.expense, type: 'dotted', width: 1.1 },
-          label: {
-            show: true,
-            position: 'insideEndTop',
-            formatter: '高负荷 200mg',
-            color: sciColors.expense,
-            fontSize: 9,
-            fontFamily: SCI_FONT_FAMILY
-          }
-        });
-      }
-
-      if (nowIdx >= 0) {
-        markLineData.push({
-          xAxis: nowIdx,
-          lineStyle: { color: sciColors.axisLine, type: 'solid', width: 1.3 },
-          label: {
-            show: true,
-            position: 'insideEndTop',
-            formatter: `Now ${Math.round(snapshot.currentMg)}mg`,
-            color: sciColors.axisLine,
-            fontSize: 9,
-            fontWeight: 'bold',
-            fontFamily: SCI_FONT_FAMILY
-          }
-        });
-      }
-
-      if (bedtimeIdx >= 0 && bedtimeIdx !== nowIdx) {
-        markLineData.push({
-          xAxis: bedtimeIdx,
-          lineStyle: { color: '#8491B4', type: 'dashed', width: 1.1 },
-          label: {
-            show: true,
-            position: 'insideStartTop',
-            formatter: `睡 ${settings.bedtime}`,
-            color: '#8491B4',
-            fontSize: 9,
-            fontFamily: SCI_FONT_FAMILY
-          }
-        });
-      }
-
-      const markPointData = snapshot.intakeMarkers.map((m) => ({
-        coord: [m.curveIndex, pts[m.curveIndex]?.mg ?? 0],
-        value: `+${m.caffeineMg}`,
-        itemStyle: { color: sciColors.expense, borderColor: sciColors.cardBg, borderWidth: 1.5 }
-      }));
-
-      const instance = echarts.init(chartRef.current);
-      chart = instance;
-      pkChartInstRef.current = instance;
-      instance.setOption({
-        tooltip: {
-          ...sciTooltip,
-          trigger: 'axis',
-          formatter: (params: Array<{ dataIndex: number }>) => {
-            const p = params[0];
-            if (!p) return '';
-            const pt = pts[p.dataIndex];
-            if (!pt) return '';
-            const timeDesc = formatClockWithDayHint(pt.timestampMs, nowMs);
-            const status =
-              pt.mg <= settings.sleepThresholdMg
-                ? '<span style="color:#00A087">适合入睡</span>'
-                : pt.mg >= 200
-                  ? '<span style="color:#E64B35">高兴奋负荷</span>'
-                  : '<span style="color:#3C5488">代谢中</span>';
-            return `<b>${escapeHtml(timeDesc)}</b><br/>体内残余: <b>${pt.mg.toFixed(1)} mg</b><br/>状态: ${status}`;
-          }
-        },
-        grid: { left: 42, right: 14, top: 24, bottom: 26 },
-        xAxis: {
-          type: 'category',
-          boundaryGap: false,
-          data: pts.map((p) => p.label),
-          ...sciAxis,
-          axisLabel: {
-            ...sciAxis.axisLabel,
-            interval: 15 // 每 4 小时显示一个清晰刻度（16 * 15min）
-          }
-        },
-        yAxis: {
-          type: 'value',
-          min: 0,
-          max: yMax,
-          name: 'mg',
-          nameTextStyle: {
-            color: sciColors.axisTitle,
-            fontSize: 9,
-            fontFamily: SCI_FONT_FAMILY,
-            padding: [0, 0, 0, -18]
+          name: '体内咖啡因',
+          type: 'line',
+          smooth: false,
+          showSymbol: false,
+          lineStyle: { width: 2.2, color: sciColors.netWorth },
+          itemStyle: { color: sciColors.netWorth },
+          areaStyle: { color: sciColors.netWorthArea },
+          markLine: {
+            silent: true,
+            symbol: ['none', 'none'],
+            data: markLineData
           },
-          ...sciAxis,
-          splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
-        },
-        series: [
-          {
-            name: '体内咖啡因',
-            type: 'line',
-            smooth: false,
-            showSymbol: false,
-            lineStyle: { width: 2.2, color: sciColors.netWorth },
-            itemStyle: { color: sciColors.netWorth },
-            areaStyle: { color: sciColors.netWorthArea },
-            markLine: {
-              silent: true,
-              symbol: ['none', 'none'],
-              data: markLineData
-            },
-            markPoint:
-              markPointData.length > 0
-                ? {
-                    symbol: 'circle',
-                    symbolSize: 8,
-                    label: { show: false },
-                    data: markPointData
-                  }
-                : undefined,
-            data: pts.map((p) => p.mg)
-          }
-        ]
-      });
-    };
-
-    void render();
-    const handleResize = () => chart?.resize();
-    window.addEventListener('resize', handleResize);
-    return () => {
-      disposed = true;
-      window.removeEventListener('resize', handleResize);
-      pkChartInstRef.current = null;
-      chart?.dispose();
+          markPoint:
+            markPointData.length > 0
+              ? {
+                  symbol: 'circle',
+                  symbolSize: 8,
+                  label: { show: false },
+                  data: markPointData
+                }
+              : undefined,
+          data: pts.map((p) => p.mg)
+        }
+      ]
     };
   }, [isOpen, snapshot, settings, isDark, nowMs]);
 
-  // 近 14/30 天每日咖啡因摄入柱状图（GraphPad Prism 风格 + 400mg 红线 + Mean 虚线）
-  useEffect(() => {
-    if (!isOpen) return;
-    let disposed = false;
-    let chart: { dispose: () => void; resize: () => void } | null = null;
+  const dailyBarOption = useMemo(() => {
+    if (!isOpen) return null;
+    const sciColors = getSciSemanticColors(isDark);
+    const sciAxis = buildSciAxisBase(isDark);
+    const sciTooltip = buildSciTooltipBase(isDark);
+    const maxVal = dailyCaffeinePoints.reduce((m, p) => Math.max(m, p.caffeineMg), 0);
+    const yMax = Math.max(
+      settings.dailyLimitMg + 50,
+      Math.ceil((maxVal * 1.15) / 50) * 50
+    );
 
-    const renderBar = async () => {
-      const [
-        echarts,
-        { BarChart },
-        { TooltipComponent, GridComponent, MarkLineComponent },
-        { CanvasRenderer }
-      ] = await Promise.all([
-        import('echarts/core'),
-        import('echarts/charts'),
-        import('echarts/components'),
-        import('echarts/renderers')
-      ]);
-      if (disposed || !dailyBarRef.current) return;
-      echarts.use([BarChart, TooltipComponent, GridComponent, MarkLineComponent, CanvasRenderer]);
+    const markLines: Array<Record<string, unknown>> = [
+      {
+        yAxis: settings.dailyLimitMg,
+        lineStyle: { color: sciColors.expense, type: 'dashed', width: 1.2 },
+        label: {
+          show: true,
+          position: 'insideEndTop',
+          formatter: `安全上限 ${settings.dailyLimitMg}mg`,
+          color: sciColors.expense,
+          fontSize: 9,
+          fontFamily: SCI_FONT_FAMILY
+        }
+      }
+    ];
+    if (dailyCaffeineStats.mean > 0) {
+      markLines.push({
+        yAxis: Math.round(dailyCaffeineStats.mean),
+        lineStyle: { color: sciColors.meanLine, type: 'dotted', width: 1.1 },
+        label: {
+          show: true,
+          position: 'insideStartTop',
+          formatter: `Mean ${Math.round(dailyCaffeineStats.mean)}mg`,
+          color: sciColors.axisLabel,
+          fontSize: 9,
+          fontFamily: SCI_FONT_FAMILY
+        }
+      });
+    }
 
-      const sciColors = getSciSemanticColors(isDark);
-      const sciAxis = buildSciAxisBase(isDark);
-      const sciTooltip = buildSciTooltipBase(isDark);
-      const maxVal = dailyCaffeinePoints.reduce((m, p) => Math.max(m, p.caffeineMg), 0);
-      const yMax = Math.max(
-        settings.dailyLimitMg + 50,
-        Math.ceil((maxVal * 1.15) / 50) * 50
-      );
-
-      const markLines: Array<Record<string, unknown>> = [
+    return {
+      tooltip: {
+        ...sciTooltip,
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params: Array<{ dataIndex: number }>) => {
+          const p = params[0];
+          if (!p) return '';
+          const pt = dailyCaffeinePoints[p.dataIndex];
+          if (!pt) return '';
+          return `<b>${escapeHtml(pt.date)}</b><br/>咖啡因: <b>${pt.caffeineMg} mg</b><br/>饮品: ${pt.count} 杯 · ${pt.volumeMl} ml`;
+        }
+      },
+      grid: { left: 42, right: 14, top: 22, bottom: 26 },
+      xAxis: {
+        type: 'category',
+        data: dailyCaffeinePoints.map((p) => p.label),
+        ...sciAxis
+      },
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: yMax,
+        name: 'mg/d',
+        nameTextStyle: {
+          color: sciColors.axisTitle,
+          fontSize: 9,
+          fontFamily: SCI_FONT_FAMILY,
+          padding: [0, 0, 0, -14]
+        },
+        ...sciAxis,
+        splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
+      },
+      series: [
         {
-          yAxis: settings.dailyLimitMg,
-          lineStyle: { color: sciColors.expense, type: 'dashed', width: 1.2 },
-          label: {
-            show: true,
-            position: 'insideEndTop',
-            formatter: `安全上限 ${settings.dailyLimitMg}mg`,
-            color: sciColors.expense,
-            fontSize: 9,
-            fontFamily: SCI_FONT_FAMILY
+          type: 'bar',
+          barMaxWidth: barDays === 14 ? 16 : 9,
+          data: dailyCaffeinePoints.map((p) => ({
+            value: p.caffeineMg,
+            itemStyle: {
+              borderRadius: [1, 1, 0, 0],
+              color: p.caffeineMg > settings.dailyLimitMg ? sciColors.expense : sciColors.balance,
+              borderColor: p.caffeineMg > settings.dailyLimitMg ? sciColors.expenseBorder : sciColors.axisLine,
+              borderWidth: 0.8
+            }
+          })),
+          markLine: {
+            silent: true,
+            symbol: ['none', 'none'],
+            data: markLines
           }
         }
-      ];
-      if (dailyCaffeineStats.mean > 0) {
-        markLines.push({
-          yAxis: Math.round(dailyCaffeineStats.mean),
-          lineStyle: { color: sciColors.meanLine, type: 'dotted', width: 1.1 },
-          label: {
-            show: true,
-            position: 'insideStartTop',
-            formatter: `Mean ${Math.round(dailyCaffeineStats.mean)}mg`,
-            color: sciColors.axisLabel,
-            fontSize: 9,
-            fontFamily: SCI_FONT_FAMILY
-          }
-        });
-      }
-
-      const instance = echarts.init(dailyBarRef.current);
-      chart = instance;
-      dailyBarInstRef.current = instance;
-      instance.setOption({
-        tooltip: {
-          ...sciTooltip,
-          trigger: 'axis',
-          axisPointer: { type: 'shadow' },
-          formatter: (params: Array<{ dataIndex: number }>) => {
-            const p = params[0];
-            if (!p) return '';
-            const pt = dailyCaffeinePoints[p.dataIndex];
-            if (!pt) return '';
-            return `<b>${escapeHtml(pt.date)}</b><br/>咖啡因: <b>${pt.caffeineMg} mg</b><br/>饮品: ${pt.count} 杯 · ${pt.volumeMl} ml`;
-          }
-        },
-        grid: { left: 42, right: 14, top: 22, bottom: 26 },
-        xAxis: {
-          type: 'category',
-          data: dailyCaffeinePoints.map((p) => p.label),
-          ...sciAxis
-        },
-        yAxis: {
-          type: 'value',
-          min: 0,
-          max: yMax,
-          name: 'mg/d',
-          nameTextStyle: {
-            color: sciColors.axisTitle,
-            fontSize: 9,
-            fontFamily: SCI_FONT_FAMILY,
-            padding: [0, 0, 0, -14]
-          },
-          ...sciAxis,
-          splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
-        },
-        series: [
-          {
-            type: 'bar',
-            barMaxWidth: barDays === 14 ? 16 : 9,
-            data: dailyCaffeinePoints.map((p) => ({
-              value: p.caffeineMg,
-              itemStyle: {
-                borderRadius: [1, 1, 0, 0],
-                color: p.caffeineMg > settings.dailyLimitMg ? sciColors.expense : sciColors.balance,
-                borderColor: p.caffeineMg > settings.dailyLimitMg ? sciColors.expenseBorder : sciColors.axisLine,
-                borderWidth: 0.8
-              }
-            })),
-            markLine: {
-              silent: true,
-              symbol: ['none', 'none'],
-              data: markLines
-            }
-          }
-        ]
-      });
-    };
-
-    void renderBar();
-    const handleResize = () => chart?.resize();
-    window.addEventListener('resize', handleResize);
-    return () => {
-      disposed = true;
-      window.removeEventListener('resize', handleResize);
-      dailyBarInstRef.current = null;
-      chart?.dispose();
+      ]
     };
   }, [isOpen, dailyCaffeinePoints, dailyCaffeineStats.mean, barDays, settings.dailyLimitMg, isDark]);
 
@@ -944,7 +878,14 @@ export function DrinkCaffeineModal({
                 </button>
               </div>
             </div>
-            <div ref={chartRef} className="w-full h-52" />
+            <EChartBox
+              option={pkChartOption}
+              isDark={isDark}
+              className="w-full h-52"
+              onChartReady={(inst) => {
+                pkChartInstRef.current = inst;
+              }}
+            />
             <p className="text-[10px] text-slate-400 leading-relaxed">
               <strong className="text-slate-500 dark:text-slate-300">Fig. PK-1 |</strong> 一室口服吸收-消除模型（达峰 Tmax ≈ 45 min，t½ = {settings.halfLifeHours} h），自动叠加过去 48 小时内所有含咖啡因饮品。
             </p>
@@ -996,7 +937,14 @@ export function DrinkCaffeineModal({
                 </button>
               </div>
             </div>
-            <div ref={dailyBarRef} className="w-full h-48" />
+            <EChartBox
+              option={dailyBarOption}
+              isDark={isDark}
+              className="w-full h-48"
+              onChartReady={(inst) => {
+                dailyBarInstRef.current = inst;
+              }}
+            />
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
               <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg px-2.5 py-1.5">
                 <div className="text-[9px] uppercase tracking-wider text-slate-400">Mean ± SD</div>

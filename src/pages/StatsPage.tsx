@@ -19,6 +19,14 @@ import { maskAmount, PrivacyEyeButton } from '../components/common/PrivacyEyeBut
 import { StatsInsightsSection } from '../components/stats/StatsInsightsSection';
 import { PaperReportModal } from '../components/stats/PaperReportModal';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
+import {
+  buildSciAxisBase,
+  buildSciTooltipBase,
+  computeDescriptiveStats,
+  getNpgColor,
+  getSciSemanticColors,
+  SCI_FONT_FAMILY
+} from '../utils/sciChartTheme';
 
 type DrillSortKey = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
 
@@ -124,6 +132,36 @@ export function StatsPage({
         ? summary.incomeParentPieCategories
         : summary.incomePieCategories;
   const totalMetricCents = metric === 'expense' ? summary.netExpenseCents : summary.netIncomeCents;
+  const totalMetricTxCount = useMemo(() => listItems.reduce((s, c) => s + c.count, 0), [listItems]);
+
+  // 为分类建立稳定的 NPG 色板映射（科研风下使用 Nature Publishing Group 经典学术色）
+  const colorByCategoryId = useMemo(() => {
+    const map = new Map<string, string>();
+    pieItems.forEach((item, idx) => {
+      map.set(item.categoryId, scholarMode ? getNpgColor(idx, isDark) : item.color);
+    });
+    listItems.forEach((item, idx) => {
+      if (!map.has(item.categoryId)) {
+        map.set(item.categoryId, scholarMode ? getNpgColor(idx, isDark) : item.color);
+      }
+    });
+    return map;
+  }, [pieItems, listItems, scholarMode, isDark]);
+
+  // 柱状分布图对应的描述性统计（仅统计有数据的有效天/月，避免未来空白日拉低均值）
+  const barDescriptiveStats = useMemo(() => {
+    const nowMonth = new Date().toISOString().slice(0, 7);
+    const todayDay = new Date().getDate();
+    const activePoints =
+      scope === 'month' && month === nowMonth
+        ? trendPoints.slice(0, Math.min(todayDay, trendPoints.length))
+        : trendPoints;
+    const rawValues = activePoints.map((p) => {
+      const raw = metric === 'expense' ? p.expenseCents : p.incomeCents;
+      return Math.max(0, raw);
+    });
+    return computeDescriptiveStats(rawValues);
+  }, [trendPoints, scope, month, metric]);
 
   // 从最新 summary 实时派生下钻对象，确保编辑分类/金额后抽屉数据瞬间更新
   const drillParent = useMemo(() => {
@@ -184,55 +222,65 @@ export function StatsPage({
   const barRef = useRef<HTMLDivElement | null>(null);
   const subPieRef = useRef<HTMLDivElement | null>(null);
 
-  // 主页面：一级/二级饼图 + 趋势柱状图
+  // 主页面：一级/二级饼图 + 趋势柱状图（科研模式下采用 Nature/Cell NPG + GraphPad Prism 绘图规范）
   useEffect(() => {
     let disposed = false;
     let pieChart: { dispose: () => void; resize: () => void } | null = null;
     let barChart: { dispose: () => void; resize: () => void } | null = null;
 
     const renderCharts = async () => {
-      const [echarts, { PieChart, BarChart }, { TooltipComponent, GridComponent }, { CanvasRenderer }] =
-        await Promise.all([
-          import('echarts/core'),
-          import('echarts/charts'),
-          import('echarts/components'),
-          import('echarts/renderers')
-        ]);
+      const [
+        echarts,
+        { PieChart, BarChart },
+        { TooltipComponent, GridComponent, MarkLineComponent },
+        { CanvasRenderer }
+      ] = await Promise.all([
+        import('echarts/core'),
+        import('echarts/charts'),
+        import('echarts/components'),
+        import('echarts/renderers')
+      ]);
 
       if (disposed) return;
-      echarts.use([PieChart, BarChart, TooltipComponent, GridComponent, CanvasRenderer]);
+      echarts.use([PieChart, BarChart, TooltipComponent, GridComponent, MarkLineComponent, CanvasRenderer]);
 
       const textColor = isDark ? '#cbd5e1' : '#475569';
       const splitColor = isDark ? '#1e293b' : '#f1f5f9';
+      const sciColors = getSciSemanticColors(isDark);
+      const sciAxis = buildSciAxisBase(isDark);
+      const sciTooltip = buildSciTooltipBase(isDark);
 
       if (pieRef.current && pieItems.length > 0) {
         const instance = echarts.init(pieRef.current);
         pieChart = instance;
         instance.setOption({
           tooltip: {
+            ...(scholarMode ? sciTooltip : { confine: true }),
             trigger: 'item',
-            confine: true,
             formatter: (params: { name: string; value: number; percent: number }) =>
-              `${escapeHtml(params.name)}<br/>¥${params.value.toFixed(2)} (${params.percent}%)`
+              `<b>${escapeHtml(params.name)}</b><br/>${hideAmounts ? '****' : `¥${params.value.toFixed(2)}`} (${params.percent}%)`
           },
           series: [
             {
               type: 'pie',
-              radius: ['52%', '82%'],
+              radius: scholarMode ? ['54%', '82%'] : ['52%', '82%'],
               center: ['50%', '50%'],
               avoidLabelOverlap: true,
-              itemStyle: { borderRadius: 6, borderColor: isDark ? '#0f172a' : '#ffffff', borderWidth: 2 },
-              // 隐藏外部易被窄屏截断的折线小字，改用下方完整双列图例 + 环形中心汇总
+              itemStyle: {
+                borderRadius: scholarMode ? 2 : 6,
+                borderColor: sciColors.cardBg,
+                borderWidth: scholarMode ? 1.8 : 2
+              },
               label: { show: false },
               labelLine: { show: false },
               emphasis: {
                 scale: true,
-                scaleSize: 6
+                scaleSize: 5
               },
-              data: pieItems.slice(0, 10).map((item) => ({
+              data: pieItems.slice(0, 10).map((item, idx) => ({
                 name: item.name,
                 value: Number(centsToYuanString(item.netCents)),
-                itemStyle: { color: item.color }
+                itemStyle: { color: scholarMode ? getNpgColor(idx, isDark) : item.color }
               }))
             }
           ]
@@ -242,34 +290,95 @@ export function StatsPage({
       if (barRef.current) {
         const instance = echarts.init(barRef.current);
         barChart = instance;
+        const barFill = scholarMode
+          ? metric === 'expense'
+            ? sciColors.expense
+            : sciColors.income
+          : metric === 'expense'
+            ? '#f43f5e'
+            : '#10b981';
+        const barBorder = scholarMode
+          ? metric === 'expense'
+            ? sciColors.expenseBorder
+            : sciColors.incomeBorder
+          : 'transparent';
+        const meanYuan = Number((barDescriptiveStats.mean / 100).toFixed(2));
+
         instance.setOption({
           tooltip: {
+            ...(scholarMode ? sciTooltip : { confine: true }),
             trigger: 'axis',
+            axisPointer: { type: 'shadow' },
             formatter: (params: Array<{ name: string; value: number }>) => {
               const p = params[0];
-              return p ? `${escapeHtml(p.name)}<br/>¥${Number(p.value).toFixed(2)}` : '';
+              if (!p) return '';
+              return `<b>${escapeHtml(p.name)}</b><br/>${metric === 'expense' ? '支出' : '收入'}: ${
+                hideAmounts ? '****' : `¥${Number(p.value).toFixed(2)}`
+              }`;
             }
           },
-          grid: { left: 42, right: 12, top: 16, bottom: 26 },
-          xAxis: {
-            type: 'category',
-            data: trendPoints.map((p) => p.label),
-            axisLabel: { color: textColor, fontSize: 10 },
-            axisLine: { lineStyle: { color: splitColor } }
-          },
-          yAxis: {
-            type: 'value',
-            axisLabel: { color: textColor, fontSize: 10 },
-            splitLine: { lineStyle: { color: splitColor } }
-          },
+          grid: { left: 46, right: 14, top: scholarMode ? 22 : 16, bottom: 28 },
+          xAxis: scholarMode
+            ? {
+                type: 'category',
+                data: trendPoints.map((p) => p.label),
+                ...sciAxis
+              }
+            : {
+                type: 'category',
+                data: trendPoints.map((p) => p.label),
+                axisLabel: { color: textColor, fontSize: 10 },
+                axisLine: { lineStyle: { color: splitColor } }
+              },
+          yAxis: scholarMode
+            ? {
+                type: 'value',
+                name: 'CNY (¥)',
+                nameTextStyle: {
+                  color: sciColors.axisTitle,
+                  fontSize: 9,
+                  fontFamily: SCI_FONT_FAMILY,
+                  padding: [0, 0, 0, -14]
+                },
+                ...sciAxis,
+                axisLabel: {
+                  ...sciAxis.axisLabel,
+                  formatter: (v: number) => (hideAmounts ? '*' : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v))
+                },
+                splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
+              }
+            : {
+                type: 'value',
+                axisLabel: { color: textColor, fontSize: 10 },
+                splitLine: { lineStyle: { color: splitColor } }
+              },
           series: [
             {
               type: 'bar',
-              barMaxWidth: 18,
+              barMaxWidth: scholarMode ? 14 : 18,
               itemStyle: {
-                borderRadius: [4, 4, 0, 0],
-                color: metric === 'expense' ? '#f43f5e' : '#10b981'
+                borderRadius: scholarMode ? [1, 1, 0, 0] : [4, 4, 0, 0],
+                color: barFill,
+                borderColor: barBorder,
+                borderWidth: scholarMode ? 0.9 : 0
               },
+              markLine:
+                scholarMode && meanYuan > 0
+                  ? {
+                      silent: true,
+                      symbol: ['none', 'none'],
+                      lineStyle: { color: sciColors.meanLine, type: 'dashed', width: 1.1 },
+                      label: {
+                        show: true,
+                        position: 'insideEndTop',
+                        color: sciColors.axisLabel,
+                        fontSize: 9,
+                        fontFamily: SCI_FONT_FAMILY,
+                        formatter: () => (hideAmounts ? 'Mean' : `Mean ¥${meanYuan.toFixed(0)}`)
+                      },
+                      data: [{ yAxis: meanYuan }]
+                    }
+                  : undefined,
               data: trendPoints.map((p) => {
                 const raw = metric === 'expense' ? p.expenseCents : p.incomeCents;
                 return Number(centsToYuanString(Math.max(0, raw)));
@@ -294,7 +403,7 @@ export function StatsPage({
       pieChart?.dispose();
       barChart?.dispose();
     };
-  }, [pieItems, trendPoints, metric, isDark, statsTab]);
+  }, [pieItems, trendPoints, metric, isDark, statsTab, scholarMode, hideAmounts, barDescriptiveStats.mean]);
 
   // 下钻抽屉内：一级分类下的「二级分类占比饼状图」
   useEffect(() => {
@@ -312,28 +421,34 @@ export function StatsPage({
       if (disposed || !subPieRef.current) return;
       echarts.use([PieChart, TooltipComponent, CanvasRenderer]);
 
+      const sciColors = getSciSemanticColors(isDark);
+      const sciTooltip = buildSciTooltipBase(isDark);
       const instance = echarts.init(subPieRef.current);
       chart = instance;
       instance.setOption({
         tooltip: {
+          ...(scholarMode ? sciTooltip : { confine: true }),
           trigger: 'item',
-          confine: true,
           formatter: (params: { name: string; value: number; percent: number }) =>
-            `${escapeHtml(params.name)}<br/>¥${params.value.toFixed(2)} (${params.percent}%)`
+            `<b>${escapeHtml(params.name)}</b><br/>${hideAmounts ? '****' : `¥${params.value.toFixed(2)}`} (${params.percent}%)`
         },
         series: [
           {
             type: 'pie',
-            radius: ['52%', '82%'],
+            radius: scholarMode ? ['54%', '82%'] : ['52%', '82%'],
             center: ['50%', '50%'],
-            itemStyle: { borderRadius: 6, borderColor: isDark ? '#0f172a' : '#ffffff', borderWidth: 2 },
+            itemStyle: {
+              borderRadius: scholarMode ? 2 : 6,
+              borderColor: sciColors.cardBg,
+              borderWidth: scholarMode ? 1.8 : 2
+            },
             label: { show: false },
             labelLine: { show: false },
             emphasis: { scale: true, scaleSize: 5 },
-            data: subBreakdown.pie.map((item) => ({
+            data: subBreakdown.pie.map((item, idx) => ({
               name: item.name,
               value: Number(centsToYuanString(item.netCents)),
-              itemStyle: { color: item.color }
+              itemStyle: { color: scholarMode ? getNpgColor(idx, isDark) : item.color }
             }))
           }
         ]
@@ -348,7 +463,7 @@ export function StatsPage({
       window.removeEventListener('resize', handleResize);
       chart?.dispose();
     };
-  }, [drillParent, drillLeaf, subBreakdown.pie, isDark]);
+  }, [drillParent, drillLeaf, subBreakdown.pie, isDark, scholarMode, hideAmounts]);
 
   // 第三级详细账单（支持按时间/按金额排序）
   const drillTransactions = useMemo(() => {
@@ -533,13 +648,27 @@ export function StatsPage({
         ))}
       </div>
 
-      {/* ==================== 视图 1：收支构成（环形图 + 分类排行 + 专项 #标签） ==================== */}
+      {/* ==================== 视图 1：收支构成（Nature Panel a 环形图 + Table 1 三线表 + 专项 #标签） ==================== */}
       {statsTab === 'breakdown' && (
         <>
           <div className="surface-card rounded-[22px] p-4">
-            <div className="flex items-center justify-between mb-2.5">
-              <div className="text-[15px] font-extrabold text-slate-900 dark:text-white">分类构成占比</div>
-              <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+            <div className="flex items-start justify-between gap-2 mb-2.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  {scholarMode && (
+                    <span className="sci-panel-letter text-slate-900 dark:text-white">a</span>
+                  )}
+                  <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                    分类构成占比
+                  </span>
+                </div>
+                {scholarMode && (
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                    Category Composition · NPG Palette · n = {totalMetricTxCount}
+                  </div>
+                )}
+              </div>
+              <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold shrink-0">
                 <button
                   type="button"
                   onClick={() => setLevelMode('parent')}
@@ -573,51 +702,175 @@ export function StatsPage({
                 <div className="relative flex items-center justify-center">
                   <div ref={pieRef} className="w-full h-48" />
                   <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-16">
-                    <span className="text-[11px] text-slate-400">
-                      {levelMode === 'parent' ? '一级大类' : '二级细项'}
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                      {scholarMode
+                        ? levelMode === 'parent'
+                          ? 'Total (L1)'
+                          : 'Total (L2)'
+                        : levelMode === 'parent'
+                          ? '一级大类'
+                          : '二级细项'}
                     </span>
                     <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">
                       {maskAmount(formatMoney(totalMetricCents), hideAmounts)}
                     </span>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  {pieItems.slice(0, 10).map((item) => (
-                    <button
-                      key={item.categoryId}
-                      type="button"
-                      onClick={() => handleClickRankItem(item)}
-                      className="flex items-center justify-between gap-1.5 text-left text-xs py-0.5 active:opacity-75"
-                    >
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: item.color }}
-                        />
-                        <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
-                          {item.name}
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+                  {pieItems.slice(0, 10).map((item, idx) => {
+                    const swatchColor = scholarMode ? getNpgColor(idx, isDark) : item.color;
+                    return (
+                      <button
+                        key={item.categoryId}
+                        type="button"
+                        onClick={() => handleClickRankItem(item)}
+                        className="flex items-center justify-between gap-1.5 text-left text-xs py-0.5 active:opacity-75"
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-2.5 h-2.5 shrink-0 ${scholarMode ? 'rounded-[2px]' : 'rounded-full'}`}
+                            style={{ backgroundColor: swatchColor }}
+                          />
+                          <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
+                            {item.name}
+                          </span>
                         </span>
-                      </span>
-                      <span className="text-slate-500 dark:text-slate-400 font-semibold tabular-nums shrink-0">
-                        {item.piePercent}%
-                      </span>
-                    </button>
-                  ))}
+                        <span className="text-slate-500 dark:text-slate-400 font-semibold tabular-nums shrink-0">
+                          {item.piePercent}%
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
+                {scholarMode && (
+                  <p className="text-[10px] text-slate-400 leading-relaxed pt-0.5">
+                    <strong className="text-slate-500 dark:text-slate-300">Fig. 1a |</strong>{' '}
+                    {scope === 'month' ? formatMonthLabel(month) : `${yearStr}年`}净
+                    {metric === 'expense' ? '支出' : '收入'}分类比例分布（已冲减退款，点击图例或下表任意行可下钻）。
+                  </p>
+                )}
               </div>
             )}
           </div>
 
           <div className="surface-card rounded-[22px] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
-                {levelMode === 'parent' ? '一级分类排行（点击看二级饼图）' : '二级分类排行（点击看明细）'}
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  {scholarMode && (
+                    <span className="sci-panel-letter text-slate-900 dark:text-white">b</span>
+                  )}
+                  <span className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
+                    {scholarMode
+                      ? levelMode === 'parent'
+                        ? 'Table 1 · 一级分类定量表'
+                        : 'Table 1 · 二级细项定量表'
+                      : levelMode === 'parent'
+                        ? '一级分类排行（点击看二级饼图）'
+                        : '二级分类排行（点击看明细）'}
+                  </span>
+                </div>
+                {scholarMode && (
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                    {levelMode === 'parent'
+                      ? 'Tap any row → Sub-category Donut & Table'
+                      : 'Tap any row → Itemized Ledger'}
+                  </div>
+                )}
               </div>
-              <span className="text-[11px] font-semibold text-slate-400 shrink-0">已扣退款</span>
+              <span className="text-[10px] font-mono text-slate-400 shrink-0 pt-0.5">
+                {scholarMode ? 'Refunds net' : '已扣退款'}
+              </span>
             </div>
 
             {listItems.length === 0 ? (
               <div className="text-xs text-slate-400 py-6 text-center">暂无分类记录</div>
+            ) : scholarMode ? (
+              /* SCI 生物/医学期刊经典三线表 (LaTeX booktabs + 内联比例微条) */
+              <div className="space-y-2">
+                <table className="sci-table text-xs">
+                  <thead>
+                    <tr className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
+                      <th className="py-2 text-left font-bold">Category</th>
+                      <th className="py-2 px-1.5 text-center font-bold w-9">n</th>
+                      <th className="py-2 px-1 text-right font-bold">Net (¥)</th>
+                      <th className="py-2 pl-2 text-right font-bold w-[72px]">Share</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {listItems.map((item, idx) => {
+                      const rowColor = colorByCategoryId.get(item.categoryId) ?? getNpgColor(idx, isDark);
+                      const barWidth = item.netCents > 0 ? Math.max(4, item.piePercent) : 0;
+                      return (
+                        <tr
+                          key={item.categoryId}
+                          onClick={() => handleClickRankItem(item)}
+                          className="cursor-pointer active:bg-slate-50 dark:active:bg-slate-800/60 transition"
+                        >
+                          <td className="py-2.5 pr-1.5 align-middle">
+                            <div className="flex items-start gap-1.5 min-w-0">
+                              <span
+                                className="w-2 h-2 rounded-[1.5px] shrink-0 mt-1"
+                                style={{ backgroundColor: rowColor }}
+                              />
+                              <div className="min-w-0">
+                                <div className="font-bold text-slate-900 dark:text-slate-100 leading-tight truncate">
+                                  {item.parentName ? `${item.parentName} · ${item.name}` : item.name}
+                                  {item.netCents < 0 && (
+                                    <span className="ml-1 text-[9px] font-mono text-amber-600 dark:text-amber-400">
+                                      [净退]
+                                    </span>
+                                  )}
+                                </div>
+                                {levelMode === 'parent' && item.children && item.children.length > 0 && (
+                                  <div className="text-[10px] text-slate-400 truncate max-w-[148px] mt-0.5">
+                                    {item.children.slice(0, 3).map((c) => c.name).join(' / ')}
+                                    {item.children.length > 3 ? '…' : ''}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-1.5 text-center text-[11px] text-slate-500 dark:text-slate-400 align-middle">
+                            {item.count}
+                          </td>
+                          <td className="py-2.5 px-1 text-right font-bold text-slate-900 dark:text-white align-middle whitespace-nowrap">
+                            {maskAmount(formatMoney(item.netCents), hideAmounts)}
+                          </td>
+                          <td className="py-2.5 pl-2 align-middle">
+                            <div className="flex flex-col items-end gap-1">
+                              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 leading-none">
+                                {item.netCents > 0 ? `${item.piePercent.toFixed(1)}%` : '—'}
+                              </span>
+                              <div className="w-full h-[4px] bg-slate-100 dark:bg-slate-800 rounded-[1px] overflow-hidden">
+                                <div
+                                  className="h-full rounded-[1px]"
+                                  style={{ width: `${barWidth}%`, backgroundColor: rowColor }}
+                                />
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="font-bold text-slate-900 dark:text-white bg-slate-50/70 dark:bg-slate-800/35">
+                      <td className="py-2 text-[11px] font-mono uppercase tracking-wider">Total</td>
+                      <td className="py-2 px-1.5 text-center text-[11px]">{totalMetricTxCount}</td>
+                      <td className="py-2 px-1 text-right whitespace-nowrap">
+                        {maskAmount(formatMoney(totalMetricCents), hideAmounts)}
+                      </td>
+                      <td className="py-2 pl-2 text-right text-[11px] font-mono">100.0%</td>
+                    </tr>
+                  </tfoot>
+                </table>
+                <div className="text-[10px] text-slate-400 flex items-center justify-between gap-2">
+                  <span>
+                    <strong className="text-slate-500 dark:text-slate-300">Note:</strong> 表格按净额降序排列，点击任意行查看二级拆解或账单明细。
+                  </span>
+                </div>
+              </div>
             ) : (
               <div className="space-y-3">
                 {listItems.map((item) => (
@@ -654,7 +907,7 @@ export function StatsPage({
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <span className="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                          {formatMoney(item.netCents)}
+                          {maskAmount(formatMoney(item.netCents), hideAmounts)}
                         </span>
                         <ChevronRight className="w-4 h-4 text-slate-300" />
                       </div>
@@ -692,7 +945,7 @@ export function StatsPage({
         </>
       )}
 
-      {/* ==================== 视图 2：消费日历 & 柱状图 ==================== */}
+      {/* ==================== 视图 2：消费日历 & GraphPad Prism 风格柱状分布图 ==================== */}
       {statsTab === 'calendar' && (
         <>
           <StatsInsightsSection
@@ -710,11 +963,52 @@ export function StatsPage({
             onEditTransaction={onEditTransaction}
             onOpenDebtDetail={onOpenDebtDetail}
           />
-          <div className="surface-card rounded-[22px] p-4">
-            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white mb-2.5">
-              {scope === 'month' ? '每日' : '每月'}{metric === 'expense' ? '支出' : '收入'}柱状分布
+          <div className="surface-card rounded-[22px] p-4 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5">
+                  {scholarMode && (
+                    <span className="sci-panel-letter text-slate-900 dark:text-white">
+                      {scope === 'month' ? 'b' : 'a'}
+                    </span>
+                  )}
+                  <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                    {scope === 'month' ? '每日' : '每月'}{metric === 'expense' ? '支出' : '收入'}柱状分布
+                  </span>
+                </div>
+                {scholarMode && (
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                    {scope === 'month' ? 'Daily' : 'Monthly'} {metric === 'expense' ? 'Expenditure' : 'Income'} ·
+                    Prism Classic Axes · Dashed = Mean
+                  </div>
+                )}
+              </div>
             </div>
-            <div ref={barRef} className="w-full h-52" />
+            <div ref={barRef} className="w-full h-56" />
+            {scholarMode && barDescriptiveStats.n > 0 && (
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
+                <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg px-2.5 py-1.5">
+                  <div className="text-[9px] uppercase tracking-wider text-slate-400">Mean ± SD</div>
+                  <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                    {hideAmounts
+                      ? '****'
+                      : `${formatMoney(Math.round(barDescriptiveStats.mean))} ± ${formatMoney(
+                          Math.round(barDescriptiveStats.sd)
+                        )}`}
+                  </div>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg px-2.5 py-1.5">
+                  <div className="text-[9px] uppercase tracking-wider text-slate-400">Median (IQR)</div>
+                  <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                    {hideAmounts
+                      ? '****'
+                      : `${formatMoney(Math.round(barDescriptiveStats.median))} (${formatMoney(
+                          Math.round(barDescriptiveStats.iqr)
+                        )})`}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -806,7 +1100,7 @@ export function StatsPage({
                     </div>
                     {/* 完整双列图例，零截断 */}
                     <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
-                      {subBreakdown.pie.map((sub) => (
+                      {subBreakdown.pie.map((sub, idx) => (
                         <button
                           key={sub.categoryId}
                           type="button"
@@ -819,8 +1113,8 @@ export function StatsPage({
                         >
                           <span className="flex items-center gap-1.5 min-w-0">
                             <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: sub.color }}
+                              className={`w-2.5 h-2.5 shrink-0 ${scholarMode ? 'rounded-[2px]' : 'rounded-full'}`}
+                              style={{ backgroundColor: scholarMode ? getNpgColor(idx, isDark) : sub.color }}
                             />
                             <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
                               {sub.name}
@@ -838,9 +1132,13 @@ export function StatsPage({
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between px-1 gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="w-1 h-3.5 rounded-full bg-emerald-500 shrink-0" />
+                      {scholarMode ? (
+                        <span className="sci-panel-letter text-slate-900 dark:text-white">s</span>
+                      ) : (
+                        <span className="w-1 h-3.5 rounded-full bg-emerald-500 shrink-0" />
+                      )}
                       <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                        二级分类总金额
+                        {scholarMode ? 'Sub-table · 二级细项定量' : '二级分类总金额'}
                       </span>
                     </div>
                     <button
@@ -855,55 +1153,121 @@ export function StatsPage({
                     </button>
                   </div>
 
-                  {subBreakdown.all.map((sub) => (
-                    <button
-                      key={sub.categoryId}
-                      type="button"
-                      onClick={() => {
-                        setDrillSortBy('date_desc');
-                        setDrillLeafIsParentAll(false);
-                        setDrillLeafId(sub.categoryId);
-                      }}
-                      className="w-full text-left p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 active:scale-[0.99] transition space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
+                  {scholarMode ? (
+                    <table className="sci-table text-xs">
+                      <thead>
+                        <tr className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
+                          <th className="py-2 text-left font-bold">Sub-category</th>
+                          <th className="py-2 px-1.5 text-center font-bold w-8">n</th>
+                          <th className="py-2 px-1 text-right font-bold">Net (¥)</th>
+                          <th className="py-2 pl-2 text-right font-bold w-[68px]">Share</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                        {subBreakdown.all.map((sub, idx) => {
+                          const subColor = getNpgColor(idx, isDark);
+                          return (
+                            <tr
+                              key={sub.categoryId}
+                              onClick={() => {
+                                setDrillSortBy('date_desc');
+                                setDrillLeafIsParentAll(false);
+                                setDrillLeafId(sub.categoryId);
+                              }}
+                              className="cursor-pointer active:bg-slate-50 dark:active:bg-slate-800/60"
+                            >
+                              <td className="py-2.5 pr-1.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className="w-2 h-2 rounded-[1.5px] shrink-0"
+                                    style={{ backgroundColor: subColor }}
+                                  />
+                                  <span className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                                    {sub.name}
+                                  </span>
+                                  {sub.netCents < 0 && (
+                                    <span className="text-[9px] font-mono text-amber-600">[净退]</span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-1.5 text-center text-[11px] text-slate-500 dark:text-slate-400">
+                                {sub.count}
+                              </td>
+                              <td className="py-2.5 px-1 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                {maskAmount(formatMoney(sub.netCents), hideAmounts)}
+                              </td>
+                              <td className="py-2.5 pl-2">
+                                <div className="flex flex-col items-end gap-1">
+                                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 leading-none">
+                                    {sub.netCents > 0 ? `${sub.piePercent.toFixed(1)}%` : '—'}
+                                  </span>
+                                  <div className="w-full h-[3.5px] bg-slate-100 dark:bg-slate-800 rounded-[1px] overflow-hidden">
+                                    <div
+                                      className="h-full rounded-[1px]"
+                                      style={{
+                                        width: `${sub.netCents > 0 ? Math.max(4, sub.piePercent) : 0}%`,
+                                        backgroundColor: subColor
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  ) : (
+                    subBreakdown.all.map((sub) => (
+                      <button
+                        key={sub.categoryId}
+                        type="button"
+                        onClick={() => {
+                          setDrillSortBy('date_desc');
+                          setDrillLeafIsParentAll(false);
+                          setDrillLeafId(sub.categoryId);
+                        }}
+                        className="w-full text-left p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 active:scale-[0.99] transition space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div
+                              className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                              style={{ backgroundColor: `${sub.color}20`, color: sub.color }}
+                            >
+                              <DynamicIcon name={sub.icon} className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                                {sub.name}
+                                {sub.netCents < 0 && (
+                                  <span className="ml-1 text-[10px] text-amber-600">(净退款)</span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {sub.count} 笔{sub.netCents > 0 ? ` · 占大类 ${sub.piePercent}%` : ''}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                              {maskAmount(formatMoney(sub.netCents), hideAmounts)}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-slate-400" />
+                          </div>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-700 overflow-hidden">
                           <div
-                            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-                            style={{ backgroundColor: `${sub.color}20`, color: sub.color }}
-                          >
-                            <DynamicIcon name={sub.icon} className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                              {sub.name}
-                              {sub.netCents < 0 && (
-                                <span className="ml-1 text-[10px] text-amber-600">(净退款)</span>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-slate-400">
-                              {sub.count} 笔{sub.netCents > 0 ? ` · 占大类 ${sub.piePercent}%` : ''}
-                            </div>
-                          </div>
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${sub.netCents > 0 ? Math.max(4, sub.piePercent) : 0}%`,
+                              backgroundColor: sub.color
+                            }}
+                          />
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
-                            {formatMoney(sub.netCents)}
-                          </span>
-                          <ChevronRight className="w-4 h-4 text-slate-400" />
-                        </div>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-700 overflow-hidden">
-                        <div
-                          className="h-full rounded-full"
-                          style={{
-                            width: `${sub.netCents > 0 ? Math.max(4, sub.piePercent) : 0}%`,
-                            backgroundColor: sub.color
-                          }}
-                        />
-                      </div>
-                    </button>
-                  ))}
+                      </button>
+                    ))
+                  )}
                 </div>
               </div>
             )}

@@ -8,6 +8,7 @@ import { formatMonthLabel } from '../../utils/date';
 import { formatMoney } from '../../utils/money';
 import { maskAmount } from '../common/PrivacyEyeButton';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { NPG_PALETTE_LIGHT } from '../../utils/sciChartTheme';
 
 interface PaperReportModalProps {
   isOpen: boolean;
@@ -195,23 +196,23 @@ export function PaperReportModal({
           {/* Table 1: 经典学术三线表 (LaTeX booktabs) */}
           <div className="space-y-1.5">
             <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200 text-center">
-              Table 1: Key Financial Metrics ({enPeriod})
+              Table 1 | Key Financial Metrics ({enPeriod})
             </div>
-            <table className="w-full text-xs border-y-2 border-slate-800 dark:border-slate-300">
+            <table className="sci-table text-xs">
               <thead>
-                <tr className="border-b border-slate-400 dark:border-slate-600 text-[11px] text-slate-500 dark:text-slate-400">
+                <tr className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
                   <th className="py-1.5 text-left font-bold">Indicator</th>
                   <th className="py-1.5 text-right font-bold">Observed Value</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800 tabular-nums">
+              <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
                 <tr>
                   <td className="py-1.5 text-slate-600 dark:text-slate-300">净支出 / Net Expenditure</td>
                   <td className="py-1.5 text-right font-bold">{fmt(report.summary.netExpenseCents)}</td>
                 </tr>
                 <tr>
                   <td className="py-1.5 text-slate-600 dark:text-slate-300">净收入 / Net Income</td>
-                  <td className="py-1.5 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                  <td className="py-1.5 text-right font-bold text-[#00A087] dark:text-[#19B89D]">
                     {fmt(report.summary.netIncomeCents)}
                   </td>
                 </tr>
@@ -238,6 +239,45 @@ export function PaperReportModal({
               </tbody>
             </table>
           </div>
+
+          {/* Table 2: 前 5 支出大类分布 (NPG 配色微条) */}
+          {report.summary.expenseParentCategories.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200 text-center">
+                Table 2 | Expenditure Structure by Category ({enPeriod})
+              </div>
+              <table className="sci-table text-[11px]">
+                <thead>
+                  <tr className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
+                    <th className="py-1.5 text-left font-bold">Category</th>
+                    <th className="py-1.5 px-1 text-center font-bold w-8">n</th>
+                    <th className="py-1.5 px-1 text-right font-bold">Net</th>
+                    <th className="py-1.5 pl-1.5 text-right font-bold w-14">Share</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800">
+                  {report.summary.expenseParentCategories.slice(0, 6).map((cat, idx) => (
+                    <tr key={cat.categoryId}>
+                      <td className="py-1.5 pr-1">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="w-2 h-2 rounded-[1.5px] shrink-0"
+                            style={{ backgroundColor: NPG_PALETTE_LIGHT[idx % NPG_PALETTE_LIGHT.length] }}
+                          />
+                          <span className="font-semibold text-slate-700 dark:text-slate-200">{cat.name}</span>
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-1 text-center text-slate-500">{cat.count}</td>
+                      <td className="py-1.5 px-1 text-right font-bold">{fmt(cat.netCents)}</td>
+                      <td className="py-1.5 pl-1.5 text-right text-slate-600 dark:text-slate-300">
+                        {cat.netCents > 0 ? `${cat.piePercent.toFixed(1)}%` : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {/* Keywords */}
           <div className="text-[11px] text-slate-500 dark:text-slate-400">

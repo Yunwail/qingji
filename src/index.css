@@ -87,3 +87,41 @@
 .animate-sheet-up {
   animation: sheetUp 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* SCI 生物/医学期刊经典元素（Nature / Cell Panel 标号 & LaTeX booktabs 三线表） */
+.sci-panel-letter {
+  font-family: "Helvetica Neue", Arial, -apple-system, sans-serif;
+  font-weight: 800;
+  font-size: 16px;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.sci-table {
+  width: 100%;
+  border-collapse: collapse;
+  border-top: 1.5px solid #1e293b;
+  border-bottom: 1.5px solid #1e293b;
+  font-variant-numeric: tabular-nums;
+}
+
+.dark .sci-table {
+  border-top-color: #cbd5e1;
+  border-bottom-color: #cbd5e1;
+}
+
+.sci-table thead tr {
+  border-bottom: 1px solid #64748b;
+}
+
+.dark .sci-table thead tr {
+  border-bottom-color: #475569;
+}
+
+.sci-table tfoot tr {
+  border-top: 1px solid #94a3b8;
+}
+
+.dark .sci-table tfoot tr {
+  border-top-color: #475569;
+}

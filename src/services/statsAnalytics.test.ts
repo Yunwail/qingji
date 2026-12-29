@@ -8,6 +8,7 @@ import {
   computeNetWorthTrend,
   computeTagSummaries
 } from './statsService';
+import { computeDescriptiveStats } from '../utils/sciChartTheme';
 
 describe('statsService 进阶分析（标签汇总、消费日历、多月收支与净资产趋势）', () => {
   let testDb: QingJiDB;
@@ -235,5 +236,20 @@ describe('statsService 进阶分析（标签汇总、消费日历、多月收支
 
     // 日常支出(三餐两笔聚在一起 → 公共交通) -> 吃喝玩乐(零食甜品 → 奶茶咖啡)
     expect(sorted.map((t) => t.note)).toEqual(['晚饭', '午饭', '地铁', '蛋糕', '美式咖啡']);
+  });
+
+  it('SCI 描述性统计（Mean ± SD 与 Median / IQR）计算准确', () => {
+    const empty = computeDescriptiveStats([]);
+    expect(empty.n).toBe(0);
+    expect(empty.mean).toBe(0);
+
+    const stats = computeDescriptiveStats([10, 20, 30, 40, 50]);
+    expect(stats.n).toBe(5);
+    expect(stats.mean).toBe(30);
+    expect(Number(stats.sd.toFixed(2))).toBe(15.81);
+    expect(stats.median).toBe(30);
+    expect(stats.q1).toBe(20);
+    expect(stats.q3).toBe(40);
+    expect(stats.iqr).toBe(20);
   });
 });

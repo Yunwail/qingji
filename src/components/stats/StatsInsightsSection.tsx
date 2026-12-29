@@ -14,6 +14,12 @@ import { formatFriendlyDate } from '../../utils/date';
 import { centsToYuanString, formatMoney } from '../../utils/money';
 import { maskAmount } from '../common/PrivacyEyeButton';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import {
+  buildSciAxisBase,
+  buildSciTooltipBase,
+  getSciSemanticColors,
+  SCI_FONT_FAMILY
+} from '../../utils/sciChartTheme';
 
 interface StatsInsightsSectionProps {
   section?: 'all' | 'calendar' | 'trend' | 'tags';
@@ -125,6 +131,9 @@ export function StatsInsightsSection({
 
       const textColor = isDark ? '#cbd5e1' : '#475569';
       const splitColor = isDark ? '#1e293b' : '#f1f5f9';
+      const sciColors = getSciSemanticColors(isDark);
+      const sciAxis = buildSciAxisBase(isDark);
+      const sciTooltip = buildSciTooltipBase(isDark);
 
       const instance = echarts.init(trendChartRef.current);
       chart = instance;
@@ -133,15 +142,15 @@ export function StatsInsightsSection({
         const pts = multiMonthCmp.points;
         instance.setOption({
           tooltip: {
+            ...(scholarMode ? sciTooltip : { confine: true }),
             trigger: 'axis',
-            confine: true,
             formatter: (params: Array<{ dataIndex: number; seriesName: string; value: number; color: string }>) => {
               if (!params || params.length === 0) return '';
               const pt = pts[params[0].dataIndex];
               if (!pt) return '';
               const rows = params.map(
                 (p) =>
-                  `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${escapeHtml(p.color)};margin-right:5px;"></span>${escapeHtml(p.seriesName)}: ${hideAmounts ? '****' : `¥${Number(p.value).toFixed(2)}`}`
+                  `<span style="display:inline-block;width:7px;height:7px;border-radius:1px;background:${escapeHtml(p.color)};margin-right:5px;"></span>${escapeHtml(p.seriesName)}: ${hideAmounts ? '****' : `¥${Number(p.value).toFixed(2)}`}`
               );
               const sr = pt.savingsRatePercent !== null ? `<br/>储蓄率: <b>${pt.savingsRatePercent}%</b>` : '';
               return `<b>${escapeHtml(pt.month)}</b><br/>${rows.join('<br/>')}${sr}`;
@@ -149,62 +158,115 @@ export function StatsInsightsSection({
           },
           legend: {
             top: 0,
-            textStyle: { color: textColor, fontSize: 11 },
-            itemWidth: 12,
+            textStyle: {
+              color: scholarMode ? sciColors.axisLabel : textColor,
+              fontSize: 10,
+              fontFamily: SCI_FONT_FAMILY
+            },
+            itemWidth: 14,
             itemHeight: 8
           },
-          grid: { left: 44, right: 12, top: 32, bottom: 26 },
-          xAxis: {
-            type: 'category',
-            data: pts.map((p) => p.label),
-            axisLabel: { color: textColor, fontSize: 10 },
-            axisLine: { lineStyle: { color: splitColor } }
-          },
-          yAxis: {
-            type: 'value',
-            axisLabel: {
-              color: textColor,
-              fontSize: 10,
-              formatter: (v: number) => (hideAmounts ? '*' : v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
-            },
-            splitLine: { lineStyle: { color: splitColor } }
-          },
-          series: [
-            {
-              name: '收入',
-              type: 'line',
-              smooth: true,
-              symbolSize: 5,
-              itemStyle: { color: '#10b981' },
-              lineStyle: { width: 2.5, color: '#10b981' },
-              data: pts.map((p) => Number(centsToYuanString(p.incomeCents)))
-            },
-            {
-              name: '支出',
-              type: 'line',
-              smooth: true,
-              symbolSize: 5,
-              itemStyle: { color: '#f43f5e' },
-              lineStyle: { width: 2.5, color: '#f43f5e' },
-              data: pts.map((p) => Number(centsToYuanString(p.expenseCents)))
-            },
-            {
-              name: '结余',
-              type: 'line',
-              smooth: true,
-              symbolSize: 4,
-              itemStyle: { color: '#6366f1' },
-              lineStyle: { width: 2, type: 'dashed', color: '#6366f1' },
-              data: pts.map((p) => Number(centsToYuanString(p.balanceCents)))
-            }
-          ]
+          grid: { left: 46, right: 14, top: 32, bottom: 28 },
+          xAxis: scholarMode
+            ? {
+                type: 'category',
+                data: pts.map((p) => p.label),
+                ...sciAxis
+              }
+            : {
+                type: 'category',
+                data: pts.map((p) => p.label),
+                axisLabel: { color: textColor, fontSize: 10 },
+                axisLine: { lineStyle: { color: splitColor } }
+              },
+          yAxis: scholarMode
+            ? {
+                type: 'value',
+                ...sciAxis,
+                axisLabel: {
+                  ...sciAxis.axisLabel,
+                  formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+                },
+                splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
+              }
+            : {
+                type: 'value',
+                axisLabel: {
+                  color: textColor,
+                  fontSize: 10,
+                  formatter: (v: number) => (hideAmounts ? '*' : v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+                },
+                splitLine: { lineStyle: { color: splitColor } }
+              },
+          series: scholarMode
+            ? [
+                {
+                  name: '收入',
+                  type: 'line',
+                  smooth: false,
+                  symbol: 'circle',
+                  symbolSize: 6,
+                  itemStyle: { color: sciColors.cardBg, borderColor: sciColors.income, borderWidth: 1.8 },
+                  lineStyle: { width: 2, color: sciColors.income },
+                  data: pts.map((p) => Number(centsToYuanString(p.incomeCents)))
+                },
+                {
+                  name: '支出',
+                  type: 'line',
+                  smooth: false,
+                  symbol: 'rect',
+                  symbolSize: 6,
+                  itemStyle: { color: sciColors.expense, borderColor: sciColors.expense, borderWidth: 1 },
+                  lineStyle: { width: 2, color: sciColors.expense },
+                  data: pts.map((p) => Number(centsToYuanString(p.expenseCents)))
+                },
+                {
+                  name: '结余',
+                  type: 'line',
+                  smooth: false,
+                  symbol: 'diamond',
+                  symbolSize: 6,
+                  itemStyle: { color: sciColors.balance },
+                  lineStyle: { width: 1.6, type: 'dashed', color: sciColors.balance },
+                  data: pts.map((p) => Number(centsToYuanString(p.balanceCents)))
+                }
+              ]
+            : [
+                {
+                  name: '收入',
+                  type: 'line',
+                  smooth: true,
+                  symbolSize: 5,
+                  itemStyle: { color: '#10b981' },
+                  lineStyle: { width: 2.5, color: '#10b981' },
+                  data: pts.map((p) => Number(centsToYuanString(p.incomeCents)))
+                },
+                {
+                  name: '支出',
+                  type: 'line',
+                  smooth: true,
+                  symbolSize: 5,
+                  itemStyle: { color: '#f43f5e' },
+                  lineStyle: { width: 2.5, color: '#f43f5e' },
+                  data: pts.map((p) => Number(centsToYuanString(p.expenseCents)))
+                },
+                {
+                  name: '结余',
+                  type: 'line',
+                  smooth: true,
+                  symbolSize: 4,
+                  itemStyle: { color: '#6366f1' },
+                  lineStyle: { width: 2, type: 'dashed', color: '#6366f1' },
+                  data: pts.map((p) => Number(centsToYuanString(p.balanceCents)))
+                }
+              ]
         });
       } else {
         const pts = netWorthTrend.points;
         instance.setOption({
           tooltip: {
+            ...(scholarMode ? sciTooltip : { confine: true }),
             trigger: 'axis',
-            confine: true,
             formatter: (params: Array<{ dataIndex: number }>) => {
               if (!params || params.length === 0) return '';
               const pt = pts[params[0].dataIndex];
@@ -216,32 +278,55 @@ export function StatsInsightsSection({
               }`;
             }
           },
-          grid: { left: 48, right: 12, top: 18, bottom: 26 },
-          xAxis: {
-            type: 'category',
-            data: pts.map((p) => p.label),
-            axisLabel: { color: textColor, fontSize: 10 },
-            axisLine: { lineStyle: { color: splitColor } }
-          },
-          yAxis: {
-            type: 'value',
-            axisLabel: {
-              color: textColor,
-              fontSize: 10,
-              formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
-            },
-            splitLine: { lineStyle: { color: splitColor } }
-          },
+          grid: { left: 48, right: 14, top: 20, bottom: 28 },
+          xAxis: scholarMode
+            ? {
+                type: 'category',
+                data: pts.map((p) => p.label),
+                ...sciAxis
+              }
+            : {
+                type: 'category',
+                data: pts.map((p) => p.label),
+                axisLabel: { color: textColor, fontSize: 10 },
+                axisLine: { lineStyle: { color: splitColor } }
+              },
+          yAxis: scholarMode
+            ? {
+                type: 'value',
+                ...sciAxis,
+                axisLabel: {
+                  ...sciAxis.axisLabel,
+                  formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+                },
+                splitLine: { show: true, lineStyle: { color: sciColors.splitLine, type: 'dashed' } }
+              }
+            : {
+                type: 'value',
+                axisLabel: {
+                  color: textColor,
+                  fontSize: 10,
+                  formatter: (v: number) => (hideAmounts ? '*' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))
+                },
+                splitLine: { lineStyle: { color: splitColor } }
+              },
           series: [
             {
               name: '账户净资产',
               type: 'line',
-              smooth: true,
+              smooth: !scholarMode,
+              symbol: 'circle',
               symbolSize: 6,
-              itemStyle: { color: '#0ea5e9' },
-              lineStyle: { width: 2.5, color: '#0ea5e9' },
+              itemStyle: scholarMode
+                ? { color: sciColors.cardBg, borderColor: sciColors.netWorth, borderWidth: 2 }
+                : { color: '#0ea5e9' },
+              lineStyle: { width: scholarMode ? 2.2 : 2.5, color: scholarMode ? sciColors.netWorth : '#0ea5e9' },
               areaStyle: {
-                color: isDark ? 'rgba(14, 165, 233, 0.16)' : 'rgba(14, 165, 233, 0.14)'
+                color: scholarMode
+                  ? sciColors.netWorthArea
+                  : isDark
+                    ? 'rgba(14, 165, 233, 0.16)'
+                    : 'rgba(14, 165, 233, 0.14)'
               },
               data: pts.map((p) => Number(centsToYuanString(p.netWorthCents)))
             }
@@ -258,7 +343,7 @@ export function StatsInsightsSection({
       window.removeEventListener('resize', handleResize);
       chart?.dispose();
     };
-  }, [section, trendTab, multiMonthCmp, netWorthTrend, isDark, hideAmounts]);
+  }, [section, trendTab, multiMonthCmp, netWorthTrend, isDark, hideAmounts, scholarMode]);
 
   // 3. 专项事件 #标签 汇总
   const [tagScope, setTagScope] = useState<'all' | 'period'>('all');
@@ -331,37 +416,60 @@ export function StatsInsightsSection({
 
   return (
     <div className="space-y-4">
-      {/* ==================== 模块 3：月度消费日历 & 零消费日打卡 ==================== */}
+      {/* ==================== 模块 3：月度消费热图（生信 pheatmap 矩阵风格） ==================== */}
       {(section === 'all' || section === 'calendar') && scope === 'month' && (
         <div className="surface-card rounded-[22px] p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <CalendarDays className="w-4 h-4 text-emerald-500" />
-              月度消费日历
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                {scholarMode ? (
+                  <span className="sci-panel-letter text-slate-900 dark:text-white">a</span>
+                ) : (
+                  <CalendarDays className="w-4 h-4 text-emerald-500" />
+                )}
+                {scholarMode ? '月度消费热图' : '月度消费日历'}
+              </div>
+              {scholarMode && (
+                <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                  Daily Expenditure Heatmap · Quantile-scaled
+                </div>
+              )}
             </div>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold font-mono shrink-0">
               <Leaf className="w-3 h-3" />
-              省钱日(≤¥30) {calendarStats.frugalDays} 天
+              ≤¥30 · {calendarStats.frugalDays}d
             </span>
           </div>
 
           {/* 日历 KPI 摘要 */}
-          <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 dark:bg-slate-800/60 rounded-xl py-2 px-2">
+          <div
+            className={`grid grid-cols-3 gap-2 text-center py-2 px-2 ${
+              scholarMode
+                ? 'border-y border-slate-200 dark:border-slate-800'
+                : 'bg-slate-50 dark:bg-slate-800/60 rounded-xl'
+            }`}
+          >
             <div>
-              <div className="text-[10px] text-slate-400">省钱日 (≤¥30)</div>
-              <div className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-                {calendarStats.frugalDays} / {calendarStats.elapsedDays} 天
+              <div className="text-[10px] text-slate-400 font-mono">
+                {scholarMode ? 'Frugal (≤¥30)' : '省钱日 (≤¥30)'}
+              </div>
+              <div className="text-xs font-extrabold text-[#00A087] dark:text-[#19B89D] tabular-nums mt-0.5">
+                {calendarStats.frugalDays} / {calendarStats.elapsedDays} d
               </div>
             </div>
             <div className="border-x border-slate-200/70 dark:border-slate-700/70">
-              <div className="text-[10px] text-slate-400">本月日均花销</div>
+              <div className="text-[10px] text-slate-400 font-mono">
+                {scholarMode ? 'Daily Mean' : '本月日均花销'}
+              </div>
               <div className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">
                 {maskAmount(formatMoney(calendarStats.dailyAvgExpenseCents), hideAmounts)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-slate-400">单日最高</div>
-              <div className="text-xs font-extrabold text-rose-500 tabular-nums mt-0.5 truncate">
+              <div className="text-[10px] text-slate-400 font-mono">
+                {scholarMode ? 'Peak Day' : '单日最高'}
+              </div>
+              <div className="text-xs font-extrabold text-[#E64B35] dark:text-[#F06550] tabular-nums mt-0.5 truncate">
                 {calendarStats.maxExpenseDay
                   ? `${calendarStats.maxExpenseDay.day}日 ${maskAmount(
                       formatMoney(calendarStats.maxExpenseDay.amountCents, { compact: true }),
@@ -372,11 +480,11 @@ export function StatsInsightsSection({
             </div>
           </div>
 
-          {/* 星期表头 + 日历热力格 */}
+          {/* 星期表头 + 热图矩阵 */}
           <div>
             <div className="grid grid-cols-7 gap-1 mb-1">
               {WEEKDAY_HEADERS.map((w) => (
-                <div key={w} className="text-center text-[10px] font-bold text-slate-400 py-0.5">
+                <div key={w} className="text-center text-[10px] font-bold text-slate-400 py-0.5 font-mono">
                   {w}
                 </div>
               ))}
@@ -386,25 +494,41 @@ export function StatsInsightsSection({
                 <div key={`empty_${idx}`} className="h-12" />
               ))}
               {calendarStats.days.map((cell) => {
-                const heatBg = cell.isFuture
-                  ? 'bg-slate-50/70 dark:bg-slate-800/30 text-slate-300 dark:text-slate-600'
-                  : cell.isZeroSpend
-                    ? 'bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                    : cell.heatLevel === 4
-                      ? 'bg-rose-500 text-white'
-                      : cell.heatLevel === 3
-                        ? 'bg-rose-300/80 dark:bg-rose-800/80 text-rose-950 dark:text-rose-50'
-                        : cell.heatLevel === 2
-                          ? 'bg-rose-200/75 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200'
-                          : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300';
+                const heatBg = scholarMode
+                  ? cell.isFuture
+                    ? 'bg-slate-50 dark:bg-slate-800/25 text-slate-300 dark:text-slate-600'
+                    : cell.isZeroSpend
+                      ? 'bg-[#E3F4F0] dark:bg-[#0D312B] text-[#007B68] dark:text-[#7CE0CE]'
+                      : cell.heatLevel === 4
+                        ? 'bg-[#C93B2B] dark:bg-[#C93B2B] text-white'
+                        : cell.heatLevel === 3
+                          ? 'bg-[#EC8269] dark:bg-[#9E3929] text-white dark:text-rose-50'
+                          : cell.heatLevel === 2
+                            ? 'bg-[#F7CBB8] dark:bg-[#6E342A] text-[#7A2317] dark:text-[#FFD6C7]'
+                            : 'bg-[#F5F1E8] dark:bg-[#332E28] text-slate-700 dark:text-slate-200'
+                  : cell.isFuture
+                    ? 'bg-slate-50/70 dark:bg-slate-800/30 text-slate-300 dark:text-slate-600'
+                    : cell.isZeroSpend
+                      ? 'bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                      : cell.heatLevel === 4
+                        ? 'bg-rose-500 text-white'
+                        : cell.heatLevel === 3
+                          ? 'bg-rose-300/80 dark:bg-rose-800/80 text-rose-950 dark:text-rose-50'
+                          : cell.heatLevel === 2
+                            ? 'bg-rose-200/75 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200'
+                            : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300';
 
                 return (
                   <button
                     key={cell.date}
                     type="button"
                     onClick={() => setSelectedDay(cell.date)}
-                    className={`h-12 rounded-xl flex flex-col items-center justify-center px-0.5 transition active:scale-95 ${heatBg} ${
-                      cell.isToday ? 'ring-2 ring-emerald-500 dark:ring-emerald-400' : ''
+                    className={`h-12 ${scholarMode ? 'rounded-[4px]' : 'rounded-xl'} flex flex-col items-center justify-center px-0.5 transition active:scale-95 ${heatBg} ${
+                      cell.isToday
+                        ? scholarMode
+                          ? 'ring-2 ring-slate-900 dark:ring-white'
+                          : 'ring-2 ring-emerald-500 dark:ring-emerald-400'
+                        : ''
                     }`}
                   >
                     <span className="text-[11px] font-extrabold leading-none">{cell.day}</span>
@@ -423,139 +547,312 @@ export function StatsInsightsSection({
                 );
               })}
             </div>
-            <div className="flex items-center justify-between text-[10px] text-slate-400 mt-2 px-0.5">
-              <span>点击任意日期查看当天明细</span>
-              <span className="flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded bg-emerald-100 dark:bg-emerald-900 inline-block" /> 零消费
-                <span className="w-2.5 h-2.5 rounded bg-rose-100 dark:bg-rose-950 inline-block ml-1" /> 低
-                <span className="w-2.5 h-2.5 rounded bg-rose-300 inline-block" /> 中
-                <span className="w-2.5 h-2.5 rounded bg-rose-500 inline-block" /> 高
-              </span>
+            <div className="flex items-center justify-between text-[10px] text-slate-400 mt-2.5 px-0.5">
+              <span>点击任意方格查看当天明细</span>
+              {scholarMode ? (
+                <span className="flex items-center gap-1.5 font-mono">
+                  <span>0</span>
+                  <span className="inline-flex h-2.5 rounded-[2px] overflow-hidden border border-slate-200 dark:border-slate-700">
+                    <span className="w-3.5 h-full bg-[#E3F4F0] dark:bg-[#0D312B]" />
+                    <span className="w-3.5 h-full bg-[#F5F1E8] dark:bg-[#332E28]" />
+                    <span className="w-3.5 h-full bg-[#F7CBB8] dark:bg-[#6E342A]" />
+                    <span className="w-3.5 h-full bg-[#EC8269] dark:bg-[#9E3929]" />
+                    <span className="w-3.5 h-full bg-[#C93B2B]" />
+                  </span>
+                  <span>High</span>
+                </span>
+              ) : (
+                <span className="flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded bg-emerald-100 dark:bg-emerald-900 inline-block" /> 零消费
+                  <span className="w-2.5 h-2.5 rounded bg-rose-100 dark:bg-rose-950 inline-block ml-1" /> 低
+                  <span className="w-2.5 h-2.5 rounded bg-rose-300 inline-block" /> 中
+                  <span className="w-2.5 h-2.5 rounded bg-rose-500 inline-block" /> 高
+                </span>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* ==================== 模块 4：长期收支对比 & 储蓄率 & 净资产趋势 ==================== */}
+      {/* ==================== 模块 4：长期收支对比 & 储蓄率 & 净资产趋势 + 学术三线数据表 ==================== */}
       {(section === 'all' || section === 'trend') && (
-      <div className="surface-card rounded-[22px] p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-            <TrendingUp className="w-4 h-4 text-emerald-500" />
-            长期财务趋势
-          </div>
-          <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
-            {([6, 12] as const).map((r) => (
+        <>
+          <div className="surface-card rounded-[22px] p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  {scholarMode ? (
+                    <span className="sci-panel-letter text-slate-900 dark:text-white">a</span>
+                  ) : (
+                    <TrendingUp className="w-4 h-4 text-emerald-500" />
+                  )}
+                  长期财务趋势
+                </div>
+                {scholarMode && (
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                    Longitudinal Trajectory ({trendRange} mo) · NPG Markers
+                  </div>
+                )}
+              </div>
+              <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold shrink-0">
+                {([6, 12] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setTrendRange(r)}
+                    className={`px-2 py-1 rounded-md transition ${
+                      trendRange === r
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    近{r}月
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 双模式胶囊切换：收支对比 vs 净资产曲线 */}
+            <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold gap-1">
               <button
-                key={r}
                 type="button"
-                onClick={() => setTrendRange(r)}
-                className={`px-2 py-1 rounded-md transition ${
-                  trendRange === r
+                onClick={() => setTrendTab('cashflow')}
+                className={`py-1.5 rounded-lg transition ${
+                  trendTab === 'cashflow'
                     ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
                     : 'text-slate-500'
                 }`}
               >
-                近{r}月
+                收支对比 & 储蓄率
               </button>
-            ))}
-          </div>
-        </div>
-
-        {/* 双模式胶囊切换：收支对比 vs 净资产曲线 */}
-        <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold gap-1">
-          <button
-            type="button"
-            onClick={() => setTrendTab('cashflow')}
-            className={`py-1.5 rounded-lg transition ${
-              trendTab === 'cashflow'
-                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-500'
-            }`}
-          >
-            收支对比 & 储蓄率
-          </button>
-          <button
-            type="button"
-            onClick={() => setTrendTab('networth')}
-            className={`py-1.5 rounded-lg transition ${
-              trendTab === 'networth'
-                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-500'
-            }`}
-          >
-            账户净资产曲线
-          </button>
-        </div>
-
-        {trendTab === 'cashflow' ? (
-          <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 dark:bg-slate-800/60 rounded-xl py-2.5 px-2">
-            <div>
-              <div className="text-[10px] text-slate-400">月均收入</div>
-              <div className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-                {maskAmount(formatMoney(multiMonthCmp.avgIncomeCents, { compact: true }), hideAmounts)}
-              </div>
-            </div>
-            <div className="border-x border-slate-200/70 dark:border-slate-700/70">
-              <div className="text-[10px] text-slate-400">月均支出</div>
-              <div className="text-xs font-extrabold text-rose-500 tabular-nums mt-0.5">
-                {maskAmount(formatMoney(multiMonthCmp.avgExpenseCents, { compact: true }), hideAmounts)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] text-slate-400">综合储蓄率</div>
-              <div
-                className={`text-xs font-extrabold tabular-nums mt-0.5 ${
-                  multiMonthCmp.overallSavingsRatePercent === null
-                    ? 'text-slate-400'
-                    : multiMonthCmp.overallSavingsRatePercent >= 0
-                      ? 'text-indigo-600 dark:text-indigo-400'
-                      : 'text-rose-500'
+              <button
+                type="button"
+                onClick={() => setTrendTab('networth')}
+                className={`py-1.5 rounded-lg transition ${
+                  trendTab === 'networth'
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-500'
                 }`}
               >
-                {multiMonthCmp.overallSavingsRatePercent !== null
-                  ? `${multiMonthCmp.overallSavingsRatePercent}%`
-                  : '-'}
-              </div>
+                账户净资产曲线
+              </button>
             </div>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-2 text-center bg-slate-50 dark:bg-slate-800/60 rounded-xl py-2.5 px-2">
-            <div>
-              <div className="text-[10px] text-slate-400">{month} 月末账户净资产</div>
-              <div className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">
-                {maskAmount(formatMoney(netWorthTrend.latestNetWorthCents), hideAmounts)}
-              </div>
-            </div>
-            <div className="border-l border-slate-200/70 dark:border-slate-700/70">
-              <div className="text-[10px] text-slate-400">近 {trendRange} 个月净变化</div>
+
+            {trendTab === 'cashflow' ? (
               <div
-                className={`text-sm font-extrabold tabular-nums mt-0.5 ${
-                  netWorthTrend.deltaCents >= 0
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-rose-500'
+                className={`grid grid-cols-3 gap-2 text-center py-2.5 px-2 ${
+                  scholarMode
+                    ? 'border-y border-slate-200 dark:border-slate-800'
+                    : 'bg-slate-50 dark:bg-slate-800/60 rounded-xl'
                 }`}
               >
-                {maskAmount(formatMoney(netWorthTrend.deltaCents, { showSign: true }), hideAmounts)}
+                <div>
+                  <div className="text-[10px] text-slate-400 font-mono">
+                    {scholarMode ? 'Mean Inc.' : '月均收入'}
+                  </div>
+                  <div className="text-xs font-extrabold text-[#00A087] dark:text-[#19B89D] tabular-nums mt-0.5">
+                    {maskAmount(formatMoney(multiMonthCmp.avgIncomeCents, { compact: true }), hideAmounts)}
+                  </div>
+                </div>
+                <div className="border-x border-slate-200/70 dark:border-slate-700/70">
+                  <div className="text-[10px] text-slate-400 font-mono">
+                    {scholarMode ? 'Mean Exp.' : '月均支出'}
+                  </div>
+                  <div className="text-xs font-extrabold text-[#E64B35] dark:text-[#F06550] tabular-nums mt-0.5">
+                    {maskAmount(formatMoney(multiMonthCmp.avgExpenseCents, { compact: true }), hideAmounts)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400 font-mono">
+                    {scholarMode ? 'Savings Rate' : '综合储蓄率'}
+                  </div>
+                  <div
+                    className={`text-xs font-extrabold tabular-nums mt-0.5 ${
+                      multiMonthCmp.overallSavingsRatePercent === null
+                        ? 'text-slate-400'
+                        : multiMonthCmp.overallSavingsRatePercent >= 0
+                          ? 'text-[#3C5488] dark:text-[#6E88C4]'
+                          : 'text-[#E64B35]'
+                    }`}
+                  >
+                    {multiMonthCmp.overallSavingsRatePercent !== null
+                      ? `${multiMonthCmp.overallSavingsRatePercent}%`
+                      : '-'}
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-        )}
+            ) : (
+              <div
+                className={`grid grid-cols-2 gap-2 text-center py-2.5 px-2 ${
+                  scholarMode
+                    ? 'border-y border-slate-200 dark:border-slate-800'
+                    : 'bg-slate-50 dark:bg-slate-800/60 rounded-xl'
+                }`}
+              >
+                <div>
+                  <div className="text-[10px] text-slate-400 font-mono">{month} 月末账户净资产</div>
+                  <div className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                    {maskAmount(formatMoney(netWorthTrend.latestNetWorthCents), hideAmounts)}
+                  </div>
+                </div>
+                <div className="border-l border-slate-200/70 dark:border-slate-700/70">
+                  <div className="text-[10px] text-slate-400 font-mono">近 {trendRange} 个月净变化</div>
+                  <div
+                    className={`text-sm font-extrabold tabular-nums mt-0.5 ${
+                      netWorthTrend.deltaCents >= 0
+                        ? 'text-[#00A087] dark:text-[#19B89D]'
+                        : 'text-[#E64B35]'
+                    }`}
+                  >
+                    {maskAmount(formatMoney(netWorthTrend.deltaCents, { showSign: true }), hideAmounts)}
+                  </div>
+                </div>
+              </div>
+            )}
 
-        <div ref={trendChartRef} className="w-full h-56" />
-      </div>
+            <div ref={trendChartRef} className="w-full h-56" />
+          </div>
+
+          {/* SCI 生物/医学论文三线表：多月量化明细表（Table 2） */}
+          {scholarMode && (
+            <div className="surface-card rounded-[22px] p-4 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="sci-panel-letter text-slate-900 dark:text-white">b</span>
+                    <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                      {trendTab === 'cashflow' ? 'Table 2 · 纵向收支数据表' : 'Table 2 · 资产负债快照表'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                    {trendTab === 'cashflow'
+                      ? `Monthly Cash Flow Cohort (n = ${multiMonthCmp.points.length} months)`
+                      : `Month-end Ledger Net Worth (n = ${netWorthTrend.points.length} snapshots)`}
+                  </div>
+                </div>
+                <span className="text-[10px] font-mono text-slate-400 shrink-0 pt-0.5">CNY (¥)</span>
+              </div>
+
+              {trendTab === 'cashflow' ? (
+                <table className="sci-table text-[11px]">
+                  <thead>
+                    <tr className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
+                      <th className="py-2 text-left font-bold">Month</th>
+                      <th className="py-2 px-1 text-right font-bold">Inc.</th>
+                      <th className="py-2 px-1 text-right font-bold">Exp.</th>
+                      <th className="py-2 px-1 text-right font-bold">Net</th>
+                      <th className="py-2 pl-1 text-right font-bold w-11">SR</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {[...multiMonthCmp.points].reverse().map((pt) => (
+                      <tr key={pt.month}>
+                        <td className="py-2 font-mono font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                          {pt.month}
+                        </td>
+                        <td className="py-2 px-1 text-right text-[#00A087] dark:text-[#19B89D] whitespace-nowrap">
+                          {maskAmount(formatMoney(pt.incomeCents, { compact: true }), hideAmounts)}
+                        </td>
+                        <td className="py-2 px-1 text-right text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                          {maskAmount(formatMoney(pt.expenseCents, { compact: true }), hideAmounts)}
+                        </td>
+                        <td
+                          className={`py-2 px-1 text-right font-bold whitespace-nowrap ${
+                            pt.balanceCents >= 0
+                              ? 'text-[#3C5488] dark:text-[#6E88C4]'
+                              : 'text-[#E64B35] dark:text-[#F06550]'
+                          }`}
+                        >
+                          {maskAmount(formatMoney(pt.balanceCents, { showSign: true, compact: true }), hideAmounts)}
+                        </td>
+                        <td className="py-2 pl-1 text-right font-mono text-slate-500 dark:text-slate-400">
+                          {pt.savingsRatePercent !== null ? `${pt.savingsRatePercent}%` : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="font-bold text-slate-900 dark:text-white bg-slate-50/70 dark:bg-slate-800/35">
+                      <td className="py-2 font-mono uppercase">Mean</td>
+                      <td className="py-2 px-1 text-right text-[#00A087] dark:text-[#19B89D] whitespace-nowrap">
+                        {maskAmount(formatMoney(multiMonthCmp.avgIncomeCents, { compact: true }), hideAmounts)}
+                      </td>
+                      <td className="py-2 px-1 text-right whitespace-nowrap">
+                        {maskAmount(formatMoney(multiMonthCmp.avgExpenseCents, { compact: true }), hideAmounts)}
+                      </td>
+                      <td className="py-2 px-1 text-right whitespace-nowrap">
+                        {maskAmount(
+                          formatMoney(
+                            Math.round(multiMonthCmp.totalBalanceCents / multiMonthCmp.points.length),
+                            { showSign: true, compact: true }
+                          ),
+                          hideAmounts
+                        )}
+                      </td>
+                      <td className="py-2 pl-1 text-right font-mono">
+                        {multiMonthCmp.overallSavingsRatePercent !== null
+                          ? `${multiMonthCmp.overallSavingsRatePercent}%`
+                          : '—'}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              ) : (
+                <table className="sci-table text-[11px]">
+                  <thead>
+                    <tr className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
+                      <th className="py-2 text-left font-bold">Month</th>
+                      <th className="py-2 px-1 text-right font-bold">Assets</th>
+                      <th className="py-2 px-1 text-right font-bold">Debt</th>
+                      <th className="py-2 pl-1 text-right font-bold">Net Worth</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {[...netWorthTrend.points].reverse().map((pt) => (
+                      <tr key={pt.month}>
+                        <td className="py-2 font-mono font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                          {pt.month}
+                        </td>
+                        <td className="py-2 px-1 text-right text-[#00A087] dark:text-[#19B89D] whitespace-nowrap">
+                          {maskAmount(formatMoney(pt.assetsCents, { compact: true }), hideAmounts)}
+                        </td>
+                        <td className="py-2 px-1 text-right text-[#E64B35] dark:text-[#F06550] whitespace-nowrap">
+                          {maskAmount(formatMoney(pt.liabilitiesCents, { compact: true }), hideAmounts)}
+                        </td>
+                        <td className="py-2 pl-1 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                          {maskAmount(formatMoney(pt.netWorthCents, { compact: true }), hideAmounts)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+        </>
       )}
 
-      {/* ==================== 模块 2：专项事件 #标签 汇总 + 科研消费换算尺 ==================== */}
+      {/* ==================== 模块 2：专项事件 #标签 三线表汇总 + 科研消费换算尺 ==================== */}
       {(section === 'all' || section === 'tags') && (
       <>
       <div className="surface-card rounded-[22px] p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
-            <Hash className="w-4 h-4 text-slate-500" />
-            专项事件标签汇总
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              {scholarMode ? (
+                <span className="sci-panel-letter text-slate-900 dark:text-white">c</span>
+              ) : (
+                <Hash className="w-4 h-4 text-slate-500" />
+              )}
+              {scholarMode ? 'Table 2 · 专项事件标签汇总' : '专项事件标签汇总'}
+            </div>
+            {scholarMode && (
+              <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                Cross-Category #Tag Cohorts · Tap row for details
+              </div>
+            )}
           </div>
-          <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+          <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold shrink-0">
             <button
               type="button"
               onClick={() => setTagScope('all')}
@@ -583,10 +880,56 @@ export function StatsInsightsSection({
 
         {tagStats.length === 0 ? (
           <div className="text-xs text-slate-400 py-5 text-center leading-relaxed">
-            暂无带标签的账单。记账或编辑账单时加上 <span className="text-indigo-500 font-semibold">#旅行</span>、
-            <span className="text-indigo-500 font-semibold">#618</span>、
-            <span className="text-indigo-500 font-semibold">#搬家</span> 等标签，即可在这里跨分类一键汇总总花销！
+            暂无带标签的账单。记账或编辑账单时加上 <span className="text-[#3C5488] dark:text-[#6E88C4] font-semibold">#旅行</span>、
+            <span className="text-[#3C5488] dark:text-[#6E88C4] font-semibold">#开会</span>、
+            <span className="text-[#3C5488] dark:text-[#6E88C4] font-semibold">#618</span> 等标签，即可在此跨分类一键汇总！
           </div>
+        ) : scholarMode ? (
+          <table className="sci-table text-xs">
+            <thead>
+              <tr className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
+                <th className="py-2 text-left font-bold">Cohort (#Tag)</th>
+                <th className="py-2 px-1.5 text-center font-bold w-9">n</th>
+                <th className="py-2 pl-2 text-right font-bold">Net Exp.</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {tagStats.map((item) => {
+                const barPct =
+                  maxTagAbsCents > 0
+                    ? Math.max(6, Math.round((Math.abs(item.netExpenseCents) / maxTagAbsCents) * 100))
+                    : 0;
+                return (
+                  <tr
+                    key={item.tag}
+                    onClick={() => setSelectedTag(item.tag)}
+                    className="cursor-pointer active:bg-slate-50 dark:active:bg-slate-800/60"
+                  >
+                    <td className="py-2.5 pr-2">
+                      <div className="font-bold text-slate-900 dark:text-white flex items-center gap-0.5 truncate">
+                        <span className="text-[#3C5488] dark:text-[#6E88C4]">#</span>
+                        <span className="truncate">{item.tag}</span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                        {item.firstDate === item.lastDate ? item.firstDate : `${item.firstDate} ~ ${item.lastDate}`}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-1.5 text-center text-[11px] text-slate-500 dark:text-slate-400">
+                      {item.count}
+                    </td>
+                    <td className="py-2.5 pl-2 text-right">
+                      <div className="font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                        {maskAmount(formatMoney(item.netExpenseCents), hideAmounts)}
+                      </div>
+                      <div className="w-16 ml-auto h-[3.5px] bg-slate-100 dark:bg-slate-800 rounded-[1px] overflow-hidden mt-1">
+                        <div className="h-full bg-[#3C5488] dark:bg-[#6E88C4]" style={{ width: `${barPct}%` }} />
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         ) : (
           <div className="space-y-2.5">
             {tagStats.map((item) => {
@@ -635,20 +978,21 @@ export function StatsInsightsSection({
         <div className="surface-card rounded-[22px] p-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <Coffee className="w-4 h-4 text-emerald-500" />
+              <span className="sci-panel-letter text-slate-900 dark:text-white">d</span>
+              <Coffee className="w-4 h-4 text-[#00A087]" />
               科研人消费换算尺
             </div>
-            <span className="text-[11px] text-slate-400">{scope === 'month' ? '本月' : '本年'}换算</span>
+            <span className="text-[10px] font-mono text-slate-400">{scope === 'month' ? 'Monthly' : 'Annual'} Scale</span>
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5">
-              <div className="text-[11px] text-slate-400">续命饮品（奶茶/咖啡）</div>
+              <div className="text-[10px] text-slate-400 font-mono">续命饮品 (奶茶/咖啡)</div>
               <div className="font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                {scholarMetrics.drinkCount} 笔 · {maskAmount(formatMoney(scholarMetrics.drinkCents), hideAmounts)}
+                n = {scholarMetrics.drinkCount} · {maskAmount(formatMoney(scholarMetrics.drinkCents), hideAmounts)}
               </div>
             </div>
             <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5">
-              <div className="text-[11px] text-slate-400">科研基建（软件/学习/网费）</div>
+              <div className="text-[10px] text-slate-400 font-mono">科研基建 (软件/学习/网费)</div>
               <div className="font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
                 {maskAmount(formatMoney(scholarMetrics.infraCents), hideAmounts)}
               </div>
@@ -657,7 +1001,7 @@ export function StatsInsightsSection({
           <div className="text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
             {hideAmounts
               ? '已开启隐私隐藏，展开金额后可查看食堂与咖啡折算'
-              : `本周期总花销 ≈ ${scholarMetrics.canteenMeals} 顿食堂饭（按 ¥15/顿） ≈ ${scholarMetrics.icedAmericanos} 杯冰美式（按 ¥9.9/杯）`}
+              : `Equivalent: ≈ ${scholarMetrics.canteenMeals} 顿食堂饭（¥15/顿） ≈ ${scholarMetrics.icedAmericanos} 杯冰美式（¥9.9/杯）`}
           </div>
         </div>
       )}

@@ -10,7 +10,11 @@ import {
   saveFixedPlan,
   toggleFixedPlanActive
 } from './fixedPlanService';
-import { getAccountCurrentBalance } from './ledgerService';
+import {
+  deleteTransactionWithSnapshot,
+  getAccountCurrentBalance,
+  restoreTransactionSnapshot
+} from './ledgerService';
 import { exportBackupJson, restoreBackupJson } from './importExportService';
 
 let testDb: QingJiDB;
@@ -130,5 +134,68 @@ describe('Fixed expense advance planning service', () => {
       testDb
     );
     expect(edited.lastRecordedPeriod).toBe('2026-02');
+  });
+
+  it('supports override + merchant propagation, reverts recorded state on tx delete + restores on undo, and resets on cycle change', async () => {
+    const plan = await saveFixedPlan(
+      {
+        name: 'AI API 订阅',
+        amountCents: 14000,
+        cycle: 'monthly',
+        categoryId: 'cat_s_fixed_software',
+        accountId: 'acc_alipay',
+        merchant: 'DeepSeek'
+      },
+      testDb
+    );
+
+    const tx = await recordTransactionFromFixedPlan(
+      plan,
+      'acc_alipay',
+      {
+        amountCents: 15500,
+        date: '2026-12-28',
+        merchant: 'DeepSeek',
+        note: '12月账单微调'
+      },
+      testDb
+    );
+
+    expect(tx.amountCents).toBe(15500);
+    expect(tx.merchant).toBe('DeepSeek');
+    const afterRecord = (await testDb.fixedPlans.get(plan.id))!;
+    expect(afterRecord.lastRecordedPeriod).toBe('2026-12');
+    expect(afterRecord.lastRecordedTxId).toBe(tx.id);
+
+    // 删除该笔流水后，固定支出自动回退「本期已记」状态
+    const snapshot = await deleteTransactionWithSnapshot(tx.id, testDb);
+    const afterDelete = (await testDb.fixedPlans.get(plan.id))!;
+    expect(afterDelete.lastRecordedPeriod).toBeUndefined();
+    expect(afterDelete.lastRecordedTxId).toBeUndefined();
+    expect(isPlanRecordedInCurrentPeriod(afterDelete, '2026-12-28')).toBe(false);
+
+    // 5 秒撤销删除后，自动恢复「本期已记」与关联流水 ID
+    await restoreTransactionSnapshot(snapshot, testDb);
+    const afterUndo = (await testDb.fixedPlans.get(plan.id))!;
+    expect(afterUndo.lastRecordedPeriod).toBe('2026-12');
+    expect(afterUndo.lastRecordedTxId).toBe(tx.id);
+    expect(isPlanRecordedInCurrentPeriod(afterUndo, '2026-12-28')).toBe(true);
+
+    // 切换周期（monthly -> yearly）时自动清空旧周期的已记标记
+    const switched = await saveFixedPlan(
+      {
+        id: plan.id,
+        name: plan.name,
+        amountCents: 160000,
+        cycle: 'yearly',
+        categoryId: plan.categoryId,
+        accountId: plan.accountId,
+        merchant: 'DeepSeek'
+      },
+      testDb
+    );
+    expect(switched.lastRecordedPeriod).toBeUndefined();
+    expect(switched.lastRecordedAt).toBeUndefined();
+    expect(switched.lastRecordedTxId).toBeUndefined();
   });
 });

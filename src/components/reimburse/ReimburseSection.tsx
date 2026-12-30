@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpDown, CheckCircle2, FileText, Paperclip, Plus, Receipt, RotateCcw, Upload, X } from 'lucide-react';
+import { ArrowUpDown, Check, CheckCircle2, CheckSquare, FileText, Paperclip, Plus, Receipt, RotateCcw, Upload, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../../db/database';
 import type { Invoice, ReimburseStage, Transaction } from '../../types';
@@ -10,6 +10,7 @@ import {
   REIMBURSE_STAGE_LABELS,
   REIMBURSE_STAGES,
   settleReimbursement,
+  settleReimbursementsBatch,
   undoReimbursement,
   updateReimbursementStage
 } from '../../services/reimburseService';
@@ -68,9 +69,17 @@ export function ReimburseSection({
   const [statusFilter, setStatusFilter] = useState<'pending' | 'reimbursed' | 'all'>('pending');
   const [stageFilter, setStageFilter] = useState<'all' | ReimburseStage>('all');
   const [sortBy, setSortBy] = useState<SortKey>('date_desc');
-  const [settlingTx, setSettlingTx] = useState<Transaction | null>(null);
+  const [settlingTxs, setSettlingTxs] = useState<Transaction[]>([]);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<Set<string>>(() => new Set());
 
-  useModalBackHandler(Boolean(settlingTx), () => setSettlingTx(null), 'reimburse_settle');
+  const exitBatchMode = () => {
+    setBatchMode(false);
+    setSelectedBatchIds(new Set());
+  };
+
+  useModalBackHandler(settlingTxs.length > 0, () => setSettlingTxs([]), 'reimburse_settle');
+  useModalBackHandler(batchMode && settlingTxs.length === 0, exitBatchMode, 'reimburse_batch');
 
   const [settleAmountStr, setSettleAmountStr] = useState('');
   const [settleAccountId, setSettleAccountId] = useState('');
@@ -93,6 +102,16 @@ export function ReimburseSection({
   }, [highlightedTxId, transactions]);
 
   const allReimburseTxs = useMemo(() => transactions.filter(isReimbursableExpense), [transactions]);
+
+  // 统计同一合并回款流水 reimburseTxId 对应的垫付单笔数
+  const batchCountByRefundId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const tx of allReimburseTxs) {
+      if (!tx.reimburseTxId) continue;
+      map.set(tx.reimburseTxId, (map.get(tx.reimburseTxId) ?? 0) + 1);
+    }
+    return map;
+  }, [allReimburseTxs]);
 
   const stats = useMemo(() => {
     let pendingCents = 0;
@@ -148,8 +167,27 @@ export function ReimburseSection({
     }
   };
 
+  const selectedPendingTxs = useMemo(() => {
+    if (!batchMode) return [];
+    return filteredList.filter((tx) => isPendingReimbursement(tx) && selectedBatchIds.has(tx.id));
+  }, [batchMode, filteredList, selectedBatchIds]);
+
+  const selectedPendingTotalCents = useMemo(
+    () => selectedPendingTxs.reduce((s, t) => s + t.amountCents, 0),
+    [selectedPendingTxs]
+  );
+
+  const toggleSelectBatchId = (id: string) => {
+    setSelectedBatchIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const openSettleModal = (tx: Transaction) => {
-    setSettlingTx(tx);
+    setSettlingTxs([tx]);
     setSettleAmountStr(centsToYuanString(tx.amountCents));
     setSettleDate(getLocalDateString());
     setSettleNote(`报销到账 · ${tx.note || '待报销'}`);
@@ -158,35 +196,75 @@ export function ReimburseSection({
     }
   };
 
+  const openBatchSettleModal = () => {
+    if (selectedPendingTxs.length === 0) return;
+    const totalCents = selectedPendingTxs.reduce((s, t) => s + t.amountCents, 0);
+    setSettlingTxs(selectedPendingTxs);
+    setSettleAmountStr(centsToYuanString(totalCents));
+    setSettleDate(getLocalDateString());
+    setSettleNote(
+      selectedPendingTxs.length === 1
+        ? `报销到账 · ${selectedPendingTxs[0].note || '待报销'}`
+        : `合并报销到账（${selectedPendingTxs.length}笔）`
+    );
+    const firstAcc = selectedPendingTxs[0]?.accountId;
+    if (firstAcc && activeAccounts.some((a) => a.id === firstAcc)) {
+      setSettleAccountId(firstAcc);
+    }
+  };
+
   const handleConfirmSettle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!settlingTx) return;
+    if (settlingTxs.length === 0) return;
     try {
       const amountCents = parseAmountToCents(settleAmountStr);
-      await settleReimbursement({
-        expenseTxId: settlingTx.id,
-        amountCents,
-        accountId: settleAccountId,
-        date: settleDate,
-        note: settleNote
-      });
+      if (settlingTxs.length === 1) {
+        await settleReimbursement({
+          expenseTxId: settlingTxs[0].id,
+          amountCents,
+          accountId: settleAccountId,
+          date: settleDate,
+          note: settleNote
+        });
+      } else {
+        await settleReimbursementsBatch({
+          expenseTxIds: settlingTxs.map((t) => t.id),
+          amountCents,
+          accountId: settleAccountId,
+          date: settleDate,
+          note: settleNote
+        });
+      }
       onToast(
-        scholarMode
-          ? '报销款到账！恭喜课题组还钱了 🎉'
-          : '报销已到账！已自动计入收款账户并冲减待报销净支出',
+        settlingTxs.length > 1
+          ? `已合并核销 ${settlingTxs.length} 笔待报销并生成 1 条回款流水 🎉`
+          : scholarMode
+            ? '报销款到账！恭喜课题组还钱了 🎉'
+            : '报销已到账！已自动计入收款账户并冲减待报销净支出',
         'success'
       );
-      setSettlingTx(null);
+      setSettlingTxs([]);
+      exitBatchMode();
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败', 'error');
     }
   };
 
   const handleUndo = async (tx: Transaction) => {
-    if (!window.confirm('确认撤销该笔报销到账？关联的报销回款流水将被删除并恢复为「未报销」。')) return;
+    const batchCount = tx.reimburseTxId ? (batchCountByRefundId.get(tx.reimburseTxId) ?? 1) : 1;
+    const confirmMsg =
+      batchCount > 1
+        ? `该笔属于合并报销（共 ${batchCount} 笔），撤销将整批恢复为「未报销」并删除合并到账流水，确认继续？`
+        : '确认撤销该笔报销到账？关联的报销回款流水将被删除并恢复为「未报销」。';
+    if (!window.confirm(confirmMsg)) return;
     try {
       await undoReimbursement(tx.id);
-      onToast('已撤销报销到账，恢复为未报销', 'info');
+      onToast(
+        batchCount > 1
+          ? `已整批撤销合并报销（共 ${batchCount} 笔恢复为未报销）`
+          : '已撤销报销到账，恢复为未报销',
+        'info'
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '撤销失败', 'error');
     }
@@ -250,6 +328,7 @@ export function ReimburseSection({
                 type="button"
                 onClick={() => {
                   setStatusFilter(item.id);
+                  if (item.id !== 'pending') exitBatchMode();
                   if (item.id === 'reimbursed') setStageFilter('all');
                 }}
                 className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap transition ${
@@ -263,19 +342,35 @@ export function ReimburseSection({
             ))}
           </div>
 
-          <label className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-2 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
-            <ArrowUpDown className="w-3.5 h-3.5 text-emerald-500" />
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortKey)}
-              className="bg-transparent outline-none"
-            >
-              <option value="date_desc">时间新→旧</option>
-              <option value="date_asc">时间旧→新</option>
-              <option value="amount_desc">金额高→低</option>
-              <option value="amount_asc">金额低→高</option>
-            </select>
-          </label>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {statusFilter === 'pending' && stats.pendingCount >= 2 && (
+              <button
+                type="button"
+                onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+                className={`px-2 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 transition active:scale-95 ${
+                  batchMode
+                    ? 'bg-slate-900 text-white dark:bg-emerald-500'
+                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                <span>{batchMode ? '退出' : '合并核销'}</span>
+              </button>
+            )}
+            <label className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-2 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+              <ArrowUpDown className="w-3.5 h-3.5 text-emerald-500" />
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortKey)}
+                className="bg-transparent outline-none"
+              >
+                <option value="date_desc">时间新→旧</option>
+                <option value="date_asc">时间旧→新</option>
+                <option value="amount_desc">金额高→低</option>
+                <option value="amount_asc">金额低→高</option>
+              </select>
+            </label>
+          </div>
         </div>
 
         {/* 细粒度开票与报销进度筛选条 */}
@@ -324,6 +419,8 @@ export function ReimburseSection({
             const acc = tx.accountId ? accMap.get(tx.accountId) : undefined;
             const linkedInvs = invoicesByTxId.get(tx.id) ?? [];
             const isHighlighted = highlightedTxId === tx.id;
+            const batchCount = !pending && tx.reimburseTxId ? (batchCountByRefundId.get(tx.reimburseTxId) ?? 1) : 1;
+            const isBatchSelected = batchMode && pending && selectedBatchIds.has(tx.id);
             const stageBadgeClass = !pending
               ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
               : stage === 'submitted'
@@ -334,21 +431,54 @@ export function ReimburseSection({
             return (
               <div
                 key={tx.id}
-                onClick={() => isHighlighted && onClearHighlightedTx?.()}
+                onClick={() => {
+                  if (batchMode && pending) {
+                    toggleSelectBatchId(tx.id);
+                    return;
+                  }
+                  if (isHighlighted) onClearHighlightedTx?.();
+                }}
                 className={`surface-card rounded-2xl p-3.5 space-y-2.5 transition ${
-                  isHighlighted ? 'ring-2 ring-emerald-400/70' : ''
+                  isBatchSelected
+                    ? 'ring-2 ring-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/25'
+                    : isHighlighted
+                      ? 'ring-2 ring-emerald-400/70'
+                      : ''
                 }`}
               >
                 <div className="flex items-center justify-between gap-3">
+                  {batchMode && pending && (
+                    <span
+                      className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition ${
+                        isBatchSelected
+                          ? 'bg-emerald-500 border-emerald-500 text-white'
+                          : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                      }`}
+                    >
+                      {isBatchSelected && <Check className="w-3.5 h-3.5 stroke-[2.6]" />}
+                    </span>
+                  )}
                   <button
                     type="button"
-                    onClick={() => onEditTransaction(tx)}
+                    onClick={(e) => {
+                      if (batchMode && pending) {
+                        e.stopPropagation();
+                        toggleSelectBatchId(tx.id);
+                        return;
+                      }
+                      onEditTransaction(tx);
+                    }}
                     className="flex-1 min-w-0 text-left"
                   >
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${stageBadgeClass}`}>
                         {pending ? REIMBURSE_STAGE_LABELS[stage] : '已报销'}
                       </span>
+                      {!pending && batchCount > 1 && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300">
+                          合并到账 · {batchCount}笔
+                        </span>
+                      )}
                       <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
                         {tx.note || '待报销垫付'}
                       </span>
@@ -380,14 +510,16 @@ export function ReimburseSection({
                       {maskAmount(formatMoney(tx.amountCents), hideAmounts)}
                     </div>
                     {pending ? (
-                      <button
-                        type="button"
-                        onClick={() => openSettleModal(tx)}
-                        className="px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 active:scale-95 transition"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        报销到账
-                      </button>
+                      !batchMode && (
+                        <button
+                          type="button"
+                          onClick={() => openSettleModal(tx)}
+                          className="px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 active:scale-95 transition"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          报销到账
+                        </button>
+                      )
                     ) : (
                       <button
                         type="button"
@@ -460,23 +592,84 @@ export function ReimburseSection({
         </div>
       )}
 
-      {/* 报销到账确认弹窗 */}
-      {settlingTx && (
+      {/* 合并核销底部操作条 */}
+      {batchMode && statusFilter === 'pending' && (
+        <div className="fixed bottom-0 left-0 right-0 z-[45] bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800 shadow-2xl safe-pb">
+          <div className="max-w-lg mx-auto px-4 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-xs">
+                <span className="font-bold text-slate-900 dark:text-white">
+                  已选 {selectedPendingTxs.length} 笔
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allPendingIds = filteredList.filter(isPendingReimbursement).map((t) => t.id);
+                    if (selectedPendingTxs.length === allPendingIds.length) {
+                      setSelectedBatchIds(new Set());
+                    } else {
+                      setSelectedBatchIds(new Set(allPendingIds));
+                    }
+                  }}
+                  className="text-emerald-600 dark:text-emerald-400 font-bold"
+                >
+                  {selectedPendingTxs.length === filteredList.filter(isPendingReimbursement).length
+                    ? '取消全选'
+                    : '全选'}
+                </button>
+              </div>
+              <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                合计垫付 {maskAmount(formatMoney(selectedPendingTotalCents), hideAmounts)}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={selectedPendingTxs.length === 0}
+              onClick={openBatchSettleModal}
+              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-40 active:scale-95 transition shrink-0"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              合并报销到账
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 报销到账确认弹窗（兼容单笔与多笔合并核销） */}
+      {settlingTxs.length > 0 && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
           <form
             onSubmit={(e) => void handleConfirmSettle(e)}
             className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base">确认报销到账</h3>
-              <button type="button" onClick={() => setSettlingTx(null)} className="p-1 text-slate-400">
+              <h3 className="font-bold text-base">
+                {settlingTxs.length > 1 ? `确认合并报销到账（${settlingTxs.length} 笔）` : '确认报销到账'}
+              </h3>
+              <button type="button" onClick={() => setSettlingTxs([])} className="p-1 text-slate-400">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="text-xs text-slate-500 bg-slate-50 dark:bg-slate-800 p-3 rounded-xl">
-              原垫付记录：<strong>{settlingTx.note || '待报销'}</strong>（{settlingTx.date} · {formatMoney(settlingTx.amountCents)}）。
-              确认后将生成一笔报销退款流水，收款账户余额增加并自动冲减待报销净支出。
+            <div className="text-xs text-slate-500 bg-slate-50 dark:bg-slate-800 p-3 rounded-xl space-y-1">
+              {settlingTxs.length === 1 ? (
+                <div>
+                  原垫付记录：<strong>{settlingTxs[0].note || '待报销'}</strong>（{settlingTxs[0].date} ·{' '}
+                  {maskAmount(formatMoney(settlingTxs[0].amountCents), hideAmounts)}）。
+                </div>
+              ) : (
+                <div>
+                  合并核销 <strong>{settlingTxs.length} 笔</strong>垫付单，合计原垫付{' '}
+                  <strong>
+                    {maskAmount(
+                      formatMoney(settlingTxs.reduce((s, t) => s + t.amountCents, 0)),
+                      hideAmounts
+                    )}
+                  </strong>
+                  （可按财务处实打金额微调）。
+                </div>
+              )}
+              <div>确认后将生成 1 笔报销退款流水，收款账户余额增加并自动冲减待报销净支出。</div>
             </div>
 
             <div className="space-y-3">

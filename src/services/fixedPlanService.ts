@@ -1,8 +1,9 @@
-import { db, type QingJiDB } from '../db/database';
+import { db, getMerchantAliasRules, type QingJiDB } from '../db/database';
 import type { FixedExpensePlan, FixedPlanCycle, Transaction } from '../types';
 import { daysBetween, getDaysInMonth, getLocalDateString, getLocalTimeString, parseLocalDateParts } from '../utils/date';
 import { MAX_AMOUNT_CENTS } from '../utils/money';
 import { createTransaction, generateId } from './ledgerService';
+import { normalizeMerchantName } from './merchantService';
 
 export interface FixedPlanTemplate {
   name: string;
@@ -199,6 +200,7 @@ export interface SaveFixedPlanInput {
   accountId?: string;
   dueMonth?: number;
   dueDay?: number;
+  merchant?: string;
   isActive?: boolean;
   note?: string;
 }
@@ -215,7 +217,18 @@ export async function saveFixedPlan(
   if (!input.categoryId) throw new Error('请选择对应支出分类');
 
   const now = Date.now();
-  const existing = input.id ? await targetDb.fixedPlans.get(input.id) : undefined;
+  const [existing, aliasRules] = await Promise.all([
+    input.id ? targetDb.fixedPlans.get(input.id) : Promise.resolve(undefined),
+    input.merchant !== undefined ? getMerchantAliasRules(targetDb) : Promise.resolve([])
+  ]);
+  const cycleChanged = Boolean(existing && existing.cycle !== input.cycle);
+  const resolvedMerchant =
+    input.merchant !== undefined
+      ? input.merchant.trim()
+        ? (normalizeMerchantName(input.merchant, aliasRules) ?? input.merchant.trim())
+        : undefined
+      : existing?.merchant;
+
   const plan: FixedExpensePlan = {
     id: existing?.id ?? generateId('fplan'),
     name,
@@ -225,8 +238,10 @@ export async function saveFixedPlan(
     accountId: input.accountId || undefined,
     dueMonth: input.dueMonth && input.dueMonth >= 1 && input.dueMonth <= 12 ? input.dueMonth : undefined,
     dueDay: input.dueDay && input.dueDay >= 1 && input.dueDay <= 31 ? input.dueDay : undefined,
-    lastRecordedPeriod: existing?.lastRecordedPeriod,
-    lastRecordedAt: existing?.lastRecordedAt,
+    merchant: resolvedMerchant,
+    lastRecordedPeriod: cycleChanged ? undefined : existing?.lastRecordedPeriod,
+    lastRecordedAt: cycleChanged ? undefined : existing?.lastRecordedAt,
+    lastRecordedTxId: cycleChanged ? undefined : existing?.lastRecordedTxId,
     isActive: input.isActive ?? existing?.isActive ?? true,
     note: (input.note ?? '').trim(),
     createdAt: existing?.createdAt ?? now,
@@ -255,14 +270,36 @@ export async function deleteFixedPlan(id: string, targetDb: QingJiDB = db): Prom
   await targetDb.fixedPlans.delete(id);
 }
 
-/** 根据某条固定支出规划，一键记一笔真实消费流水并在同一原子事务内标记「本期已记」 */
+export interface FixedPlanRecordOverride {
+  amountCents?: number;
+  date?: string;
+  accountId?: string;
+  merchant?: string;
+  note?: string;
+}
+
+/** 根据某条固定支出规划，一键记一笔真实消费流水并在同一原子事务内标记「本期已记」与关联流水 ID */
 export async function recordTransactionFromFixedPlan(
   plan: FixedExpensePlan,
   fallbackAccountId: string,
-  date: string = getLocalDateString(),
+  dateOrOverride: string | FixedPlanRecordOverride = getLocalDateString(),
   targetDb: QingJiDB = db
 ): Promise<Transaction> {
-  const accountId = plan.accountId || fallbackAccountId;
+  const override: FixedPlanRecordOverride =
+    typeof dateOrOverride === 'string' ? { date: dateOrOverride } : dateOrOverride;
+
+  const date = override.date ?? getLocalDateString();
+  const amountCents = override.amountCents ?? plan.amountCents;
+  const accountId = override.accountId || plan.accountId || fallbackAccountId;
+  const rawMerchant = override.merchant !== undefined ? override.merchant : plan.merchant;
+  const defaultNote = `${plan.name}${plan.note ? ` · ${plan.note}` : ''}`;
+  const note = override.note !== undefined ? override.note.trim() || plan.name : defaultNote;
+
+  const aliasRules = rawMerchant?.trim() ? await getMerchantAliasRules(targetDb) : [];
+  const normalizedMerchant = rawMerchant?.trim()
+    ? (normalizeMerchantName(rawMerchant, aliasRules) ?? rawMerchant.trim())
+    : undefined;
+
   const now = Date.now();
   const periodKey = getPeriodKeyForPlan(plan.cycle, date);
 
@@ -279,12 +316,13 @@ export async function recordTransactionFromFixedPlan(
       const tx = await createTransaction(
         {
           type: 'expense',
-          amountCents: plan.amountCents,
+          amountCents,
           categoryId: plan.categoryId,
           accountId,
           date,
           time: getLocalTimeString(),
-          note: `${plan.name}${plan.note ? ` · ${plan.note}` : ''}`,
+          merchant: normalizedMerchant,
+          note,
           source: 'manual'
         },
         targetDb
@@ -295,6 +333,7 @@ export async function recordTransactionFromFixedPlan(
         ...storedPlan,
         lastRecordedPeriod: periodKey,
         lastRecordedAt: now,
+        lastRecordedTxId: tx.id,
         updatedAt: now
       });
 

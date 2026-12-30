@@ -282,10 +282,14 @@ export interface FixedExpensePlan {
   dueMonth?: number;
   /** 每期扣款/缴费日 1~31（选填） */
   dueDay?: number;
+  /** 可选：默认商户/平台（如 DeepSeek / UU加速器 / 中国移动） */
+  merchant?: string;
   /** 最近一次通过一键入账记录的周期键（如 2026-12 / 2026-Q4 / 2026） */
   lastRecordedPeriod?: string;
   /** 最近一次通过一键入账记录的时间戳（毫秒） */
   lastRecordedAt?: number;
+  /** 最近一次通过一键入账生成的流水 ID（用于删流水时自动回退本期已记状态） */
+  lastRecordedTxId?: string;
   isActive: boolean;
   note: string;
   createdAt: number;
@@ -650,6 +654,11 @@ export interface TransactionUnlinkedRefs {
   gearExtraCostRefs?: Array<{ gearId: string; extraCostId: string }>;
   invoiceIds?: string[];
   wishlistIds?: string[];
+  fixedPlanRefs?: Array<{
+    planId: string;
+    lastRecordedPeriod?: string;
+    lastRecordedAt?: number;
+  }>;
 }
 
 export interface TransactionSnapshot {

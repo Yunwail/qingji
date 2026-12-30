@@ -699,6 +699,8 @@ export default function App() {
                 initialTab={invoiceCenterState.tab}
                 prefillTx={invoiceCenterState.prefillTx}
                 filterTxId={invoiceCenterState.filterTxId}
+                hideAmounts={hideAmounts}
+                onToggleHideAmounts={handleToggleHideAmounts}
                 onClose={() =>
                   setInvoiceCenterState({ open: false, tab: 'invoices', prefillTx: null, filterTxId: null })
                 }

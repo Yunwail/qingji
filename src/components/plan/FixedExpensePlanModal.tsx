@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CalendarClock, CheckCircle2, PauseCircle, PlayCircle, Plus, ReceiptText, Trash2, X } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, PauseCircle, PlayCircle, Plus, ReceiptText, Trash2, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db/database';
 import type { FixedExpensePlan, FixedPlanCycle } from '../../types';
@@ -68,9 +68,27 @@ export function FixedExpensePlanModal({
   const [accountId, setAccountId] = useState('');
   const [dueMonthStr, setDueMonthStr] = useState('');
   const [dueDayStr, setDueDayStr] = useState('');
+  const [merchant, setMerchant] = useState('');
   const [note, setNote] = useState('');
 
-  useModalBackHandler(isOpen, () => (showForm ? setShowForm(false) : onClose()), 'fixed_plans');
+  // 一键入账轻量确认抽屉状态
+  const [recordingPlan, setRecordingPlan] = useState<FixedExpensePlan | null>(null);
+  const [recAmountStr, setRecAmountStr] = useState('');
+  const [recDate, setRecDate] = useState(todayStr);
+  const [recAccountId, setRecAccountId] = useState('');
+  const [recMerchant, setRecMerchant] = useState('');
+  const [recNote, setRecNote] = useState('');
+  const [recSubmitting, setRecSubmitting] = useState(false);
+
+  useModalBackHandler(
+    isOpen,
+    () => {
+      if (recordingPlan) setRecordingPlan(null);
+      else if (showForm) setShowForm(false);
+      else onClose();
+    },
+    'fixed_plans'
+  );
 
   useEffect(() => {
     if (!accountId && activeAccounts.length > 0) {
@@ -90,6 +108,7 @@ export function FixedExpensePlanModal({
       setAccountId(plan.accountId ?? activeAccounts[0]?.id ?? '');
       setDueMonthStr(plan.dueMonth ? String(plan.dueMonth) : '');
       setDueDayStr(plan.dueDay ? String(plan.dueDay) : '');
+      setMerchant(plan.merchant ?? '');
       setNote(plan.note);
     } else {
       setEditingId(undefined);
@@ -100,6 +119,7 @@ export function FixedExpensePlanModal({
       setAccountId(activeAccounts[0]?.id ?? '');
       setDueMonthStr('');
       setDueDayStr('');
+      setMerchant('');
       setNote('');
     }
     setShowForm(true);
@@ -114,6 +134,7 @@ export function FixedExpensePlanModal({
     setAccountId(activeAccounts[0]?.id ?? '');
     setDueMonthStr('');
     setDueDayStr('');
+    setMerchant('');
     setNote('');
     setShowForm(true);
   };
@@ -131,6 +152,7 @@ export function FixedExpensePlanModal({
         accountId: accountId || undefined,
         dueMonth: dueMonthStr ? Number(dueMonthStr) : undefined,
         dueDay: dueDayStr ? Number(dueDayStr) : undefined,
+        merchant,
         note
       });
       onToast(editingId ? '固定支出规划已更新' : '已加入固定支出前置规划', 'success');
@@ -140,24 +162,44 @@ export function FixedExpensePlanModal({
     }
   };
 
-  const handleQuickRecord = async (plan: FixedExpensePlan) => {
+  const openQuickRecordDrawer = (plan: FixedExpensePlan) => {
     const fallbackAcc = activeAccounts[0]?.id;
     if (!plan.accountId && !fallbackAcc) {
       onToast('请先创建至少一个可用账户', 'error');
       return;
     }
-    const alreadyRecorded = isPlanRecordedInCurrentPeriod(plan, todayStr);
-    const confirmText = alreadyRecorded
-      ? `「${plan.name}」本期已记过一次，确定要重复记一笔 ${formatMoney(plan.amountCents)} 支出吗？`
-      : `确认按「${plan.name}」一键记一笔 ${formatMoney(plan.amountCents)} 支出到今日明细？`;
-    if (!window.confirm(confirmText)) {
+    setRecordingPlan(plan);
+    setRecAmountStr(centsToYuanString(plan.amountCents));
+    setRecDate(todayStr);
+    setRecAccountId(plan.accountId || fallbackAcc || '');
+    setRecMerchant(plan.merchant ?? '');
+    setRecNote(`${plan.name}${plan.note ? ` · ${plan.note}` : ''}`);
+  };
+
+  const handleConfirmQuickRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recordingPlan) return;
+    const fallbackAcc = activeAccounts[0]?.id;
+    if (!recAccountId && !fallbackAcc) {
+      onToast('请先选择扣款账户', 'error');
       return;
     }
+    setRecSubmitting(true);
     try {
-      await recordTransactionFromFixedPlan(plan, fallbackAcc!);
-      onToast(`已成功记账：${plan.name} ${formatMoney(plan.amountCents)}`, 'success');
+      const amountCents = parseAmountToCents(recAmountStr);
+      await recordTransactionFromFixedPlan(recordingPlan, fallbackAcc || recAccountId, {
+        amountCents,
+        date: recDate,
+        accountId: recAccountId || fallbackAcc,
+        merchant: recMerchant,
+        note: recNote
+      });
+      onToast(`已成功记账：${recordingPlan.name} ${formatMoney(amountCents)}`, 'success');
+      setRecordingPlan(null);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '记账失败', 'error');
+    } finally {
+      setRecSubmitting(false);
     }
   };
 
@@ -208,7 +250,11 @@ export function FixedExpensePlanModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-center">
+          <div
+            className={`grid gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-center ${
+              summary.quarterlyCycleCents > 0 ? 'grid-cols-4' : 'grid-cols-3'
+            }`}
+          >
             <div>
               <div className="text-[10px] text-slate-400">全年固定总额</div>
               <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
@@ -221,6 +267,14 @@ export function FixedExpensePlanModal({
                 {maskAmount(`${formatMoney(summary.monthlyCycleCents, { compact: true })}/月`, hideAmounts)}
               </div>
             </div>
+            {summary.quarterlyCycleCents > 0 && (
+              <div>
+                <div className="text-[10px] text-slate-400">按季付合计</div>
+                <div className="text-sm font-bold text-slate-700 dark:text-slate-200 tabular-nums mt-0.5">
+                  {maskAmount(`${formatMoney(summary.quarterlyCycleCents, { compact: true })}/季`, hideAmounts)}
+                </div>
+              </div>
+            )}
             <div>
               <div className="text-[10px] text-slate-400">按年付合计</div>
               <div className="text-sm font-bold text-slate-700 dark:text-slate-200 tabular-nums mt-0.5">
@@ -323,8 +377,13 @@ export function FixedExpensePlanModal({
                       </div>
                       <div className="text-[11px] text-slate-400 mt-1">
                         {catName}
+                        {plan.merchant ? ` · ${plan.merchant}` : ''}
                         {accName ? ` · ${accName}` : ''}
-                        {plan.dueMonth ? ` · ${plan.dueMonth}月缴费` : ''}
+                        {plan.dueMonth
+                          ? plan.cycle === 'quarterly'
+                            ? ` · 每季第${((plan.dueMonth - 1) % 3) + 1}月`
+                            : ` · ${plan.dueMonth}月缴费`
+                          : ''}
                         {plan.dueDay ? ` · ${plan.dueDay}号扣款` : ''}
                       </div>
                     </button>
@@ -347,7 +406,7 @@ export function FixedExpensePlanModal({
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
                     <button
                       type="button"
-                      onClick={() => void handleQuickRecord(plan)}
+                      onClick={() => openQuickRecordDrawer(plan)}
                       className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1 active:scale-95 ${
                         dueInfo.status === 'recorded'
                           ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300'
@@ -419,7 +478,15 @@ export function FixedExpensePlanModal({
                 <button
                   key={c}
                   type="button"
-                  onClick={() => setCycle(c)}
+                  onClick={() => {
+                    setCycle(c);
+                    if (c === 'quarterly' && dueMonthStr) {
+                      const num = Number(dueMonthStr);
+                      if (Number.isFinite(num) && num > 3) {
+                        setDueMonthStr(String(((Math.floor(num) - 1) % 3) + 1));
+                      }
+                    }
+                  }}
                   className={`py-2 rounded-lg transition ${
                     cycle === c ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-500'
                   }`}
@@ -484,15 +551,35 @@ export function FixedExpensePlanModal({
                     onChange={(e) => setAccountId(e.target.value)}
                     className="mt-1 w-full px-2.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
                   >
-                    {activeAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>{acc.name}</option>
-                    ))}
+                    {accounts
+                      .filter((a) => !a.isArchived || a.id === accountId)
+                      .map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name}
+                          {acc.isArchived ? ' (已归档)' : ''}
+                        </option>
+                      ))}
                   </select>
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                {cycle !== 'monthly' && (
+                {cycle === 'quarterly' && (
+                  <div>
+                    <label className="text-xs text-slate-500">季内扣款月份（选填）</label>
+                    <select
+                      value={dueMonthStr}
+                      onChange={(e) => setDueMonthStr(e.target.value)}
+                      className="mt-1 w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                    >
+                      <option value="">不指定月份</option>
+                      <option value="1">每季第 1 个月（1/4/7/10月）</option>
+                      <option value="2">每季第 2 个月（2/5/8/11月）</option>
+                      <option value="3">每季第 3 个月（3/6/9/12月）</option>
+                    </select>
+                  </div>
+                )}
+                {cycle === 'yearly' && (
                   <div>
                     <label className="text-xs text-slate-500">缴费月份（1~12，选填）</label>
                     <input
@@ -507,7 +594,7 @@ export function FixedExpensePlanModal({
                   </div>
                 )}
                 <div className={cycle === 'monthly' ? 'col-span-2' : ''}>
-                  <label className="text-xs text-slate-500">每月几号扣款（1~31，选填）</label>
+                  <label className="text-xs text-slate-500">每期几号扣款（1~31，选填）</label>
                   <input
                     type="number"
                     min="1"
@@ -518,6 +605,17 @@ export function FixedExpensePlanModal({
                     className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="text-xs text-slate-500">默认商户 / 平台（选填，联动商户统计）</label>
+                <input
+                  type="text"
+                  value={merchant}
+                  onChange={(e) => setMerchant(e.target.value)}
+                  placeholder="如：DeepSeek、UU加速器、中国移动、健身房"
+                  className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
               </div>
 
               <input
@@ -535,6 +633,108 @@ export function FixedExpensePlanModal({
             >
               <CheckCircle2 className="w-4 h-4" />
               保存固定支出规划
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* 一键记账轻量确认抽屉（支持微调金额/日期/账户/商户/备注 + 防重提醒） */}
+      {recordingPlan && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10"
+          onClick={() => setRecordingPlan(null)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => void handleConfirmQuickRecord(e)}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[85dvh] overflow-y-auto space-y-3.5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">确认入账 · {recordingPlan.name}</h3>
+              <button type="button" onClick={() => setRecordingPlan(null)} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {isPlanRecordedInCurrentPeriod(recordingPlan, recDate || todayStr) && (
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                <span>该固定支出在本期已记过一次，请确认是否需要重复入账。</span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs text-slate-500">本次实付金额（元）*</label>
+                <input
+                  required
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={recAmountStr}
+                  onChange={(e) => setRecAmountStr(e.target.value)}
+                  className="mt-1 w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base font-bold outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-xs text-slate-500">扣款账户</label>
+                  <select
+                    value={recAccountId}
+                    onChange={(e) => setRecAccountId(e.target.value)}
+                    className="mt-1 w-full px-2.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  >
+                    {accounts
+                      .filter((a) => !a.isArchived || a.id === recAccountId)
+                      .map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name}
+                          {acc.isArchived ? ' (已归档)' : ''}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs text-slate-500">记账日期</label>
+                  <input
+                    required
+                    type="date"
+                    value={recDate}
+                    onChange={(e) => setRecDate(e.target.value)}
+                    className="mt-1 w-full px-2.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs text-slate-500">商户 / 平台（选填）</label>
+                <input
+                  type="text"
+                  value={recMerchant}
+                  onChange={(e) => setRecMerchant(e.target.value)}
+                  placeholder="可微调本次扣款商户/平台"
+                  className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs text-slate-500">备注</label>
+                <input
+                  type="text"
+                  value={recNote}
+                  onChange={(e) => setRecNote(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={recSubmitting}
+              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-bold disabled:opacity-50"
+            >
+              {recSubmitting ? '正在入账...' : '确认记入支出明细'}
             </button>
           </form>
         </div>

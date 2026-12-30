@@ -259,7 +259,26 @@ export async function saveInvoiceHeader(
 }
 
 export async function deleteInvoiceHeader(id: string, targetDb: QingJiDB = db): Promise<void> {
-  await targetDb.invoiceHeaders.delete(id);
+  const now = Date.now();
+  await targetDb.transaction('rw', [targetDb.invoiceHeaders, targetDb.invoices], async () => {
+    const existing = await targetDb.invoiceHeaders.get(id);
+    await targetDb.invoiceHeaders.delete(id);
+
+    const linkedInvoices = await targetDb.invoices.filter((inv) => inv.headerId === id).toArray();
+    if (linkedInvoices.length > 0) {
+      await targetDb.invoices.bulkPut(
+        linkedInvoices.map((inv) => ({ ...inv, headerId: undefined, updatedAt: now }))
+      );
+    }
+
+    if (existing?.isDefault) {
+      const remaining = await targetDb.invoiceHeaders.toArray();
+      if (remaining.length > 0 && !remaining.some((h) => h.isDefault)) {
+        const sorted = [...remaining].sort((a, b) => b.createdAt - a.createdAt);
+        await targetDb.invoiceHeaders.put({ ...sorted[0], isDefault: true, updatedAt: now });
+      }
+    }
+  });
 }
 
 export function formatInvoiceHeaderForCopy(header: InvoiceHeader): string {

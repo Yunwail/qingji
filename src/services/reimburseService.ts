@@ -74,15 +74,26 @@ export interface SettleReimbursementInput {
   note?: string;
 }
 
+export interface SettleReimbursementsBatchInput {
+  expenseTxIds: string[];
+  amountCents: number;
+  accountId: string;
+  date: string;
+  note?: string;
+}
+
 /**
- * 标记单笔待报销垫付单为「已报销到账」：
- * 原子生成一条 type='refund' 且 categoryId=REIMBURSE_CATEGORY_ID 的到账流水，
- * 自动增加收款账户余额、冲减「待报销」净支出，绝不虚增日常收入。
+ * 多笔待报销垫付单合并核销（财务处一次打款核销多笔）：
+ * 原子生成 1 条合并 refund 流水，所有选中垫付单共享同一 reimburseTxId 并批量更新关联发票状态为已报销。
  */
-export async function settleReimbursement(
-  input: SettleReimbursementInput,
+export async function settleReimbursementsBatch(
+  input: SettleReimbursementsBatchInput,
   targetDb: QingJiDB = db
-): Promise<{ expense: Transaction; refundTx: Transaction }> {
+): Promise<{ expenses: Transaction[]; refundTx: Transaction }> {
+  const uniqueIds = Array.from(new Set(input.expenseTxIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    throw new Error('请至少选择一笔待报销记录');
+  }
   if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0 || input.amountCents > MAX_AMOUNT_CENTS) {
     throw new Error('报销到账金额必须大于 0');
   }
@@ -98,17 +109,27 @@ export async function settleReimbursement(
     'rw',
     [targetDb.accounts, targetDb.transactions, targetDb.ledgerEntries, targetDb.invoices],
     async () => {
-      const expense = await targetDb.transactions.get(input.expenseTxId);
-      if (!expense || !isReimbursableExpense(expense)) {
-        throw new Error('待报销记录不存在');
-      }
-      if (expense.reimburseStatus === 'reimbursed') {
-        throw new Error('该笔记录已经完成报销');
-      }
       const acc = await targetDb.accounts.get(input.accountId);
       if (!acc) {
         throw new Error('所选收款账户不存在');
       }
+
+      const expenses: Transaction[] = [];
+      for (const id of uniqueIds) {
+        const exp = await targetDb.transactions.get(id);
+        if (!exp || !isReimbursableExpense(exp)) {
+          throw new Error('存在无效的待报销记录');
+        }
+        if (exp.reimburseStatus === 'reimbursed') {
+          throw new Error('所选记录中包含已完成报销的订单，请刷新后重试');
+        }
+        expenses.push(exp);
+      }
+
+      const defaultNote =
+        expenses.length === 1
+          ? `报销到账 · ${expenses[0].note || '待报销'}`
+          : `合并报销到账（${expenses.length}笔）`;
 
       const refundTx: Transaction = {
         id: generateId('tx'),
@@ -118,39 +139,77 @@ export async function settleReimbursement(
         accountId: input.accountId,
         toAccountId: null,
         date: input.date,
-        note: input.note?.trim() || `报销到账 · ${expense.note || '待报销'}`,
+        note: input.note?.trim() || defaultNote,
         source: 'manual',
         createdAt: now,
         updatedAt: now
       };
 
       const entries = buildLedgerEntriesForTransaction(refundTx);
-      const updatedExpense: Transaction = {
-        ...expense,
+      const updatedExpenses: Transaction[] = expenses.map((exp) => ({
+        ...exp,
         reimburseStatus: 'reimbursed',
         reimburseTxId: refundTx.id,
         updatedAt: now
-      };
+      }));
 
       await targetDb.transactions.add(refundTx);
       if (entries.length > 0) {
         await targetDb.ledgerEntries.bulkAdd(entries);
       }
-      await targetDb.transactions.put(updatedExpense);
+      await targetDb.transactions.bulkPut(updatedExpenses);
 
-      // 同步将关联发票状态更新为已报销
-      const linkedInvoices = await targetDb.invoices.where('transactionId').equals(expense.id).toArray();
-      for (const inv of linkedInvoices) {
-        await targetDb.invoices.put({ ...inv, status: 'reimbursed', updatedAt: now });
+      // 批量将所有关联发票状态更新为已报销
+      const linkedInvoices = await targetDb.invoices
+        .where('transactionId')
+        .anyOf(uniqueIds)
+        .toArray();
+      if (linkedInvoices.length > 0) {
+        await targetDb.invoices.bulkPut(
+          linkedInvoices.map((inv) => ({ ...inv, status: 'reimbursed', updatedAt: now }))
+        );
       }
 
-      return { expense: updatedExpense, refundTx };
+      return { expenses: updatedExpenses, refundTx };
     }
   );
 }
 
 /**
- * 撤销已报销状态：原子删除关联的报销到账退款流水与资金分录，恢复原垫付单为 pending。
+ * 标记单笔待报销垫付单为「已报销到账」：
+ * 原子生成一条 type='refund' 且 categoryId=REIMBURSE_CATEGORY_ID 的到账流水，
+ * 自动增加收款账户余额、冲减「待报销」净支出，绝不虚增日常收入。
+ */
+export async function settleReimbursement(
+  input: SettleReimbursementInput,
+  targetDb: QingJiDB = db
+): Promise<{ expense: Transaction; refundTx: Transaction }> {
+  const { expenses, refundTx } = await settleReimbursementsBatch(
+    {
+      expenseTxIds: [input.expenseTxId],
+      amountCents: input.amountCents,
+      accountId: input.accountId,
+      date: input.date,
+      note: input.note
+    },
+    targetDb
+  );
+  return { expense: expenses[0], refundTx };
+}
+
+/** 统计指向同一笔合并报销回款流水的垫付单数量 */
+export async function countLinkedReimburseBatch(
+  reimburseTxId: string,
+  targetDb: QingJiDB = db
+): Promise<number> {
+  if (!reimburseTxId) return 0;
+  return targetDb.transactions.filter((t) => t.reimburseTxId === reimburseTxId).count();
+}
+
+/**
+ * 撤销已报销状态：
+ * - 若为多笔合并核销（共享同一 reimburseTxId），整批恢复为 pending 并删除共享到账流水；
+ * - 关联发票仅在 status === 'reimbursed' 时按所属垫付单的 reimburseStage 回退为 'submitted' 或 'unused'。
  */
 export async function undoReimbursement(
   expenseTxId: string,
@@ -163,25 +222,40 @@ export async function undoReimbursement(
       throw new Error('待报销记录不存在');
     }
 
-    if (expense.reimburseTxId) {
-      await targetDb.ledgerEntries.where('transactionId').equals(expense.reimburseTxId).delete();
-      await targetDb.transactions.delete(expense.reimburseTxId);
+    const sharedRefundId = expense.reimburseTxId;
+    let batchExpenses: Transaction[] = [expense];
+
+    if (sharedRefundId) {
+      const linked = await targetDb.transactions
+        .filter((t) => t.reimburseTxId === sharedRefundId)
+        .toArray();
+      if (linked.length > 0) {
+        batchExpenses = linked;
+      }
+      await targetDb.ledgerEntries.where('transactionId').equals(sharedRefundId).delete();
+      await targetDb.transactions.delete(sharedRefundId);
     }
 
-    const reverted: Transaction = {
-      ...expense,
+    const revertedList: Transaction[] = batchExpenses.map((exp) => ({
+      ...exp,
       reimburseStatus: 'pending',
       reimburseTxId: undefined,
       updatedAt: now
-    };
-    await targetDb.transactions.put(reverted);
+    }));
+    await targetDb.transactions.bulkPut(revertedList);
 
-    // 同步恢复关联发票为未报销
-    const linkedInvoices = await targetDb.invoices.where('transactionId').equals(expense.id).toArray();
-    for (const inv of linkedInvoices) {
-      await targetDb.invoices.put({ ...inv, status: 'unused', updatedAt: now });
+    // 按每笔垫付单原有进度恢复关联发票状态（仅回退 status === 'reimbursed' 的发票）
+    for (const exp of revertedList) {
+      const linkedInvoices = await targetDb.invoices.where('transactionId').equals(exp.id).toArray();
+      const targetInvStatus = exp.reimburseStage === 'submitted' ? 'submitted' : 'unused';
+      const toUpdate = linkedInvoices
+        .filter((inv) => inv.status === 'reimbursed')
+        .map((inv) => ({ ...inv, status: targetInvStatus as 'submitted' | 'unused', updatedAt: now }));
+      if (toUpdate.length > 0) {
+        await targetDb.invoices.bulkPut(toUpdate);
+      }
     }
 
-    return reverted;
+    return revertedList.find((t) => t.id === expense.id) ?? revertedList[0];
   });
 }

@@ -4,6 +4,7 @@ import { createTransaction } from './ledgerService';
 import { REIMBURSE_CATEGORY_ID, settleReimbursement, undoReimbursement } from './reimburseService';
 import {
   createInvoice,
+  deleteInvoiceHeader,
   formatInvoiceHeaderForCopy,
   saveInvoiceHeader
 } from './invoiceService';
@@ -95,5 +96,23 @@ describe('Invoice attachment & InvoiceHeader management', () => {
     expect(copyText).toContain('名称：XX大学');
     expect(copyText).toContain('税号：12100000400000001X');
     expect(copyText).toContain('收票邮箱：student@edu.cn');
+
+    // 删除默认抬头 h2 后：关联发票 headerId 自动清空，剩余抬头 h1 自动递补为默认
+    const inv = await createInvoice(
+      {
+        title: '会议注册费发票',
+        amountCents: 120000,
+        issueDate: '2026-12-28',
+        headerId: h2.id,
+        fileName: 'conf.pdf',
+        mimeType: 'application/pdf',
+        fileDataUrl: 'data:application/pdf;base64,JVBERi0xLjQ=',
+        fileSizeBytes: 512
+      },
+      testDb
+    );
+    await deleteInvoiceHeader(h2.id, testDb);
+    expect((await testDb.invoices.get(inv.id))?.headerId).toBeUndefined();
+    expect((await testDb.invoiceHeaders.get(h1.id))?.isDefault).toBe(true);
   });
 });

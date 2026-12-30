@@ -463,6 +463,25 @@ async function unlinkTransactionReferencesInTx(
     );
   }
 
+  const linkedFixedPlans = await targetDb.fixedPlans.filter((p) => p.lastRecordedTxId === txId).toArray();
+  if (linkedFixedPlans.length > 0) {
+    refs.fixedPlanRefs = linkedFixedPlans.map((p) => ({
+      planId: p.id,
+      lastRecordedPeriod: p.lastRecordedPeriod,
+      lastRecordedAt: p.lastRecordedAt
+    }));
+    unlinkedCount += linkedFixedPlans.length;
+    await targetDb.fixedPlans.bulkPut(
+      linkedFixedPlans.map((p) => ({
+        ...p,
+        lastRecordedPeriod: undefined,
+        lastRecordedAt: undefined,
+        lastRecordedTxId: undefined,
+        updatedAt: now
+      }))
+    );
+  }
+
   return {
     unlinkedRefs: unlinkedCount > 0 ? refs : undefined,
     unlinkedCount
@@ -497,16 +516,6 @@ export async function updateTransaction(
 
       const nextType = patch.type ?? (existing.type as 'expense' | 'income' | 'transfer' | 'refund');
       const nextAmount = patch.amountCents ?? existing.amountCents;
-
-      if (nextType !== existing.type || nextAmount !== existing.amountCents) {
-        const isReimbursedExpense = existing.reimburseStatus === 'reimbursed';
-        const linkedReimburseOwner = isReimbursedExpense
-          ? null
-          : await targetDb.transactions.filter((t) => t.id !== id && t.reimburseTxId === id).first();
-        if (isReimbursedExpense || linkedReimburseOwner) {
-          throw new Error('该流水关联了已完成的报销记录，修改金额或类型前请先在报销管理中撤销到账');
-        }
-      }
       const nextDate = patch.date ?? existing.date;
       const nextAccountId = patch.accountId ?? existing.accountId;
       const nextToAccountId =
@@ -518,6 +527,20 @@ export async function updateTransaction(
           ? undefined
           : (patch.categoryId !== undefined ? patch.categoryId : existing.categoryId);
 
+      if (
+        nextType !== existing.type ||
+        nextAmount !== existing.amountCents ||
+        nextCategoryId !== existing.categoryId
+      ) {
+        const isReimbursedExpense = existing.reimburseStatus === 'reimbursed';
+        const linkedReimburseOwner = isReimbursedExpense
+          ? null
+          : await targetDb.transactions.filter((t) => t.id !== id && t.reimburseTxId === id).first();
+        if (isReimbursedExpense || linkedReimburseOwner) {
+          throw new Error('该流水关联了已完成的报销记录，修改金额、类型或分类前请先在报销管理中撤销到账');
+        }
+      }
+
       await validateOrdinaryTransaction(
         targetDb,
         nextType,
@@ -527,6 +550,10 @@ export async function updateTransaction(
         nextToAccountId,
         nextCategoryId
       );
+
+      const stillReimbursable = nextType === 'expense' && nextCategoryId === 'cat_s_other_reimburse';
+      const shouldClearReimburseMeta =
+        !stillReimbursable && (existing.reimburseStage !== undefined || existing.reimburseStatus !== undefined);
 
       const updated: Transaction = {
         ...existing,
@@ -540,6 +567,7 @@ export async function updateTransaction(
         merchant: patch.merchant !== undefined ? normalizeTransactionMerchant(patch.merchant) : existing.merchant,
         note: patch.note !== undefined ? patch.note.trim() : existing.note,
         tags: patch.tags !== undefined ? normalizeTransactionTags(patch.tags) : existing.tags,
+        ...(shouldClearReimburseMeta ? { reimburseStage: undefined, reimburseStatus: undefined } : {}),
         updatedAt: now
       };
 
@@ -575,7 +603,8 @@ export async function deleteTransactionWithSnapshot(
       targetDb.consumables,
       targetDb.gearItems,
       targetDb.invoices,
-      targetDb.wishlistItems
+      targetDb.wishlistItems,
+      targetDb.fixedPlans
     ],
     async () => {
       const existing = await targetDb.transactions.get(id);
@@ -623,7 +652,8 @@ export async function restoreTransactionSnapshot(
       targetDb.consumables,
       targetDb.gearItems,
       targetDb.invoices,
-      targetDb.wishlistItems
+      targetDb.wishlistItems,
+      targetDb.fixedPlans
     ],
     async () => {
       await targetDb.transactions.put(snapshot.transaction);
@@ -701,6 +731,21 @@ export async function restoreTransactionSnapshot(
           }
         }
       }
+
+      if (refs.fixedPlanRefs && refs.fixedPlanRefs.length > 0) {
+        for (const fpRef of refs.fixedPlanRefs) {
+          const plan = await targetDb.fixedPlans.get(fpRef.planId);
+          if (plan && !plan.lastRecordedTxId) {
+            await targetDb.fixedPlans.put({
+              ...plan,
+              lastRecordedPeriod: fpRef.lastRecordedPeriod,
+              lastRecordedAt: fpRef.lastRecordedAt,
+              lastRecordedTxId: txId,
+              updatedAt: now
+            });
+          }
+        }
+      }
     }
   );
 }
@@ -761,6 +806,16 @@ export async function batchUpdateTransactions(
         throw new Error('目标分类不存在');
       }
 
+      const reimburseRefundIdSet = new Set<string>();
+      if (hasCategory) {
+        const allTxs = await targetDb.transactions.toArray();
+        for (const t of allTxs) {
+          if (t.reimburseTxId) {
+            reimburseRefundIdSet.add(t.reimburseTxId);
+          }
+        }
+      }
+
       let updatedCount = 0;
       let skippedCount = 0;
       const toPut: Transaction[] = [];
@@ -776,6 +831,10 @@ export async function batchUpdateTransactions(
           continue;
         }
         if (hasCategory && targetCategory) {
+          if (existing.reimburseStatus === 'reimbursed' || reimburseRefundIdSet.has(existing.id)) {
+            skippedCount += 1;
+            continue;
+          }
           if (existing.type === 'transfer') {
             skippedCount += 1;
             continue;
@@ -790,15 +849,23 @@ export async function batchUpdateTransactions(
           }
         }
 
+        const nextCategoryId = hasCategory ? targetCategory!.id : existing.categoryId;
+        const stillReimbursable = existing.type === 'expense' && nextCategoryId === 'cat_s_other_reimburse';
+        const shouldClearReimburseMeta =
+          hasCategory &&
+          !stillReimbursable &&
+          (existing.reimburseStage !== undefined || existing.reimburseStatus !== undefined);
+
         const nextTags = hasTags
           ? normalizeTransactionTags([...(existing.tags ?? []), ...(patch.addTags ?? [])])
           : existing.tags;
 
         toPut.push({
           ...existing,
-          categoryId: hasCategory ? targetCategory!.id : existing.categoryId,
+          categoryId: nextCategoryId,
           merchant: hasMerchant ? normalizedMerchant : existing.merchant,
           tags: nextTags,
+          ...(shouldClearReimburseMeta ? { reimburseStage: undefined, reimburseStatus: undefined } : {}),
           updatedAt: now
         });
         updatedCount += 1;
@@ -835,7 +902,8 @@ export async function batchDeleteTransactions(
       targetDb.consumables,
       targetDb.gearItems,
       targetDb.invoices,
-      targetDb.wishlistItems
+      targetDb.wishlistItems,
+      targetDb.fixedPlans
     ],
     async () => {
       const allTxs = await targetDb.transactions.toArray();

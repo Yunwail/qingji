@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   Check,
@@ -36,6 +36,14 @@ import { isReimbursableExpense } from '../../services/reimburseService';
 import { getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
+import { maskAmount, PrivacyEyeButton } from '../common/PrivacyEyeButton';
+
+function deriveInvoiceStatusFromTx(linkedTx?: Transaction): InvoiceStatus {
+  if (!linkedTx) return 'unused';
+  if (linkedTx.reimburseStatus === 'reimbursed') return 'reimbursed';
+  if (linkedTx.reimburseStage === 'submitted') return 'submitted';
+  return 'unused';
+}
 
 interface InvoiceCenterModalProps {
   isOpen: boolean;
@@ -44,6 +52,8 @@ interface InvoiceCenterModalProps {
   prefillTx?: Transaction | null;
   /** 从某笔待报销订单直接点击「查看发票」传入，自动筛选定位该订单关联的发票 */
   filterTxId?: string | null;
+  hideAmounts?: boolean;
+  onToggleHideAmounts?: () => void;
   onClose: () => void;
   onLocateReimburseTx: (txId: string) => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
@@ -84,6 +94,8 @@ export function InvoiceCenterModal({
   initialTab = 'invoices',
   prefillTx = null,
   filterTxId = null,
+  hideAmounts = false,
+  onToggleHideAmounts,
   onClose,
   onLocateReimburseTx,
   onToast
@@ -118,6 +130,7 @@ export function InvoiceCenterModal({
   const [invHeaderId, setInvHeaderId] = useState('');
   const [invNote, setInvNote] = useState('');
   const [uploading, setUploading] = useState(false);
+  const headerAutoFilledRef = useRef(false);
 
   // 预览发票附件
   const [previewInv, setPreviewInv] = useState<Invoice | null>(null);
@@ -163,11 +176,27 @@ export function InvoiceCenterModal({
       setInvTxId(prefillTx.id);
       const defHdr = headers.find((h) => h.isDefault);
       setInvHeaderId(defHdr?.id ?? '');
+      headerAutoFilledRef.current = Boolean(defHdr);
       setInvNote('');
     } else {
       setShowUploadForm(false);
+      headerAutoFilledRef.current = false;
     }
   }, [isOpen, initialTab, prefillTx, filterTxId]);
+
+  // 当抬头列表异步返回后，为刚打开的上传表单自动补填默认抬头（仅自动填充一次，不覆盖用户手动清除）
+  useEffect(() => {
+    if (!showUploadForm) {
+      headerAutoFilledRef.current = false;
+      return;
+    }
+    if (headerAutoFilledRef.current || invHeaderId || headers.length === 0) return;
+    const defHdr = headers.find((h) => h.isDefault);
+    if (defHdr) {
+      setInvHeaderId(defHdr.id);
+      headerAutoFilledRef.current = true;
+    }
+  }, [showUploadForm, invHeaderId, headers]);
 
   if (!isOpen) return null;
 
@@ -234,7 +263,7 @@ export function InvoiceCenterModal({
         issueDate: invDate,
         sellerName: invSeller,
         headerId: invHeaderId || undefined,
-        status: linkedTx?.reimburseStatus === 'reimbursed' ? 'reimbursed' : 'unused',
+        status: deriveInvoiceStatusFromTx(linkedTx),
         fileName: attachment.fileName,
         mimeType: attachment.mimeType,
         fileDataUrl: attachment.fileDataUrl,
@@ -356,8 +385,15 @@ export function InvoiceCenterModal({
             {/* 发票汇总卡 */}
             <div className="rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white p-4 shadow-sm flex items-center justify-between">
               <div>
-                <div className="text-xs text-emerald-100">未报销发票总额</div>
-                <div className="text-2xl font-extrabold tabular-nums mt-0.5">{formatMoney(unusedTotalCents)}</div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-emerald-100">未报销发票总额</span>
+                  {onToggleHideAmounts && (
+                    <PrivacyEyeButton hidden={hideAmounts} onToggle={onToggleHideAmounts} variant="onDark" />
+                  )}
+                </div>
+                <div className="text-2xl font-extrabold tabular-nums mt-0.5">
+                  {maskAmount(formatMoney(unusedTotalCents), hideAmounts)}
+                </div>
                 <div className="text-[11px] text-emerald-100 mt-1">
                   共存档 {invoices.length} 张发票（支持 PDF 与图片离线查看）
                 </div>
@@ -481,28 +517,44 @@ export function InvoiceCenterModal({
                               </div>
                             </div>
                             <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white shrink-0">
-                              {formatMoney(inv.amountCents)}
+                              {maskAmount(formatMoney(inv.amountCents), hideAmounts)}
                             </div>
                           </div>
                         </div>
                       </div>
 
-                      {/* 关联的待报销订单定位栏 */}
+                      {/* 关联的待报销订单定位栏（支持一键定位与解绑重绑） */}
                       {linkedTx ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onLocateReimburseTx(linkedTx.id);
-                          }}
-                          className="w-full px-3 py-2 rounded-xl bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-xs font-semibold flex items-center justify-between"
-                        >
-                          <span className="flex items-center gap-1.5 truncate">
-                            <Link2 className="w-3.5 h-3.5 shrink-0" />
-                            关联账单：{linkedTx.date} · {linkedTx.note || '待报销'}（{formatMoney(linkedTx.amountCents)}）
-                          </span>
-                          <span className="shrink-0 ml-2 underline">定位订单 →</span>
-                        </button>
+                        <div className="w-full px-3 py-2 rounded-xl bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-xs font-semibold flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onLocateReimburseTx(linkedTx.id);
+                            }}
+                            className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left"
+                          >
+                            <span className="flex items-center gap-1.5 truncate">
+                              <Link2 className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">
+                                关联账单：{linkedTx.date} · {linkedTx.note || '待报销'}（
+                                {maskAmount(formatMoney(linkedTx.amountCents), hideAmounts)}）
+                              </span>
+                            </span>
+                            <span className="shrink-0 underline">定位 →</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              await updateInvoice(inv.id, { transactionId: '' });
+                              onToast('已解除与该账单的关联，可重新绑定其他订单', 'info');
+                            }}
+                            className="shrink-0 px-2 py-0.5 rounded-lg bg-white/80 dark:bg-slate-900/70 text-slate-500 hover:text-rose-500 text-[11px] font-bold border border-teal-200/80 dark:border-teal-800/70"
+                          >
+                            解绑
+                          </button>
+                        </div>
                       ) : (
                         <div className="flex items-center gap-2">
                           <select
@@ -510,7 +562,11 @@ export function InvoiceCenterModal({
                             onChange={async (e) => {
                               const txId = e.target.value;
                               if (!txId) return;
-                              await updateInvoice(inv.id, { transactionId: txId });
+                              const targetTx = txMap.get(txId);
+                              await updateInvoice(inv.id, {
+                                transactionId: txId,
+                                status: deriveInvoiceStatusFromTx(targetTx)
+                              });
                               onToast('已关联到指定待报销订单', 'success');
                             }}
                             className="flex-1 text-[11px] px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 outline-none"
@@ -518,7 +574,7 @@ export function InvoiceCenterModal({
                             <option value="">尚未关联待报销订单（点击选择关联）</option>
                             {reimburseTxs.map((t) => (
                               <option key={t.id} value={t.id}>
-                                {t.date} · {t.note || '待报销'} ({formatMoney(t.amountCents)})
+                                {t.date} · {t.note || '待报销'} ({maskAmount(formatMoney(t.amountCents), hideAmounts)})
                               </option>
                             ))}
                           </select>
@@ -739,6 +795,7 @@ export function InvoiceCenterModal({
               <span className="text-[11px] text-slate-400">支持 PDF（≤5MB）与 JPG/PNG 图片自动高清压缩</span>
               <input
                 type="file"
+                accept="application/pdf,image/*"
                 className="hidden"
                 onChange={(e) => {
                   void handleSelectAttachment(e.target.files?.[0]);
@@ -767,7 +824,7 @@ export function InvoiceCenterModal({
                   <option value="">暂不关联（稍后可在发票列表关联）</option>
                   {reimburseTxs.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.date} · {t.note || '待报销'}（{formatMoney(t.amountCents)}）
+                      {t.date} · {t.note || '待报销'}（{maskAmount(formatMoney(t.amountCents), hideAmounts)}）
                     </option>
                   ))}
                 </select>
@@ -980,7 +1037,7 @@ export function InvoiceCenterModal({
               <div className="min-w-0">
                 <div className="text-sm font-bold truncate">{previewInv.title}</div>
                 <div className="text-[11px] text-slate-400">
-                  {previewInv.issueDate} · {formatMoney(previewInv.amountCents)} · {previewInv.fileName}
+                  {previewInv.issueDate} · {maskAmount(formatMoney(previewInv.amountCents), hideAmounts)} · {previewInv.fileName}
                 </div>
               </div>
               <button type="button" onClick={() => setPreviewInv(null)} className="p-1.5 text-slate-400">

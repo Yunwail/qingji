@@ -441,6 +441,7 @@ export default function App() {
                   onOpenAI={() => setAiOpen(true)}
                   onOpenBudgetSettings={() => openSettings('budget')}
                   onOpenSettings={() => openSettings(null)}
+                  onDeletedWithUndo={handleDeletedWithUndo}
                   onToast={(m, v) => showToast(m, v)}
                 />
               )}

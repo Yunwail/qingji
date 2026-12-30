@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
   Bell,
@@ -22,11 +22,11 @@ import {
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getMerchantAliasRules } from '../db/database';
-import type { Transaction } from '../types';
+import type { Transaction, TransactionSnapshot } from '../types';
 import { computeBudgetProgress, computeMerchantSummaries, computePeriodSummary, computeTagSummaries } from '../services/statsService';
-import { buildMerchantSuggestions, inferMerchantFromTransaction } from '../services/merchantService';
+import { buildMerchantSuggestions, inferMerchantFromTransaction, normalizeMerchantName } from '../services/merchantService';
 import { buildCategoryTree, formatCategoryDisplayName, sortDailyTransactionsByCategory } from '../services/catalogService';
-import { batchDeleteTransactions, batchUpdateTransactions } from '../services/ledgerService';
+import { batchDeleteTransactions, batchUpdateTransactions, deleteTransactionWithSnapshot } from '../services/ledgerService';
 import { isPendingReimbursement } from '../services/reimburseService';
 import {
   computeTodayReminders,
@@ -62,6 +62,7 @@ interface TransactionsPageProps {
   onOpenAI: () => void;
   onOpenBudgetSettings: () => void;
   onOpenSettings: () => void;
+  onDeletedWithUndo?: (snapshot: TransactionSnapshot) => void;
   onToast?: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
@@ -77,6 +78,7 @@ export function TransactionsPage({
   onOpenAI,
   onOpenBudgetSettings,
   onOpenSettings,
+  onDeletedWithUndo,
   onToast
 }: TransactionsPageProps) {
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
@@ -127,6 +129,7 @@ export function TransactionsPage({
   );
 
   const [keyword, setKeyword] = useState('');
+  const deferredKeyword = useDeferredValue(keyword);
   const [searchAllMonths, setSearchAllMonths] = useState(false);
   const [filterTag, setFilterTag] = useState('');
   const [filterMerchant, setFilterMerchant] = useState('');
@@ -136,6 +139,7 @@ export function TransactionsPage({
   const [expandedAdjustDates, setExpandedAdjustDates] = useState<Record<string, boolean>>({});
   const [sortBy, setSortBy] = useState<TxSortKey>('date_desc');
   const [showFilters, setShowFilters] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(60);
 
   // 批量编辑 / 批量删除状态
   const [batchMode, setBatchMode] = useState(false);
@@ -162,22 +166,36 @@ export function TransactionsPage({
     setSelectedIds(new Set());
   }, [month]);
 
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [
+    month,
+    deferredKeyword,
+    searchAllMonths,
+    filterTag,
+    filterMerchant,
+    filterAccountId,
+    filterType,
+    hideAdjustments,
+    sortBy
+  ]);
+
   const expenseCatTree = useMemo(() => buildCategoryTree(categories, 'expense'), [categories]);
   const incomeCatTree = useMemo(() => buildCategoryTree(categories, 'income'), [categories]);
-  const merchantSuggestions = useMemo(
-    () => buildMerchantSuggestions(transactions, undefined, merchantAliasRules, 12),
-    [transactions, merchantAliasRules]
-  );
+  const merchantSuggestions = useMemo(() => {
+    if (batchAction !== 'merchant') return [];
+    return buildMerchantSuggestions(transactions, undefined, merchantAliasRules, 12);
+  }, [batchAction, transactions, merchantAliasRules]);
 
   const allTagSummaries = useMemo(() => computeTagSummaries(transactions), [transactions]);
   const activeTagStat = useMemo(
     () => (filterTag ? allTagSummaries.find((s) => s.tag === filterTag) ?? null : null),
     [filterTag, allTagSummaries]
   );
-  const allMerchantSummaries = useMemo(
-    () => computeMerchantSummaries(transactions, categories, accounts, merchantAliasRules),
-    [transactions, categories, accounts, merchantAliasRules]
-  );
+  const allMerchantSummaries = useMemo(() => {
+    if (!filterMerchant) return [];
+    return computeMerchantSummaries(transactions, categories, accounts, merchantAliasRules);
+  }, [filterMerchant, transactions, categories, accounts, merchantAliasRules]);
   const activeMerchantStat = useMemo(
     () => (filterMerchant ? allMerchantSummaries.find((m) => m.merchant === filterMerchant) ?? null : null),
     [filterMerchant, allMerchantSummaries]
@@ -250,8 +268,9 @@ export function TransactionsPage({
   }, [month, transactions, categories, summary.netExpenseCents, budgetProgress.total]);
 
   const filteredTxs = useMemo(() => {
-    const rawKw = keyword.trim().toLowerCase();
+    const rawKw = deferredKeyword.trim().toLowerCase();
     const kw = rawKw.startsWith('#') ? rawKw.slice(1) : rawKw;
+    const merchantLookup = filterMerchant ? { categoryMap: catMap, accountMap: accMap } : undefined;
     // 选中专项 #标签 或商户筛选时默认跨月展示完整账单
     const basePool = filterTag || filterMerchant || (kw && searchAllMonths) ? transactions : monthTxs;
     const list = basePool.filter((tx) => {
@@ -259,7 +278,13 @@ export function TransactionsPage({
         return false;
       }
       if (filterMerchant) {
-        const resolved = inferMerchantFromTransaction(tx, categories, accounts, merchantAliasRules);
+        const resolved = inferMerchantFromTransaction(
+          tx,
+          categories,
+          accounts,
+          merchantAliasRules,
+          merchantLookup
+        );
         if (resolved !== filterMerchant) return false;
       }
       if (filterAccountId && tx.accountId !== filterAccountId && tx.toAccountId !== filterAccountId) {
@@ -293,7 +318,53 @@ export function TransactionsPage({
       if ((a.time ?? '') !== (b.time ?? '')) return (b.time ?? '').localeCompare(a.time ?? '');
       return b.createdAt - a.createdAt;
     });
-  }, [transactions, monthTxs, keyword, searchAllMonths, filterTag, filterAccountId, filterType, hideAdjustments, sortBy, catMap, accMap]);
+  }, [
+    transactions,
+    monthTxs,
+    deferredKeyword,
+    searchAllMonths,
+    filterTag,
+    filterMerchant,
+    filterAccountId,
+    filterType,
+    hideAdjustments,
+    sortBy,
+    categories,
+    accounts,
+    merchantAliasRules,
+    catMap,
+    accMap
+  ]);
+
+  // 仅当当前结果存在余额校准记录时按需查询对应分录正负方向，无校准记录时零额外查询开销
+  const adjustmentTxIds = useMemo(
+    () => filteredTxs.filter((tx) => tx.type === 'adjustment').map((tx) => tx.id),
+    [filteredTxs]
+  );
+  const adjustmentTxIdsKey = adjustmentTxIds.join(',');
+  const adjDeltaMap =
+    useLiveQuery(async () => {
+      if (adjustmentTxIds.length === 0) return new Map<string, number>();
+      const entries = await db.ledgerEntries.where('transactionId').anyOf(adjustmentTxIds).toArray();
+      const map = new Map<string, number>();
+      for (const e of entries) {
+        map.set(e.transactionId, (map.get(e.transactionId) ?? 0) + e.deltaCents);
+      }
+      return map;
+    }, [adjustmentTxIdsKey]) ?? new Map<string, number>();
+
+  const hasActiveFilters = Boolean(
+    keyword.trim() || filterTag || filterMerchant || filterAccountId || filterType || hideAdjustments
+  );
+
+  const resetAllFilters = () => {
+    setKeyword('');
+    setFilterTag('');
+    setFilterMerchant('');
+    setFilterAccountId('');
+    setFilterType('');
+    setHideAdjustments(false);
+  };
 
   const groupedByDate = useMemo(() => {
     const groups: Array<{
@@ -326,6 +397,23 @@ export function TransactionsPage({
 
     return groups;
   }, [filteredTxs, catMap, sortBy]);
+
+  const visibleFlatTxs = useMemo(
+    () => filteredTxs.slice(0, visibleLimit),
+    [filteredTxs, visibleLimit]
+  );
+
+  // 按日分组分批渲染：保留跨截断点的完整单日卡片，避免同一天被腰斩
+  const visibleDateGroups = useMemo(() => {
+    const groups: typeof groupedByDate = [];
+    let shownCount = 0;
+    for (const g of groupedByDate) {
+      groups.push(g);
+      shownCount += g.items.length;
+      if (shownCount >= visibleLimit) break;
+    }
+    return { groups, shownCount };
+  }, [groupedByDate, visibleLimit]);
 
   const visibleSelectedIds = useMemo(() => {
     if (!batchMode) return [];
@@ -446,6 +534,11 @@ export function TransactionsPage({
     }
   };
 
+  const handleToggleMerchantChip = (rawMerchant: string) => {
+    const normalized = normalizeMerchantName(rawMerchant, merchantAliasRules) ?? rawMerchant;
+    setFilterMerchant((prev) => (prev === normalized ? '' : normalized));
+  };
+
   const handleRowClick = (tx: Transaction) => {
     if (batchMode) {
       toggleSelectId(tx.id);
@@ -456,6 +549,29 @@ export function TransactionsPage({
       return;
     }
     if (tx.type === 'adjustment') {
+      const accName = tx.accountId ? (accMap.get(tx.accountId)?.name ?? '账户') : '账户';
+      const delta = adjDeltaMap.get(tx.id);
+      const dirLabel =
+        delta !== undefined
+          ? delta >= 0
+            ? `调增 +${formatMoney(delta)}`
+            : `调减 -${formatMoney(Math.abs(delta))}`
+          : formatMoney(tx.amountCents);
+      const ok = window.confirm(
+        `余额校准记录详情\n账户：${accName}\n日期：${tx.date}\n变动：${dirLabel}\n备注：${tx.note || '余额校准'}\n\n确认删除该条余额校准记录并回退账户余额吗？`
+      );
+      if (!ok) return;
+      void deleteTransactionWithSnapshot(tx.id)
+        .then((snapshot) => {
+          if (onDeletedWithUndo) {
+            onDeletedWithUndo(snapshot);
+          } else {
+            onToast?.('已删除该条余额校准记录', 'info');
+          }
+        })
+        .catch((err) => {
+          onToast?.(err instanceof Error ? err.message : '删除失败', 'error');
+        });
       return;
     }
     onEditTransaction(tx);
@@ -496,13 +612,23 @@ export function TransactionsPage({
     }
 
     if (tx.type === 'adjustment') {
+      const delta = adjDeltaMap.get(tx.id);
+      const hasDelta = delta !== undefined && delta !== 0;
+      const isPositive = hasDelta && delta > 0;
+      const rawAmountText = hasDelta
+        ? `${isPositive ? '调增 +' : '调减 -'}${formatMoney(Math.abs(delta))}`
+        : formatMoney(tx.amountCents);
       return {
         title: tx.note || '余额校准',
         subtitle: `系统校准 · ${acc?.name ?? '账户'}`,
         icon: 'SlidersHorizontal',
         color: '#64748b',
-        amountText: maskAmount(formatMoney(tx.amountCents), hideAmounts),
-        amountClass: 'text-slate-500'
+        amountText: maskAmount(rawAmountText, hideAmounts),
+        amountClass: hasDelta
+          ? isPositive
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : 'text-rose-600 dark:text-rose-400'
+          : 'text-slate-500'
       };
     }
 
@@ -568,7 +694,7 @@ export function TransactionsPage({
             type="button"
             onClick={() => setShowFilters((v) => !v)}
             className={`p-2 rounded-2xl transition shrink-0 ${
-              showFilters || keyword || filterAccountId || filterType || hideAdjustments
+              showFilters || keyword || filterTag || filterMerchant || filterAccountId || filterType || hideAdjustments
                 ? 'bg-emerald-500 text-white shadow-sm'
                 : 'surface-card text-slate-600 dark:text-slate-300'
             }`}
@@ -949,6 +1075,8 @@ export function TransactionsPage({
               <option value="transfer">转账</option>
               <option value="lend">借出</option>
               <option value="borrow">借入</option>
+              <option value="repay_in">收回借款</option>
+              <option value="repay_out">归还借款</option>
               <option value="adjustment">余额校准</option>
             </select>
           </div>
@@ -966,93 +1094,119 @@ export function TransactionsPage({
 
       {/* 账单明细：按时间排序时按日分组，按金额排序时平铺排行展示 */}
       {filteredTxs.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-10 text-center border border-slate-100 dark:border-slate-800 space-y-2">
-          <div className="text-sm font-semibold text-slate-600 dark:text-slate-300">本月暂无账单记录</div>
-          <p className="text-xs text-slate-400">点击底部「+」手动记一笔，或点右下角用 AI 一句话/截图快速记账</p>
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-10 text-center border border-slate-100 dark:border-slate-800 space-y-2.5">
+          <div className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+            {hasActiveFilters ? '当前筛选条件下暂无匹配账单' : '本月暂无账单记录'}
+          </div>
+          <p className="text-xs text-slate-400">
+            {hasActiveFilters
+              ? '可尝试放宽关键词、关闭账户/类型/商户筛选，或切换搜索全部月份'
+              : '点击底部「+」手动记一笔，或点右下角用 AI 一句话/截图快速记账'}
+          </p>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold active:scale-95 transition"
+            >
+              一键清空筛选
+            </button>
+          )}
         </div>
       ) : sortBy === 'amount_desc' || sortBy === 'amount_asc' ? (
-        <div className="surface-card rounded-[22px] overflow-hidden">
-          <div className="px-4 py-3 bg-slate-50/80 dark:bg-white/[0.025] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between gap-2">
-            <span className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
-              {sortBy === 'amount_desc' ? '按金额从大到小' : '按金额从小到大'}
-            </span>
-            <span className="text-xs font-semibold text-slate-400 shrink-0 tabular-nums">
-              共 {filteredTxs.length} 笔
-            </span>
-          </div>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {filteredTxs.map((tx) => {
-              const meta = renderTxMeta(tx);
-              const isSelected = batchMode && selectedIds.has(tx.id);
-              return (
-                <button
-                  key={tx.id}
-                  type="button"
-                  onClick={() => handleRowClick(tx)}
-                  className={`w-full px-4 py-3 flex items-center gap-3 text-left transition ${
-                    isSelected
-                      ? 'bg-emerald-50/70 dark:bg-emerald-950/35'
-                      : 'active:bg-slate-50 dark:active:bg-slate-800/60'
-                  }`}
-                >
-                  {batchMode && (
-                    <span
-                      className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition ${
-                        isSelected
-                          ? 'bg-emerald-500 border-emerald-500 text-white'
-                          : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
-                      }`}
-                    >
-                      {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.6]" />}
-                    </span>
-                  )}
-                  <div
-                    className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
-                    style={{ backgroundColor: `${meta.color}14`, color: meta.color }}
+        <div className="space-y-3">
+          <div className="surface-card rounded-[22px] overflow-hidden">
+            <div className="px-4 py-3 bg-slate-50/80 dark:bg-white/[0.025] border-b border-black/[0.045] dark:border-white/[0.06] flex items-center justify-between gap-2">
+              <span className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
+                {sortBy === 'amount_desc' ? '按金额从大到小' : '按金额从小到大'}
+              </span>
+              <span className="text-xs font-semibold text-slate-400 shrink-0 tabular-nums">
+                共 {filteredTxs.length} 笔
+              </span>
+            </div>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {visibleFlatTxs.map((tx) => {
+                const meta = renderTxMeta(tx);
+                const isSelected = batchMode && selectedIds.has(tx.id);
+                return (
+                  <button
+                    key={tx.id}
+                    type="button"
+                    onClick={() => handleRowClick(tx)}
+                    className={`w-full px-4 py-3 flex items-center gap-3 text-left transition ${
+                      isSelected
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/35'
+                        : 'active:bg-slate-50 dark:active:bg-slate-800/60'
+                    }`}
                   >
-                    <DynamicIcon name={meta.icon} className="w-5 h-5" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {meta.title}
+                    {batchMode && (
+                      <span
+                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition ${
+                          isSelected
+                            ? 'bg-emerald-500 border-emerald-500 text-white'
+                            : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.6]" />}
+                      </span>
+                    )}
+                    <div
+                      className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+                      style={{ backgroundColor: `${meta.color}14`, color: meta.color }}
+                    >
+                      <DynamicIcon name={meta.icon} className="w-5 h-5" />
                     </div>
-                    <div className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1 flex-wrap">
-                      <span>{tx.date} · {meta.subtitle}</span>
-                      {tx.merchant && (
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setFilterMerchant((prev) => (prev === tx.merchant ? '' : tx.merchant!));
-                          }}
-                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold"
-                        >
-                          <Store className="w-2.5 h-2.5" />
-                          {tx.merchant}
-                        </span>
-                      )}
-                      {(tx.tags ?? []).map((t) => (
-                        <span
-                          key={t}
-                          className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold"
-                        >
-                          #{t}
-                        </span>
-                      ))}
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {meta.title}
+                      </div>
+                      <div className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1 flex-wrap">
+                        <span>{tx.date} · {meta.subtitle}</span>
+                        {tx.merchant && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleMerchantChip(tx.merchant!);
+                            }}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold"
+                          >
+                            <Store className="w-2.5 h-2.5" />
+                            {tx.merchant}
+                          </span>
+                        )}
+                        {(tx.tags ?? []).map((t) => (
+                          <span
+                            key={t}
+                            className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold"
+                          >
+                            #{t}
+                          </span>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                  <div className={`text-sm font-bold tabular-nums shrink-0 ${meta.amountClass}`}>
-                    {meta.amountText}
-                  </div>
-                </button>
-              );
-            })}
+                    <div className={`text-sm font-bold tabular-nums shrink-0 ${meta.amountClass}`}>
+                      {meta.amountText}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
+          {filteredTxs.length > visibleFlatTxs.length && (
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((n) => n + 60)}
+              className="w-full py-2.5 rounded-2xl surface-card text-xs font-bold text-emerald-600 dark:text-emerald-400 active:scale-[0.99] transition"
+            >
+              加载更多（剩余 {filteredTxs.length - visibleFlatTxs.length} 笔）
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-3">
-          {groupedByDate.map((group) => (
+          {visibleDateGroups.groups.map((group) => (
             <div
               key={group.date}
               className="surface-card rounded-[22px] overflow-hidden"
@@ -1136,7 +1290,7 @@ export function TransactionsPage({
                                     tabIndex={0}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setFilterMerchant((prev) => (prev === tx.merchant ? '' : tx.merchant!));
+                                      handleToggleMerchantChip(tx.merchant!);
                                     }}
                                     className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold"
                                   >
@@ -1183,6 +1337,15 @@ export function TransactionsPage({
               </div>
             </div>
           ))}
+          {filteredTxs.length > visibleDateGroups.shownCount && (
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((n) => n + 60)}
+              className="w-full py-2.5 rounded-2xl surface-card text-xs font-bold text-emerald-600 dark:text-emerald-400 active:scale-[0.99] transition"
+            >
+              加载更多（剩余 {filteredTxs.length - visibleDateGroups.shownCount} 笔）
+            </button>
+          )}
         </div>
       )}
 

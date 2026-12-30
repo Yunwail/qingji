@@ -229,7 +229,10 @@ export function RecordModal({
     if (defaultCategoryId) {
       setTab(defaultTab);
       setExpression('');
+      setSelectedParentId('');
       setCategoryId(defaultCategoryId);
+      setAccountId('');
+      setToAccountId('');
       setDate(getLocalDateString());
       setMerchant('');
       setNote('');
@@ -271,12 +274,23 @@ export function RecordModal({
 
     setTab(defaultTab);
     setExpression('');
+    setSelectedParentId('');
+    setCategoryId('');
+    setAccountId('');
+    setToAccountId('');
     setDate(getLocalDateString());
     setMerchant('');
     setNote('');
     setTags([]);
     setTagInput('');
   }, [isOpen, editingTx, defaultTab, defaultCategoryId]);
+
+  // 切换交易类型或离开奶茶咖啡分类时自动清理关联饮品，避免切回后误同步咖啡因
+  useEffect(() => {
+    if (tab !== 'expense' || categoryId !== 'cat_s_fun_drink') {
+      setAttachedDrinkPresetId(null);
+    }
+  }, [tab, categoryId]);
 
   // 自动补全默认账户与默认分类
   useEffect(() => {
@@ -466,6 +480,7 @@ export function RecordModal({
           setExpression('');
           setMerchant('');
           setNote('');
+          setTags([]);
           setTagInput('');
           setAttachedDrinkPresetId(null);
         } else {

@@ -153,6 +153,44 @@ const BUILTIN_GROUP_BY_CANONICAL = new Map<string, MerchantGroup>(
   BUILTIN_MERCHANT_ENTRIES.map((e) => [e.canonical.toLowerCase(), e.group])
 );
 
+/** 仅允许精确匹配、不做子串包含匹配的易误命中中文短词 */
+const EXACT_ONLY_BUILTIN_ALIASES = new Set<string>(['全家']);
+
+interface FlatBuiltinAlias {
+  canonical: string;
+  aliasLower: string;
+  exactOnly: boolean;
+  asciiBoundaryRe?: RegExp;
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const FLAT_BUILTIN_ALIASES: FlatBuiltinAlias[] = (() => {
+  const list: FlatBuiltinAlias[] = [];
+  for (const entry of BUILTIN_MERCHANT_ENTRIES) {
+    for (const alias of entry.aliases) {
+      const aliasLower = alias.trim().toLowerCase();
+      if (!aliasLower) continue;
+      const isAsciiToken = /^[a-z0-9 -]+$/i.test(aliasLower);
+      list.push({
+        canonical: entry.canonical,
+        aliasLower,
+        exactOnly: EXACT_ONLY_BUILTIN_ALIASES.has(aliasLower),
+        asciiBoundaryRe: isAsciiToken
+          ? new RegExp(`(^|[^a-z0-9])${escapeRegExp(aliasLower)}([^a-z0-9]|$)`, 'i')
+          : undefined
+      });
+    }
+  }
+  return list.sort((a, b) => b.aliasLower.length - a.aliasLower.length);
+})();
+
+const EXACT_BUILTIN_MAP = new Map<string, string>(
+  FLAT_BUILTIN_ALIASES.map((item) => [item.aliasLower, item.canonical])
+);
+
 /** 不适合被当成“独立小店名”的泛化日常词 */
 const GENERIC_NOTE_WORDS = new Set([
   '早饭',
@@ -279,12 +317,22 @@ function matchCustomAlias(cleaned: string, customRules?: MerchantAliasRule[]): s
 }
 
 function matchBuiltinAlias(text: string): string | undefined {
-  const lower = text.toLowerCase();
-  for (const entry of BUILTIN_MERCHANT_ENTRIES) {
-    for (const alias of entry.aliases) {
-      if (lower.includes(alias.toLowerCase())) {
-        return entry.canonical;
+  const lower = text.trim().toLowerCase();
+  if (!lower) return undefined;
+
+  // 1. 优先精确匹配
+  const exactHit = EXACT_BUILTIN_MAP.get(lower);
+  if (exactHit) return exactHit;
+
+  // 2. 长词优先包含匹配（ASCII 短词强制非字母数字边界检查，易误命中短词跳过包含匹配）
+  for (const item of FLAT_BUILTIN_ALIASES) {
+    if (item.exactOnly) continue;
+    if (item.asciiBoundaryRe) {
+      if (item.asciiBoundaryRe.test(lower)) {
+        return item.canonical;
       }
+    } else if (lower.includes(item.aliasLower)) {
+      return item.canonical;
     }
   }
   return undefined;
@@ -310,6 +358,11 @@ export function normalizeMerchantName(
   return cleaned;
 }
 
+export interface MerchantInferLookup {
+  categoryMap?: Map<string, Category>;
+  accountMap?: Map<string, Account>;
+}
+
 /**
  * 从单笔交易解析归属商户/品牌：
  * 1. 优先取显式填写的 tx.merchant（并做别名归一化）；
@@ -319,7 +372,8 @@ export function inferMerchantFromTransaction(
   tx: Transaction,
   categories: Category[],
   accounts: Account[],
-  customRules?: MerchantAliasRule[]
+  customRules?: MerchantAliasRule[],
+  lookup?: MerchantInferLookup
 ): string | undefined {
   if (tx.merchant && tx.merchant.trim()) {
     return normalizeMerchantName(tx.merchant, customRules);
@@ -336,9 +390,17 @@ export function inferMerchantFromTransaction(
     if (customHit) return customHit;
   }
 
-  // 2. 校园卡/饭卡 + 三餐分类 → 食堂
-  const acc = tx.accountId ? accounts.find((a) => a.id === tx.accountId) : undefined;
-  const cat = tx.categoryId ? categories.find((c) => c.id === tx.categoryId) : undefined;
+  // 2. 校园卡/饭卡 + 三餐分类 → 食堂（优先使用预建 Map，避免 O(N) 线性扫描）
+  const acc = tx.accountId
+    ? lookup?.accountMap
+      ? lookup.accountMap.get(tx.accountId)
+      : accounts.find((a) => a.id === tx.accountId)
+    : undefined;
+  const cat = tx.categoryId
+    ? lookup?.categoryMap
+      ? lookup.categoryMap.get(tx.categoryId)
+      : categories.find((c) => c.id === tx.categoryId)
+    : undefined;
   const isCampusCard = Boolean(acc && /校园卡|饭卡|一卡通|食堂卡/.test(acc.name));
   const isMealCategory = Boolean(
     tx.categoryId === 'cat_s_daily_meals' || (cat && /三餐|食堂|餐饮/.test(cat.name))

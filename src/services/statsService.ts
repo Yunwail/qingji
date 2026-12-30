@@ -791,6 +791,10 @@ export function computeMerchantSummaries(
   accounts: Account[],
   customRules?: MerchantAliasRule[]
 ): MerchantSummaryItem[] {
+  const categoryMap = new Map(categories.map((c) => [c.id, c]));
+  const accountMap = new Map(accounts.map((a) => [a.id, a]));
+  const lookup = { categoryMap, accountMap };
+
   const agg = new Map<
     string,
     {
@@ -808,7 +812,7 @@ export function computeMerchantSummaries(
     const eff = getEffectiveExpenseCents(tx);
     if (eff === 0) continue;
 
-    const merchant = inferMerchantFromTransaction(tx, categories, accounts, customRules);
+    const merchant = inferMerchantFromTransaction(tx, categories, accounts, customRules, lookup);
     if (!merchant) continue;
 
     let cur = agg.get(merchant);

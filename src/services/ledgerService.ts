@@ -856,7 +856,7 @@ export async function batchDeleteTransactions(
           skippedCount += 1;
           continue;
         }
-        if (isDebtTransaction(existing)) {
+        if (existing.type === 'adjustment' || isDebtTransaction(existing)) {
           skippedCount += 1;
           continue;
         }

@@ -154,4 +154,39 @@ describe('merchantService & merchant expense statistics', () => {
     expect(restoredTxs[0]?.merchant).toBe('北门煎饼');
     expect(restoredRules).toEqual([{ alias: '北门煎饼摊', canonical: '北门煎饼', group: 'restaurant' }]);
   });
+
+  it('prefers longer builtin aliases and guards ASCII token boundaries and short Chinese false positives', async () => {
+    // 1. 长词优先：「食堂对面瑞幸咖啡」命中「瑞幸」(len=4) 而非「食堂」(len=2)
+    expect(normalizeMerchantName('食堂对面瑞幸咖啡')).toBe('瑞幸');
+
+    const [categories, accounts] = await Promise.all([
+      testDb.categories.toArray(),
+      testDb.accounts.toArray()
+    ]);
+    const makeTx = (note: string, categoryId = 'cat_s_daily_goods') => ({
+      id: 'tx_mock',
+      type: 'expense' as const,
+      amountCents: 1000,
+      categoryId,
+      accountId: 'acc_wechat',
+      toAccountId: null,
+      date: '2026-12-30',
+      note,
+      source: 'manual' as const,
+      createdAt: 1,
+      updatedAt: 1
+    });
+
+    // 2. ASCII 边界：数字串中的 711 不误命中 7-11；独立 711 / 7-11 正常命中
+    expect(inferMerchantFromTransaction(makeTx('订单号 20260711'), categories, accounts)).not.toBe('7-11');
+    expect(inferMerchantFromTransaction(makeTx('711买水'), categories, accounts)).toBe('7-11');
+    expect(inferMerchantFromTransaction(makeTx('7-11便利店'), categories, accounts)).toBe('7-11');
+
+    // 3. 短词误命中防护：「全家桶」「带全家吃饭」不误归便利店「全家」，精确「全家」与「全家便利店」正常命中
+    expect(inferMerchantFromTransaction(makeTx('买了个全家桶', 'cat_s_fun_dining'), categories, accounts)).not.toBe('全家');
+    expect(inferMerchantFromTransaction(makeTx('带全家吃饭', 'cat_s_fun_dining'), categories, accounts)).not.toBe('全家');
+    expect(inferMerchantFromTransaction(makeTx('全家便利店买水'), categories, accounts)).toBe('全家');
+    expect(normalizeMerchantName('全家')).toBe('全家');
+    expect(normalizeMerchantName('全家(五道口店)')).toBe('全家');
+  });
 });

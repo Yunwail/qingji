@@ -629,14 +629,40 @@ describe('Ledger + Debt + Stats financial invariants (fake-indexeddb)', () => {
     await testDb.drinkLogs.update(drink.id, { linkedTransactionId: exp1.id });
 
     const delRes = await batchDeleteTransactions(
-      [exp1.id, inc1.id, debt.transactionId!, reimbExp.id, reimbRefund.id],
+      [exp1.id, inc1.id, adj1.id, debt.transactionId!, reimbExp.id, reimbRefund.id],
       testDb
     );
-    expect(delRes).toEqual({ deletedCount: 2, skippedCount: 3, unlinkedCount: 1 });
+    expect(delRes).toEqual({ deletedCount: 2, skippedCount: 4, unlinkedCount: 1 });
     expect(await testDb.transactions.get(exp1.id)).toBeUndefined();
+    expect(await testDb.transactions.get(adj1.id)).toBeDefined();
+    expect(await testDb.ledgerEntries.where('transactionId').equals(adj1.id).count()).toBe(1);
+    expect(await getAccountCurrentBalance('acc_alipay', testDb)).toBe(2000); // 10000(校准) - 8000(待报销)
     expect(await testDb.transactions.get(reimbExp.id)).toBeDefined();
     expect(await testDb.transactions.get(reimbRefund.id)).toBeDefined();
     expect(await testDb.transactions.get(debt.transactionId!)).toBeDefined();
     expect((await testDb.drinkLogs.get(drink.id))?.linkedTransactionId).toBeUndefined();
+  });
+
+  it('batchDeleteTransactions skips balance calibration and keeps account balance intact', async () => {
+    const adj = (await calibrateAccountBalance('acc_wechat', 50000, '2026-12-25', '期初校准', testDb))!;
+    const exp = await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 3500,
+        categoryId: 'cat_s_daily_meals',
+        accountId: 'acc_wechat',
+        date: '2026-12-25',
+        note: '晚饭'
+      },
+      testDb
+    );
+    expect(await getAccountCurrentBalance('acc_wechat', testDb)).toBe(46500);
+
+    const res = await batchDeleteTransactions([exp.id, adj.id], testDb);
+    expect(res).toEqual({ deletedCount: 1, skippedCount: 1, unlinkedCount: 0 });
+    expect(await testDb.transactions.get(exp.id)).toBeUndefined();
+    expect(await testDb.transactions.get(adj.id)).toBeDefined();
+    expect(await testDb.ledgerEntries.where('transactionId').equals(adj.id).count()).toBe(1);
+    expect(await getAccountCurrentBalance('acc_wechat', testDb)).toBe(50000);
   });
 });

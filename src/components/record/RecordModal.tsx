@@ -29,6 +29,7 @@ interface RecordModalProps {
   editingTx: Transaction | null;
   defaultTab?: RecordTabType;
   defaultCategoryId?: string;
+  defaultAccountId?: string;
   onClose: () => void;
   onOpenAI: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
@@ -40,6 +41,7 @@ export function RecordModal({
   editingTx,
   defaultTab = 'expense',
   defaultCategoryId,
+  defaultAccountId,
   onClose,
   onOpenAI,
   onToast,
@@ -225,13 +227,13 @@ export function RecordModal({
       return;
     }
 
-    // 若指定了快捷分类（例如「+ 记待报销」），直接定位到该分类
-    if (defaultCategoryId) {
+    // 若指定了快捷分类（例如「+ 记待报销」）或预设账户（例如账户操作抽屉「账户间转账」），直接定位
+    if (defaultCategoryId || defaultAccountId) {
       setTab(defaultTab);
       setExpression('');
       setSelectedParentId('');
-      setCategoryId(defaultCategoryId);
-      setAccountId('');
+      setCategoryId(defaultCategoryId ?? '');
+      setAccountId(defaultAccountId ?? '');
       setToAccountId('');
       setDate(getLocalDateString());
       setMerchant('');
@@ -283,7 +285,7 @@ export function RecordModal({
     setNote('');
     setTags([]);
     setTagInput('');
-  }, [isOpen, editingTx, defaultTab, defaultCategoryId]);
+  }, [isOpen, editingTx, defaultTab, defaultCategoryId, defaultAccountId]);
 
   // 切换交易类型或离开奶茶咖啡分类时自动清理关联饮品，避免切回后误同步咖啡因
   useEffect(() => {

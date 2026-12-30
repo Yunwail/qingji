@@ -159,7 +159,7 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
     setName('');
     setCategoryLabel(GEAR_TAGS[0]);
     setPriceStr('');
-    setPurchaseDate(todayStr);
+    setPurchaseDate(getLocalDateString());
     setWarrantyEndDate('');
     setTargetMode('none');
     setTargetDailyStr('');
@@ -245,7 +245,7 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
     setExtraTargetItem(item);
     setExtraTitle('');
     setExtraAmountStr('');
-    setExtraDate(todayStr);
+    setExtraDate(getLocalDateString());
     setExtraSyncTx(false);
   };
 
@@ -274,7 +274,7 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
 
   const openStatusModal = (item: GearItem, nextStatus: GearStatus) => {
     setStatusModalTarget({ item, nextStatus });
-    setStatusDate(todayStr);
+    setStatusDate(getLocalDateString());
     setResaleStr(item.resalePriceCents ? centsToYuanString(item.resalePriceCents) : '');
     setSyncResaleIncome(true);
   };
@@ -296,7 +296,7 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
       const m = computeGearMetrics(done, todayStr);
       if (nextStatus === 'sold') {
         onToast(
-          `已记录出二手回血！最终日均 ${m.costPerDayCents !== null ? formatMoney(m.costPerDayCents) : '-'}/天`,
+          `已记录出二手回血！最终日均 ${m.costPerDayCents !== null ? maskAmount(formatMoney(m.costPerDayCents), hideAmounts) : '-'}/天`,
           'success'
         );
       } else {
@@ -310,10 +310,11 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
 
   const handleQuickLogUse = async (item: GearItem) => {
     try {
-      const updated = await logGearUsage(item.id, { count: 1, date: todayStr });
-      const m = computeGearMetrics(updated, todayStr);
+      const freshToday = getLocalDateString();
+      const updated = await logGearUsage(item.id, { count: 1, date: freshToday });
+      const m = computeGearMetrics(updated, freshToday);
       onToast(
-        `已记录使用第 ${updated.usedCount} 次${m.costPerUseCents !== null ? ` · 当前 ${formatMoney(m.costPerUseCents)}/次` : ''}`,
+        `已记录使用第 ${updated.usedCount} 次${m.costPerUseCents !== null ? ` · 当前 ${maskAmount(formatMoney(m.costPerUseCents), hideAmounts)}/次` : ''}`,
         'success'
       );
     } catch (err) {
@@ -647,8 +648,12 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
 
       {/* ---------- 新增 / 编辑装备抽屉 ---------- */}
       {showForm && (
-        <div className="fixed inset-0 z-[55] bg-black/50 flex items-end sm:items-center justify-center pt-10">
+        <div
+          onClick={() => setShowForm(false)}
+          className="fixed inset-0 z-[55] bg-black/50 flex items-end sm:items-center justify-center pt-10"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleSubmitForm(e)}
             className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[86dvh] overflow-y-auto space-y-3.5"
           >
@@ -694,6 +699,9 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                   onChange={(e) => setCategoryLabel(e.target.value)}
                   className="mt-1 w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
                 >
+                  {!(GEAR_TAGS as readonly string[]).includes(categoryLabel) && categoryLabel && (
+                    <option value={categoryLabel}>{categoryLabel}</option>
+                  )}
                   {GEAR_TAGS.map((t) => (
                     <option key={t} value={t}>{t}</option>
                   ))}
@@ -865,8 +873,12 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
 
       {/* ---------- 追加配件 / 保养 / 维修费用抽屉 ---------- */}
       {extraTargetItem && (
-        <div className="fixed inset-0 z-[55] bg-black/50 flex items-end sm:items-center justify-center pt-10">
+        <div
+          onClick={() => setExtraTargetItem(null)}
+          className="fixed inset-0 z-[55] bg-black/50 flex items-end sm:items-center justify-center pt-10"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleAddExtraCost(e)}
             className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-3.5"
           >
@@ -971,8 +983,14 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
       {detailItem && (() => {
         const m = computeGearMetrics(detailItem, todayStr);
         return (
-          <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10">
-            <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[85dvh] overflow-y-auto space-y-4">
+          <div
+            onClick={() => setDetailId(null)}
+            className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[85dvh] overflow-y-auto space-y-4"
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -1036,9 +1054,19 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                   <div className="text-[10px] text-slate-400">{m.durationLabel}</div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-slate-400">日均成本</div>
-                  <div className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400 tabular-nums mt-0.5">
-                    {m.costPerDayCents !== null ? maskAmount(formatMoney(m.costPerDayCents), hideAmounts) : '-'}
+                  <div className="text-[10px] text-slate-400">
+                    {m.netCostCents <= 0 ? '净收益' : '日均成本'}
+                  </div>
+                  <div
+                    className={`text-sm font-extrabold tabular-nums mt-0.5 ${
+                      m.netCostCents <= 0 ? 'text-emerald-600' : 'text-indigo-600 dark:text-indigo-400'
+                    }`}
+                  >
+                    {m.netCostCents <= 0
+                      ? `倒赚 ${maskAmount(formatMoney(Math.abs(m.netCostCents)), hideAmounts)}`
+                      : m.costPerDayCents !== null
+                        ? maskAmount(formatMoney(m.costPerDayCents), hideAmounts)
+                        : '-'}
                   </div>
                   {m.costPerUseCents !== null && (
                     <div className="text-[10px] text-emerald-600">
@@ -1114,9 +1142,18 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                     <button
                       type="button"
                       onClick={async () => {
-                        await updateGearStatus(detailItem.id, { status: 'active' });
+                        let rollbackResaleTx = false;
+                        if (detailItem.resaleTransactionId) {
+                          rollbackResaleTx = window.confirm(
+                            '该装备此前已同步记入一笔「闲置变现」收入，是否一并撤销该笔收入流水？（点「确定」撤销收入并恢复服役；点「取消」仅恢复服役并保留原收入）'
+                          );
+                        }
+                        await updateGearStatus(detailItem.id, { status: 'active', rollbackResaleTx });
                         setStatusFilter('active');
-                        onToast('已恢复为「服役中」', 'info');
+                        onToast(
+                          rollbackResaleTx ? '已恢复「服役中」并撤销原变现收入' : '已恢复为「服役中」',
+                          'info'
+                        );
                       }}
                       className="py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold flex items-center justify-center gap-1"
                     >
@@ -1173,6 +1210,10 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                           <button
                             type="button"
                             onClick={async () => {
+                              const tip = ec.transactionId
+                                ? `确认删除追加记录「${ec.title}」？（仅删除装备台账记录，不删除消费账单）`
+                                : `确认删除追加记录「${ec.title}」？`;
+                              if (!window.confirm(tip)) return;
                               await removeGearExtraCost(detailItem.id, ec.id);
                               onToast('已移除该条追加记录', 'info');
                             }}
@@ -1198,17 +1239,20 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleQuickLogUse(detailItem)}
-                      className="text-xs font-bold text-indigo-600 dark:text-indigo-400"
-                    >
-                      +1 次
-                    </button>
+                    {detailItem.status === 'active' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickLogUse(detailItem)}
+                        className="text-xs font-bold text-indigo-600 dark:text-indigo-400"
+                      >
+                        +1 次
+                      </button>
+                    )}
                     {detailItem.usageLogs.length > 0 && (
                       <button
                         type="button"
                         onClick={async () => {
+                          if (!window.confirm('确认撤回最近一次使用打卡记录？')) return;
                           await undoLastGearUsage(detailItem.id);
                           onToast('已撤回最近一次打卡', 'info');
                         }}
@@ -1242,8 +1286,12 @@ export function GearSection({ hideAmounts, onToggleHideAmounts, onToast }: GearS
 
       {/* ---------- 出二手 / 闲置 / 退役确认弹窗 ---------- */}
       {statusModalTarget && (
-        <div className="fixed inset-0 z-[55] bg-black/50 flex items-end sm:items-center justify-center pt-10">
+        <div
+          onClick={() => setStatusModalTarget(null)}
+          className="fixed inset-0 z-[55] bg-black/50 flex items-end sm:items-center justify-center pt-10"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleConfirmStatusChange(e)}
             className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-3.5"
           >

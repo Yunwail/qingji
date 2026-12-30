@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Plus, RotateCcw, Trash2, UserRound, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Pencil, Plus, RotateCcw, Trash2, UserRound, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db/database';
 import type { Debt, DebtDirection } from '../../types';
-import { addDebtRepayment, createDebt, deleteDebt, deleteDebtRepayment } from '../../services/debtService';
+import { addDebtRepayment, createDebt, deleteDebt, deleteDebtRepayment, updateDebt } from '../../services/debtService';
 import { daysBetween, getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
@@ -43,16 +43,57 @@ export function DebtSection({
   const [dirFilter, setDirFilter] = useState<'all' | DebtDirection>('all');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [detailDebtId, setDetailDebtId] = useState<string | null>(null);
+  const [editingDebt, setEditingDebt] = useState(false);
+  const [editPerson, setEditPerson] = useState('');
+  const [editDueDate, setEditDueDate] = useState('');
+  const [editNote, setEditNote] = useState('');
 
   useEffect(() => {
     if (selectedDebtIdExternal) {
+      setRepayDate(getLocalDateString());
+      setEditingDebt(false);
       setDetailDebtId(selectedDebtIdExternal);
     }
   }, [selectedDebtIdExternal]);
 
   const closeDetail = () => {
     setDetailDebtId(null);
+    setEditingDebt(false);
     onClearExternalDebt?.();
+  };
+
+  const openCreateModal = () => {
+    setDate(getLocalDateString());
+    setShowCreateModal(true);
+  };
+
+  const openDetailModal = (debtId: string) => {
+    setRepayDate(getLocalDateString());
+    setEditingDebt(false);
+    setDetailDebtId(debtId);
+  };
+
+  const startEditDebt = (debt: Debt) => {
+    setEditPerson(debt.person);
+    setEditDueDate(debt.dueDate ?? '');
+    setEditNote(debt.note);
+    setEditingDebt(true);
+  };
+
+  const handleSaveEditDebt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detailDebt) return;
+    try {
+      await updateDebt(detailDebt.id, {
+        person: editPerson,
+        dueDate: editDueDate || null,
+        note: editNote
+      });
+      setEditingDebt(false);
+      onToast('借贷信息已更新', 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '更新失败', 'error');
+    }
   };
 
   useModalBackHandler(showCreateModal, () => setShowCreateModal(false), 'debt_create');
@@ -159,6 +200,7 @@ export function DebtSection({
   };
 
   const handleUndoRepayment = async (repaymentId: string) => {
+    if (!window.confirm('确认撤销该笔还款记录并回滚账户余额？')) return;
     try {
       await deleteDebtRepayment(repaymentId);
       onToast('已撤销该笔还款并回滚账户余额', 'success');
@@ -201,7 +243,7 @@ export function DebtSection({
           </div>
           <button
             type="button"
-            onClick={() => setShowCreateModal(true)}
+            onClick={openCreateModal}
             className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 shrink-0"
           >
             <Plus className="w-4 h-4" />
@@ -287,7 +329,7 @@ export function DebtSection({
               <button
                 key={debt.id}
                 type="button"
-                onClick={() => setDetailDebtId(debt.id)}
+                onClick={() => openDetailModal(debt.id)}
                 className="w-full text-left bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-100 dark:border-slate-800 shadow-sm active:scale-[0.99] transition space-y-2.5"
               >
                 <div className="flex items-start justify-between gap-2">
@@ -371,8 +413,12 @@ export function DebtSection({
 
       {/* 新建借贷弹窗 */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+        <div
+          onClick={() => setShowCreateModal(false)}
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleCreateDebt(e)}
             className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4 max-h-[90vh] overflow-y-auto"
           >
@@ -507,8 +553,14 @@ export function DebtSection({
 
       {/* 借贷详情与部分还款抽屉 */}
       {detailDebt && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4 max-h-[90vh] overflow-y-auto">
+        <div
+          onClick={closeDetail}
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4 max-h-[90vh] overflow-y-auto"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span
@@ -523,6 +575,14 @@ export function DebtSection({
                 <h3 className="font-bold text-base text-slate-900 dark:text-white">{detailDebt.person}</h3>
               </div>
               <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => (editingDebt ? setEditingDebt(false) : startEditDebt(detailDebt))}
+                  className="p-2 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded-full"
+                  title="编辑借贷信息"
+                >
+                  <Pencil className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleDeleteDebt(detailDebt)}
@@ -559,19 +619,83 @@ export function DebtSection({
               </div>
             </div>
 
-            <div className="text-xs text-slate-500 space-y-1 px-1">
-              <div>发生日期：{detailDebt.date}{detailDebt.dueDate ? ` · 约定还款日：${detailDebt.dueDate}` : ''}</div>
-              <div>
-                初始账户：{detailDebt.accountId ? (accMap.get(detailDebt.accountId)?.name ?? '已删除账户') : '未联动账户余额'}
-              </div>
-              {detailDebt.settledInterestCents > 0 && (
+            {editingDebt ? (
+              <form
+                onSubmit={(e) => void handleSaveEditDebt(e)}
+                className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 p-3.5 space-y-2.5"
+              >
+                <div className="text-xs font-bold text-slate-700 dark:text-slate-200">编辑借贷信息</div>
                 <div>
-                  累计利息：{maskAmount(formatMoney(detailDebt.settledInterestCents), hideAmounts)}（已自动计入
-                  {detailDebt.direction === 'lend' ? '借出利息收入' : '借入利息支出'}）
+                  <label className="text-[11px] text-slate-500">对方姓名 *</label>
+                  <input
+                    required
+                    type="text"
+                    value={editPerson}
+                    onChange={(e) => setEditPerson(e.target.value)}
+                    className="mt-0.5 w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  />
                 </div>
-              )}
-              {detailDebt.note && <div>备注：{detailDebt.note}</div>}
-            </div>
+                <div>
+                  <label className="text-[11px] text-slate-500">约定还款日（留空则清除）</label>
+                  <div className="mt-0.5 flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      value={editDueDate}
+                      onChange={(e) => setEditDueDate(e.target.value)}
+                      className="flex-1 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                    />
+                    {editDueDate && (
+                      <button
+                        type="button"
+                        onClick={() => setEditDueDate('')}
+                        className="px-2.5 py-2 rounded-xl bg-slate-200/70 dark:bg-slate-700 text-xs text-slate-600 dark:text-slate-200"
+                      >
+                        清空
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] text-slate-500">备注</label>
+                  <input
+                    type="text"
+                    value={editNote}
+                    onChange={(e) => setEditNote(e.target.value)}
+                    placeholder="用途或约定说明..."
+                    className="mt-0.5 w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  />
+                </div>
+                <div className="flex gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setEditingDebt(false)}
+                    className="flex-1 py-2 rounded-xl bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold"
+                  >
+                    保存修改
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="text-xs text-slate-500 space-y-1 px-1">
+                <div>发生日期：{detailDebt.date}{detailDebt.dueDate ? ` · 约定还款日：${detailDebt.dueDate}` : ''}</div>
+                <div>
+                  初始账户：{detailDebt.accountId ? (accMap.get(detailDebt.accountId)?.name ?? '已删除账户') : '未联动账户余额'}
+                </div>
+                {detailDebt.settledInterestCents > 0 && (
+                  <div>
+                    累计利息：{maskAmount(formatMoney(detailDebt.settledInterestCents), hideAmounts)}（已自动计入
+                    {detailDebt.direction === 'lend' ? '借出利息收入' : '借入利息支出'}）
+                  </div>
+                )}
+                {detailDebt.note && <div>备注：{detailDebt.note}</div>}
+              </div>
+            )}
 
             {/* 登记新还款表单 */}
             {detailDebt.status === 'active' && (
@@ -691,8 +815,10 @@ export function DebtSection({
                   >
                     <div>
                       <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                        本金 {formatMoney(rep.principalCents)}
-                        {rep.interestCents > 0 ? ` + 利息 ${formatMoney(rep.interestCents)}` : ''}
+                        本金 {maskAmount(formatMoney(rep.principalCents), hideAmounts)}
+                        {rep.interestCents > 0
+                          ? ` + 利息 ${maskAmount(formatMoney(rep.interestCents), hideAmounts)}`
+                          : ''}
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
                         {rep.date} · {rep.accountId ? (accMap.get(rep.accountId)?.name ?? '账户') : '未联动账户'}

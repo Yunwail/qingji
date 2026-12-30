@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Archive, ArrowRightLeft, ChevronDown, ChevronRight, ChevronUp, Plus, Settings, Sliders, X } from 'lucide-react';
+import { Archive, ArrowRightLeft, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Settings, Sliders, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../db/database';
 import type { Account, AccountSubType, AccountType, Transaction } from '../types';
@@ -32,7 +32,7 @@ interface AssetsPageProps {
   onClearHighlightedReimburseTx?: () => void;
   externalItemsSubView?: 'gear' | 'consumables' | 'wishlist' | null;
   onClearExternalItemsSubView?: () => void;
-  onOpenTransfer: () => void;
+  onOpenTransfer: (fromAccountId?: string) => void;
   onQuickAddReimburse: () => void;
   onOpenInvoiceCenter: (options?: {
     tab?: 'invoices' | 'headers';
@@ -74,10 +74,14 @@ export function AssetsPage({
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const ledgerEntries = useLiveQuery(() => db.ledgerEntries.toArray(), []) ?? [];
   const debts = useLiveQuery(() => db.debts.toArray(), []) ?? [];
-  const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
-  const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
-  const gearItems = useLiveQuery(() => db.gearItems.toArray(), []) ?? [];
-  const wishlistItems = useLiveQuery(() => db.wishlistItems.toArray(), []) ?? [];
+  const pendingReimburseCount =
+    useLiveQuery(() => db.transactions.filter(isPendingReimbursement).count(), []) ?? 0;
+  const activeGearCount =
+    useLiveQuery(() => db.gearItems.where('status').equals('active').count(), []) ?? 0;
+  const inUseConsumableCount =
+    useLiveQuery(() => db.consumables.where('status').equals('in_use').count(), []) ?? 0;
+  const coolingWishlistCount =
+    useLiveQuery(() => db.wishlistItems.where('status').equals('cooling').count(), []) ?? 0;
   const prefs = useLiveQuery(() => getPreferences(), []);
 
   const [itemsSubView, setItemsSubView] = useState<'gear' | 'consumables' | 'wishlist'>('gear');
@@ -91,10 +95,6 @@ export function AssetsPage({
 
   const includeDebts = prefs?.includeDebtsInNetWorth ?? true;
   const activeDebtCount = debts.filter((d) => d.status === 'active').length;
-  const pendingReimburseCount = transactions.filter(isPendingReimbursement).length;
-  const activeGearCount = gearItems.filter((g) => g.status === 'active').length;
-  const inUseConsumableCount = consumables.filter((c) => c.status === 'in_use').length;
-  const coolingWishlistCount = wishlistItems.filter((w) => w.status === 'cooling').length;
   const totalActiveItemsCount = activeGearCount + inUseConsumableCount + coolingWishlistCount;
 
   const netWorth = useMemo(
@@ -108,10 +108,12 @@ export function AssetsPage({
   const [showArchived, setShowArchived] = useState(false);
   const [showCreateAcc, setShowCreateAcc] = useState(false);
   const [actionAccount, setActionAccount] = useState<Account | null>(null);
+  const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [calibratingAcc, setCalibratingAcc] = useState<Account | null>(null);
 
   useModalBackHandler(showCreateAcc, () => setShowCreateAcc(false), 'acc_create');
   useModalBackHandler(Boolean(actionAccount), () => setActionAccount(null), 'acc_action');
+  useModalBackHandler(Boolean(editingAccount), () => setEditingAccount(null), 'acc_edit');
   useModalBackHandler(Boolean(calibratingAcc), () => setCalibratingAcc(null), 'acc_calibrate');
 
   // 新建账户表单
@@ -120,6 +122,10 @@ export function AssetsPage({
   const [accInitStr, setAccInitStr] = useState('');
   const [accIsOverpay, setAccIsOverpay] = useState(false);
   const [accIncludeNetWorth, setAccIncludeNetWorth] = useState(true);
+
+  // 编辑账户表单
+  const [editAccName, setEditAccName] = useState('');
+  const [editAccIncludeNetWorth, setEditAccIncludeNetWorth] = useState(true);
 
   // 校准余额表单
   const [calibValueStr, setCalibValueStr] = useState('');
@@ -187,11 +193,39 @@ export function AssetsPage({
     }
   };
 
+  const openEditAccount = (acc: Account) => {
+    setEditAccName(acc.name);
+    setEditAccIncludeNetWorth(acc.includeInNetWorth);
+    setEditingAccount(acc);
+  };
+
+  const handleEditAccountSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAccount) return;
+    try {
+      await updateAccount(editingAccount.id, {
+        name: editAccName,
+        includeInNetWorth: editAccIncludeNetWorth
+      });
+      onToast('账户信息已更新', 'success');
+      setEditingAccount(null);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '更新失败', 'error');
+    }
+  };
+
   const toggleArchiveAccount = async (acc: Account) => {
     const next = !acc.isArchived;
     if (next && activeAccounts.length <= 1) {
       onToast('至少需要保留一个启用账户', 'error');
       return;
+    }
+    const bal = netWorth.accountBalances.get(acc.id) ?? acc.initialBalanceCents;
+    if (next && bal !== 0 && acc.includeInNetWorth) {
+      const confirmed = window.confirm(
+        `账户「${acc.name}」当前仍有非零余额 ${maskAmount(formatMoney(bal), hideAmounts)}，归档后仍会计入净资产统计，确认归档吗？`
+      );
+      if (!confirmed) return;
     }
     await updateAccount(acc.id, { isArchived: next });
     onToast(next ? `已归档「${acc.name}」（历史流水完好保留）` : `已恢复「${acc.name}」`, 'info');
@@ -372,7 +406,7 @@ export function AssetsPage({
               <div className="flex gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={onOpenTransfer}
+                  onClick={() => onOpenTransfer()}
                   className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1"
                 >
                   <ArrowRightLeft className="w-3.5 h-3.5" />
@@ -606,8 +640,21 @@ export function AssetsPage({
                 <button
                   type="button"
                   onClick={() => {
+                    const target = actionAccount;
                     setActionAccount(null);
-                    onOpenTransfer();
+                    openEditAccount(target);
+                  }}
+                  className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-bold flex items-center gap-2.5 active:scale-[0.99] transition"
+                >
+                  <Pencil className="w-4 h-4 text-sky-500" />
+                  编辑账户（名称 / 净资产计入）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fromId = actionAccount.id;
+                    setActionAccount(null);
+                    onOpenTransfer(fromId);
                   }}
                   className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-bold flex items-center gap-2.5 active:scale-[0.99] transition"
                 >
@@ -632,10 +679,65 @@ export function AssetsPage({
         );
       })()}
 
+      {/* 编辑账户弹窗 */}
+      {editingAccount && (
+        <div
+          onClick={() => setEditingAccount(null)}
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => void handleEditAccountSubmit(e)}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">编辑账户</h3>
+              <button type="button" onClick={() => setEditingAccount(null)} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs text-slate-500">账户名称</label>
+                <input
+                  required
+                  type="text"
+                  value={editAccName}
+                  onChange={(e) => setEditAccName(e.target.value)}
+                  className="mt-1 w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-none"
+                />
+              </div>
+
+              <label className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs cursor-pointer">
+                <span>计入总净资产统计</span>
+                <input
+                  type="checkbox"
+                  checked={editAccIncludeNetWorth}
+                  onChange={(e) => setEditAccIncludeNetWorth(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-bold"
+            >
+              保存修改
+            </button>
+          </form>
+        </div>
+      )}
+
       {/* 新建账户弹窗 */}
       {showCreateAcc && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+        <div
+          onClick={() => setShowCreateAcc(false)}
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleCreateAccount(e)}
             className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4"
           >
@@ -734,8 +836,12 @@ export function AssetsPage({
 
       {/* 余额校准弹窗 */}
       {calibratingAcc && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+        <div
+          onClick={() => setCalibratingAcc(null)}
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleCalibrateSubmit(e)}
             className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4"
           >
@@ -747,7 +853,7 @@ export function AssetsPage({
             </div>
 
             <div className="text-xs text-slate-500">
-              当前账面余额：{formatMoney(netWorth.accountBalances.get(calibratingAcc.id) ?? 0)}
+              当前账面余额：{maskAmount(formatMoney(netWorth.accountBalances.get(calibratingAcc.id) ?? calibratingAcc.initialBalanceCents), hideAmounts)}
               （校准将生成独立调整流水，不改写历史交易、不计入日常消费）
             </div>
 

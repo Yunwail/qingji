@@ -73,10 +73,12 @@ export function computeConsumableMetrics(
 ): ConsumableMetrics {
   let usedDays = 0;
   if (item.status === 'in_use' && item.openedDate && isValidDateString(item.openedDate)) {
-    usedDays = Math.max(1, daysBetween(item.openedDate, todayStr) + 1);
+    const diff = daysBetween(item.openedDate, todayStr);
+    usedDays = diff < 0 ? 0 : diff + 1;
   } else if (item.status === 'finished' && item.openedDate && isValidDateString(item.openedDate)) {
     const endDate = item.finishedDate && isValidDateString(item.finishedDate) ? item.finishedDate : todayStr;
-    usedDays = Math.max(1, daysBetween(item.openedDate, endDate) + 1);
+    const diff = daysBetween(item.openedDate, endDate);
+    usedDays = diff < 0 ? 0 : diff + 1;
   }
 
   const costPerDayCents = usedDays > 0 ? Math.round(item.totalAmountCents / usedDays) : null;
@@ -254,59 +256,65 @@ export async function createConsumable(
     ? (input.openedDate && isValidDateString(input.openedDate) ? input.openedDate : input.purchaseDate)
     : undefined;
 
-  let transactionId: string | undefined = input.existingTransactionId;
-  if (!transactionId && input.syncTransaction) {
-    if (!input.accountId || !input.expenseCategoryId) {
-      throw new Error('勾选同步记账时请选择付款账户与支出分类');
-    }
-    const tx = await createTransaction(
-      {
-        type: 'expense',
-        amountCents: input.totalAmountCents,
-        categoryId: input.expenseCategoryId,
-        accountId: input.accountId,
-        date: input.purchaseDate,
-        time: getLocalTimeString(),
-        note: `消耗品 · ${name}`,
-        source: 'manual'
-      },
-      targetDb
-    );
-    transactionId = tx.id;
-  }
-
   const now = Date.now();
-  const catLabel = input.categoryLabel.trim() || '生活日用';
-  const defaultHealthCat =
-    catLabel === '维生素补剂' || catLabel === '药品医疗' || catLabel === '营养补剂';
-  const syncToHealth =
-    input.syncToHealth !== undefined ? input.syncToHealth : defaultHealthCat;
-  const item: ConsumableItem = {
-    id: generateId('cons'),
-    name,
-    categoryLabel: catLabel,
-    totalAmountCents: input.totalAmountCents,
-    trackingMode: input.trackingMode,
-    status,
-    purchaseDate: input.purchaseDate,
-    openedDate,
-    expiryDate: input.expiryDate || undefined,
-    totalUnits: input.totalUnits && input.totalUnits > 0 ? Math.floor(input.totalUnits) : undefined,
-    remainingPercent: 100,
-    habitUsesPerWeek: input.habitUsesPerWeek && input.habitUsesPerWeek > 0 ? input.habitUsesPerWeek : undefined,
-    usedCount: 0,
-    usageLogs: [],
-    syncToHealth: syncToHealth || undefined,
-    healthPlan: syncToHealth ? input.healthPlan : undefined,
-    caffeineSync: input.caffeineSync?.enabled ? input.caffeineSync : undefined,
-    transactionId,
-    note: (input.note ?? '').trim(),
-    createdAt: now,
-    updatedAt: now
-  };
+  return targetDb.transaction(
+    'rw',
+    [targetDb.accounts, targetDb.categories, targetDb.transactions, targetDb.ledgerEntries, targetDb.consumables],
+    async () => {
+      let transactionId: string | undefined = input.existingTransactionId;
+      if (!transactionId && input.syncTransaction) {
+        if (!input.accountId || !input.expenseCategoryId) {
+          throw new Error('勾选同步记账时请选择付款账户与支出分类');
+        }
+        const tx = await createTransaction(
+          {
+            type: 'expense',
+            amountCents: input.totalAmountCents,
+            categoryId: input.expenseCategoryId,
+            accountId: input.accountId,
+            date: input.purchaseDate,
+            time: getLocalTimeString(),
+            note: `消耗品 · ${name}`,
+            source: 'manual'
+          },
+          targetDb
+        );
+        transactionId = tx.id;
+      }
 
-  await targetDb.consumables.add(item);
-  return item;
+      const catLabel = input.categoryLabel.trim() || '生活日用';
+      const defaultHealthCat =
+        catLabel === '维生素补剂' || catLabel === '药品医疗' || catLabel === '营养补剂';
+      const syncToHealth =
+        input.syncToHealth !== undefined ? input.syncToHealth : defaultHealthCat;
+      const item: ConsumableItem = {
+        id: generateId('cons'),
+        name,
+        categoryLabel: catLabel,
+        totalAmountCents: input.totalAmountCents,
+        trackingMode: input.trackingMode,
+        status,
+        purchaseDate: input.purchaseDate,
+        openedDate,
+        expiryDate: input.expiryDate || undefined,
+        totalUnits: input.totalUnits && input.totalUnits > 0 ? Math.floor(input.totalUnits) : undefined,
+        remainingPercent: 100,
+        habitUsesPerWeek: input.habitUsesPerWeek && input.habitUsesPerWeek > 0 ? input.habitUsesPerWeek : undefined,
+        usedCount: 0,
+        usageLogs: [],
+        syncToHealth: syncToHealth || undefined,
+        healthPlan: syncToHealth ? input.healthPlan : undefined,
+        caffeineSync: input.caffeineSync?.enabled ? input.caffeineSync : undefined,
+        transactionId,
+        note: (input.note ?? '').trim(),
+        createdAt: now,
+        updatedAt: now
+      };
+
+      await targetDb.consumables.add(item);
+      return item;
+    }
+  );
 }
 
 export async function updateConsumable(
@@ -322,30 +330,51 @@ export async function updateConsumable(
   const existing = await targetDb.consumables.get(id);
   if (!existing) throw new Error('消耗品记录不存在');
 
+  if (patch.purchaseDate !== undefined && !isValidDateString(patch.purchaseDate)) {
+    throw new Error(`购买日期格式无效: ${patch.purchaseDate}`);
+  }
+  if (patch.openedDate && !isValidDateString(patch.openedDate)) {
+    throw new Error(`开启日期格式无效: ${patch.openedDate}`);
+  }
+  if (patch.finishedDate && !isValidDateString(patch.finishedDate)) {
+    throw new Error(`耗尽日期格式无效: ${patch.finishedDate}`);
+  }
   if (patch.expiryDate && !isValidDateString(patch.expiryDate)) {
     throw new Error(`过期日期格式无效: ${patch.expiryDate}`);
   }
+
+  const nextTotalUnits =
+    'totalUnits' in patch
+      ? (patch.totalUnits && patch.totalUnits > 0 ? Math.floor(patch.totalUnits) : undefined)
+      : existing.totalUnits;
+  const nextSyncToHealth = patch.syncToHealth !== undefined ? patch.syncToHealth : existing.syncToHealth;
+  const nextRemainingPercent =
+    'totalUnits' in patch && existing.status === 'in_use' && nextTotalUnits && nextTotalUnits > 0
+      ? Math.max(0, Math.min(100, Math.round(((nextTotalUnits - existing.usedCount) / nextTotalUnits) * 100)))
+      : patch.remainingPercent !== undefined
+        ? patch.remainingPercent
+        : existing.remainingPercent;
 
   const next: ConsumableItem = {
     ...existing,
     ...patch,
     name: patch.name !== undefined ? patch.name.trim() : existing.name,
     expiryDate: patch.expiryDate !== undefined ? (patch.expiryDate || undefined) : existing.expiryDate,
-    totalUnits:
-      'totalUnits' in patch
-        ? (patch.totalUnits && patch.totalUnits > 0 ? Math.floor(patch.totalUnits) : undefined)
-        : existing.totalUnits,
+    totalUnits: nextTotalUnits,
+    remainingPercent: nextRemainingPercent,
     habitUsesPerWeek:
       'habitUsesPerWeek' in patch
         ? (patch.habitUsesPerWeek && patch.habitUsesPerWeek > 0 ? patch.habitUsesPerWeek : undefined)
         : existing.habitUsesPerWeek,
+    syncToHealth: nextSyncToHealth || undefined,
+    healthPlan: nextSyncToHealth ? (patch.healthPlan !== undefined ? patch.healthPlan : existing.healthPlan) : undefined,
     note: patch.note !== undefined ? patch.note.trim() : existing.note,
     updatedAt: Date.now()
   };
 
   if (!next.name) throw new Error('物品名称不能为空');
-  if (!Number.isSafeInteger(next.totalAmountCents) || next.totalAmountCents <= 0) {
-    throw new Error('总金额必须大于 0');
+  if (!Number.isSafeInteger(next.totalAmountCents) || next.totalAmountCents <= 0 || next.totalAmountCents > MAX_AMOUNT_CENTS) {
+    throw new Error('总金额必须大于 0 且在安全范围内');
   }
   await targetDb.consumables.put(next);
   return next;
@@ -384,67 +413,72 @@ export async function logConsumableUsage(
   if (!isValidDateString(date)) throw new Error('打卡日期无效');
   if (!Number.isInteger(count) || count <= 0) throw new Error('使用次数必须为正整数');
 
-  const existing = await targetDb.consumables.get(id);
-  if (!existing) throw new Error('消耗品记录不存在');
+  return targetDb.transaction('rw', [targetDb.consumables, targetDb.drinkLogs], async () => {
+    const existing = await targetDb.consumables.get(id);
+    if (!existing) throw new Error('消耗品记录不存在');
+    if (existing.status === 'finished') {
+      throw new Error('该消耗品已耗尽，请先恢复使用后再打卡');
+    }
 
-  let linkedDrinkLogId: string | undefined;
-  let syncedCaffeineMg = 0;
+    let linkedDrinkLogId: string | undefined;
+    let syncedCaffeineMg = 0;
 
-  if (existing.caffeineSync?.enabled && existing.caffeineSync.caffeineMgPerUse >= 0) {
-    syncedCaffeineMg = Math.round(existing.caffeineSync.caffeineMgPerUse * count);
-    const syncedVolumeMl = Math.round((existing.caffeineSync.volumeMlPerUse || 250) * count);
-    const perUseSugarG = Math.max(0, Number(existing.caffeineSync.sugarG ?? 0) || 0);
-    const syncedSugarG = Math.round(perUseSugarG * count * 10) / 10;
-    const drinkLog = await createDrinkLog(
-      {
-        name: count > 1 ? `${existing.name} ×${count}` : existing.name,
-        category: existing.caffeineSync.drinkCategory || 'coffee',
-        date,
-        time,
-        caffeineMg: syncedCaffeineMg,
-        volumeMl: syncedVolumeMl,
-        priceCents: 0, // 整盒购买价已在消耗品/账单记录，此处不重复记支出
-        healthTier: existing.caffeineSync.healthTier ?? 'clean',
-        sugarG: syncedSugarG,
-        syncToLedger: false,
-        linkedConsumableId: existing.id,
-        note: options.note?.trim() ? `${options.note.trim()} · 来自消耗品` : '来自消耗品打卡'
-      },
-      targetDb
-    );
-    linkedDrinkLogId = drinkLog.id;
-  }
+    if (existing.caffeineSync?.enabled && existing.caffeineSync.caffeineMgPerUse >= 0) {
+      syncedCaffeineMg = Math.round(existing.caffeineSync.caffeineMgPerUse * count);
+      const syncedVolumeMl = Math.round((existing.caffeineSync.volumeMlPerUse || 250) * count);
+      const perUseSugarG = Math.max(0, Number(existing.caffeineSync.sugarG ?? 0) || 0);
+      const syncedSugarG = Math.round(perUseSugarG * count * 10) / 10;
+      const drinkLog = await createDrinkLog(
+        {
+          name: count > 1 ? `${existing.name} ×${count}` : existing.name,
+          category: existing.caffeineSync.drinkCategory || 'coffee',
+          date,
+          time,
+          caffeineMg: syncedCaffeineMg,
+          volumeMl: syncedVolumeMl,
+          priceCents: 0, // 整盒购买价已在消耗品/账单记录，此处不重复记支出
+          healthTier: existing.caffeineSync.healthTier ?? 'clean',
+          sugarG: syncedSugarG,
+          syncToLedger: false,
+          linkedConsumableId: existing.id,
+          note: options.note?.trim() ? `${options.note.trim()} · 来自消耗品` : '来自消耗品打卡'
+        },
+        targetDb
+      );
+      linkedDrinkLogId = drinkLog.id;
+    }
 
-  const log: ConsumableUsageLog = {
-    id: generateId('ulog'),
-    date,
-    time,
-    slot: options.slot,
-    count,
-    linkedDrinkLogId,
-    note: options.note?.trim() || undefined,
-    createdAt: Date.now()
-  };
+    const log: ConsumableUsageLog = {
+      id: generateId('ulog'),
+      date,
+      time,
+      slot: options.slot,
+      count,
+      linkedDrinkLogId,
+      note: options.note?.trim() || undefined,
+      createdAt: Date.now()
+    };
 
-  const nextLogs = [log, ...existing.usageLogs];
-  const nextCount = existing.usedCount + count;
-  const nextRemainingPercent =
-    existing.totalUnits && existing.totalUnits > 0
-      ? Math.max(0, Math.min(100, Math.round(((existing.totalUnits - nextCount) / existing.totalUnits) * 100)))
-      : existing.remainingPercent;
-  const next: ConsumableItem = {
-    ...existing,
-    status: existing.status === 'unopened' ? 'in_use' : existing.status,
-    openedDate: existing.openedDate ?? date,
-    usedCount: nextCount,
-    remainingPercent: nextRemainingPercent,
-    usageLogs: nextLogs,
-    updatedAt: Date.now()
-  };
-  await targetDb.consumables.put(next);
+    const nextLogs = [log, ...existing.usageLogs];
+    const nextCount = existing.usedCount + count;
+    const nextRemainingPercent =
+      existing.totalUnits && existing.totalUnits > 0
+        ? Math.max(0, Math.min(100, Math.round(((existing.totalUnits - nextCount) / existing.totalUnits) * 100)))
+        : existing.remainingPercent;
+    const next: ConsumableItem = {
+      ...existing,
+      status: existing.status === 'unopened' ? 'in_use' : existing.status,
+      openedDate: existing.openedDate ?? date,
+      usedCount: nextCount,
+      remainingPercent: nextRemainingPercent,
+      usageLogs: nextLogs,
+      updatedAt: Date.now()
+    };
+    await targetDb.consumables.put(next);
 
-  const reachedTotalUnits = Boolean(next.totalUnits && next.usedCount >= next.totalUnits);
-  return { item: next, reachedTotalUnits, syncedCaffeineMg };
+    const reachedTotalUnits = Boolean(next.totalUnits && next.usedCount >= next.totalUnits);
+    return { item: next, reachedTotalUnits, syncedCaffeineMg };
+  });
 }
 
 /** 精准删除指定某一条使用/打卡记录，准确回退 usedCount、余量并联动清理咖啡因记录 */
@@ -453,32 +487,36 @@ export async function deleteConsumableUsageLog(
   logId: string,
   targetDb: QingJiDB = db
 ): Promise<ConsumableItem> {
-  const existing = await targetDb.consumables.get(id);
-  if (!existing) throw new Error('消耗品记录不存在');
+  return targetDb.transaction('rw', [targetDb.consumables, targetDb.drinkLogs], async () => {
+    const existing = await targetDb.consumables.get(id);
+    if (!existing) throw new Error('消耗品记录不存在');
 
-  const target = existing.usageLogs.find((l) => l.id === logId);
-  if (!target) return existing;
+    const target = existing.usageLogs.find((l) => l.id === logId);
+    if (!target) return existing;
 
-  if (target.linkedDrinkLogId) {
-    await deleteDrinkLog(target.linkedDrinkLogId, targetDb);
-  }
+    if (target.linkedDrinkLogId) {
+      await deleteDrinkLog(target.linkedDrinkLogId, targetDb);
+    }
 
-  const nextLogs = existing.usageLogs.filter((l) => l.id !== logId);
-  const nextCount = Math.max(0, existing.usedCount - target.count);
-  const nextRemainingPercent =
-    existing.totalUnits && existing.totalUnits > 0
-      ? Math.max(0, Math.min(100, Math.round(((existing.totalUnits - nextCount) / existing.totalUnits) * 100)))
-      : existing.remainingPercent;
+    const nextLogs = existing.usageLogs.filter((l) => l.id !== logId);
+    const nextCount = Math.max(0, existing.usedCount - target.count);
+    const nextRemainingPercent =
+      existing.status === 'finished'
+        ? 0
+        : existing.totalUnits && existing.totalUnits > 0
+          ? Math.max(0, Math.min(100, Math.round(((existing.totalUnits - nextCount) / existing.totalUnits) * 100)))
+          : existing.remainingPercent;
 
-  const next: ConsumableItem = {
-    ...existing,
-    usedCount: nextCount,
-    remainingPercent: nextRemainingPercent,
-    usageLogs: nextLogs,
-    updatedAt: Date.now()
-  };
-  await targetDb.consumables.put(next);
-  return next;
+    const next: ConsumableItem = {
+      ...existing,
+      usedCount: nextCount,
+      remainingPercent: nextRemainingPercent,
+      usageLogs: nextLogs,
+      updatedAt: Date.now()
+    };
+    await targetDb.consumables.put(next);
+    return next;
+  });
 }
 
 /** 撤回最近一次打卡记录（若该次同步生成了咖啡因记录，自动联动删除） */
@@ -549,12 +587,19 @@ export async function reopenConsumable(
   const existing = await targetDb.consumables.get(id);
   if (!existing) throw new Error('消耗品记录不存在');
 
+  const nextRemainingPercent =
+    existing.totalUnits && existing.totalUnits > 0
+      ? Math.max(0, Math.min(100, Math.round(((existing.totalUnits - existing.usedCount) / existing.totalUnits) * 100)))
+      : existing.remainingPercent === 0
+        ? 10
+        : existing.remainingPercent;
+
   const next: ConsumableItem = {
     ...existing,
     status: 'in_use',
     openedDate: existing.openedDate ?? existing.purchaseDate,
     finishedDate: undefined,
-    remainingPercent: existing.remainingPercent === 0 ? 10 : existing.remainingPercent,
+    remainingPercent: nextRemainingPercent,
     updatedAt: Date.now()
   };
   await targetDb.consumables.put(next);
@@ -562,5 +607,15 @@ export async function reopenConsumable(
 }
 
 export async function deleteConsumable(id: string, targetDb: QingJiDB = db): Promise<void> {
-  await targetDb.consumables.delete(id);
+  await targetDb.transaction('rw', [targetDb.consumables, targetDb.drinkLogs], async () => {
+    const existing = await targetDb.consumables.get(id);
+    if (existing) {
+      for (const log of existing.usageLogs) {
+        if (log.linkedDrinkLogId) {
+          await deleteDrinkLog(log.linkedDrinkLogId, targetDb);
+        }
+      }
+    }
+    await targetDb.consumables.delete(id);
+  });
 }

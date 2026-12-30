@@ -70,6 +70,9 @@ export async function createDebt(
   if (input.dueDate && !isValidDateString(input.dueDate)) {
     throw new Error(`约定还款日期格式无效: ${input.dueDate}`);
   }
+  if (input.dueDate && input.dueDate < input.date) {
+    throw new Error('约定还款日期不能早于发生日期');
+  }
 
   const now = Date.now();
   return targetDb.transaction(
@@ -171,6 +174,9 @@ export async function addDebtRepayment(
       if (!debt) {
         throw new Error('借贷记录不存在');
       }
+      if (input.date < debt.date) {
+        throw new Error('还款日期不能早于借贷发生日期');
+      }
 
       const existingRepayments = await targetDb.debtRepayments.where('debtId').equals(debt.id).toArray();
       const alreadySettledPrincipal = existingRepayments.reduce((sum, r) => sum + r.principalCents, 0);
@@ -243,6 +249,55 @@ export async function addDebtRepayment(
       return { debt: updatedDebt, repayment, transaction: tx };
     }
   );
+}
+
+export interface UpdateDebtPatch {
+  person?: string;
+  dueDate?: string | null;
+  note?: string;
+}
+
+/** 更新借贷元信息（对方姓名、约定还款日期、备注），不改动已有本金与流水 */
+export async function updateDebt(
+  debtId: string,
+  patch: UpdateDebtPatch,
+  targetDb: QingJiDB = db
+): Promise<Debt> {
+  const existing = await targetDb.debts.get(debtId);
+  if (!existing) {
+    throw new Error('借贷记录不存在');
+  }
+
+  const nextPerson = patch.person !== undefined ? patch.person.trim() : existing.person;
+  if (!nextPerson) {
+    throw new Error('请填写借贷对方姓名');
+  }
+
+  let nextDueDate = existing.dueDate;
+  if (patch.dueDate !== undefined) {
+    const cleaned = patch.dueDate ? patch.dueDate.trim() : '';
+    if (!cleaned) {
+      nextDueDate = undefined;
+    } else {
+      if (!isValidDateString(cleaned)) {
+        throw new Error(`约定还款日期格式无效: ${cleaned}`);
+      }
+      if (cleaned < existing.date) {
+        throw new Error('约定还款日期不能早于发生日期');
+      }
+      nextDueDate = cleaned;
+    }
+  }
+
+  const updated: Debt = {
+    ...existing,
+    person: nextPerson,
+    dueDate: nextDueDate,
+    note: patch.note !== undefined ? patch.note.trim() : existing.note,
+    updatedAt: Date.now()
+  };
+  await targetDb.debts.put(updated);
+  return updated;
 }
 
 /** 撤销单笔还款：原子回滚关联 Transaction 与 LedgerEntry，重算本息并在未结清时退回 active */

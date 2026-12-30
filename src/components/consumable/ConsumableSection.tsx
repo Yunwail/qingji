@@ -162,6 +162,7 @@ export function ConsumableSection({
   }, [items, statusTab, tagFilter, todayStr]);
 
   const openCreateForm = (repurchaseFrom?: ConsumableItem) => {
+    const freshToday = getLocalDateString();
     setEditingId(null);
     if (repurchaseFrom) {
       setName(repurchaseFrom.name);
@@ -171,8 +172,8 @@ export function ConsumableSection({
       setTotalUnitsStr(repurchaseFrom.totalUnits ? String(repurchaseFrom.totalUnits) : '');
       setHabitUsesPerWeek(repurchaseFrom.habitUsesPerWeek ?? 0);
       setStartImmediately(true);
-      setPurchaseDate(todayStr);
-      setOpenedDate(todayStr);
+      setPurchaseDate(freshToday);
+      setOpenedDate(freshToday);
       setExpiryDate('');
       setNote(repurchaseFrom.note);
       setSyncTransaction(false);
@@ -197,8 +198,8 @@ export function ConsumableSection({
       setTotalUnitsStr('');
       setHabitUsesPerWeek(0);
       setStartImmediately(true);
-      setPurchaseDate(todayStr);
-      setOpenedDate(todayStr);
+      setPurchaseDate(freshToday);
+      setOpenedDate(freshToday);
       setExpiryDate('');
       setNote('');
       setSyncTransaction(false);
@@ -374,7 +375,7 @@ export function ConsumableSection({
       const m = computeConsumableMetrics(updated, todayStr);
       const caffNote = syncedCaffeineMg > 0 ? ` · 已同步 +${syncedCaffeineMg}mg 咖啡因` : '';
       onToast(
-        `已打卡第 ${updated.usedCount} 次${m.costPerUseCents ? ` · ${formatMoney(m.costPerUseCents)}/次` : ''}${caffNote}`,
+        `已打卡第 ${updated.usedCount} 次${m.costPerUseCents ? ` · ${maskAmount(formatMoney(m.costPerUseCents), hideAmounts)}/次` : ''}${caffNote}`,
         'success'
       );
       if (reachedTotalUnits && updated.status === 'in_use') {
@@ -395,7 +396,7 @@ export function ConsumableSection({
       const done = await finishConsumable(finishingItem.id, finishDateStr);
       const m = computeConsumableMetrics(done, todayStr);
       onToast(
-        `已耗尽！历时 ${m.usedDays} 天，最终日均 ${m.costPerDayCents ? formatMoney(m.costPerDayCents) : '-'}/天`,
+        `已耗尽！历时 ${m.usedDays} 天，最终日均 ${m.costPerDayCents ? maskAmount(formatMoney(m.costPerDayCents), hideAmounts) : '-'}/天`,
         'success'
       );
       setFinishingItem(null);
@@ -787,7 +788,7 @@ export function ConsumableSection({
                           <button
                             type="button"
                             onClick={() => {
-                              setFinishDateStr(todayStr);
+                              setFinishDateStr(getLocalDateString());
                               setFinishingItem(item);
                             }}
                             className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold flex items-center gap-1 active:scale-95"
@@ -826,8 +827,12 @@ export function ConsumableSection({
 
       {/* ---------- 新建 / 编辑消耗品抽屉 ---------- */}
       {showForm && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10">
+        <div
+          onClick={() => setShowForm(false)}
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleSubmitForm(e)}
             className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[85dvh] overflow-y-auto space-y-3.5"
           >
@@ -903,6 +908,9 @@ export function ConsumableSection({
                     }}
                     className="mt-1 w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
                   >
+                    {!(CONSUMABLE_TAGS as readonly string[]).includes(categoryLabel) && categoryLabel && (
+                      <option value={categoryLabel}>{categoryLabel}</option>
+                    )}
                     {CONSUMABLE_TAGS.map((t) => (
                       <option key={t} value={t}>{t}</option>
                     ))}
@@ -910,7 +918,7 @@ export function ConsumableSection({
                 </div>
                 <div>
                   <label className="text-xs text-slate-500">
-                    总份数/总次数{trackingMode === 'usage' ? '（选填）' : '（选填）'}
+                    总份数/总次数（选填）
                   </label>
                   <input
                     type="number"
@@ -1192,201 +1200,6 @@ export function ConsumableSection({
                 </select>
               </div>
 
-              {/* 同步到「健康 → 补剂/家庭药箱」打卡配置 */}
-              <div className="rounded-xl bg-emerald-50/60 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-900/60 p-3 space-y-2.5 text-xs">
-                <label className="flex items-center justify-between cursor-pointer">
-                  <div>
-                    <div className="font-bold text-emerald-800 dark:text-emerald-200">同步到「健康 → 补剂/药箱」</div>
-                    <div className="text-[11px] text-emerald-700/70 dark:text-emerald-300/70">
-                      开启后可在健康页每日打卡、统计依从率并自动扣库存
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={syncToHealth}
-                    onChange={(e) => setSyncToHealth(e.target.checked)}
-                    className="w-4 h-4 accent-emerald-500 shrink-0"
-                  />
-                </label>
-
-                {syncToHealth && (
-                  <div className="space-y-2 pt-1 border-t border-emerald-200/50 dark:border-emerald-900/50">
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <select
-                        value={healthScheduleType}
-                        onChange={(e) => setHealthScheduleType(e.target.value as SupplementScheduleType)}
-                        className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold"
-                      >
-                        <option value="daily">每日打卡</option>
-                        <option value="prn">按需服用</option>
-                      </select>
-                      <select
-                        value={healthTimesPerDay}
-                        disabled={healthScheduleType === 'prn'}
-                        onChange={(e) => setHealthTimesPerDay(Number(e.target.value))}
-                        className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold disabled:opacity-40"
-                      >
-                        <option value={1}>每日 1 次</option>
-                        <option value={2}>每日 2 次</option>
-                        <option value={3}>每日 3 次</option>
-                      </select>
-                      <div className="flex items-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-1.5">
-                        <input
-                          type="number"
-                          min={1}
-                          max={20}
-                          value={healthDosePerTime}
-                          onChange={(e) => setHealthDosePerTime(Math.max(1, Number(e.target.value) || 1))}
-                          className="w-full py-1 bg-transparent text-center text-[11px] font-bold outline-none"
-                        />
-                        <select
-                          value={healthUnitName}
-                          onChange={(e) => setHealthUnitName(e.target.value)}
-                          className="bg-transparent text-[10px] font-bold outline-none"
-                        >
-                          {SUPPLEMENT_UNIT_OPTIONS.map((u) => (
-                            <option key={u} value={u}>{u}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                    {healthScheduleType === 'daily' && (
-                      <div className="flex flex-wrap gap-1">
-                        {SUPPLEMENT_TIME_SLOT_ORDER.map((s) => {
-                          const active = healthTimeSlots.includes(s);
-                          return (
-                            <button
-                              key={s}
-                              type="button"
-                              onClick={() =>
-                                setHealthTimeSlots((prev) => {
-                                  if (s === 'any') return ['any'];
-                                  const cleaned = prev.filter((x) => x !== 'any');
-                                  if (cleaned.includes(s)) {
-                                    const next = cleaned.filter((x) => x !== s);
-                                    return next.length > 0 ? next : ['any'];
-                                  }
-                                  return [...cleaned, s];
-                                })
-                              }
-                              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
-                                active
-                                  ? 'bg-emerald-500 text-white'
-                                  : 'bg-white dark:bg-slate-800 text-slate-500'
-                              }`}
-                            >
-                              {SUPPLEMENT_TIME_SLOT_META[s].shortLabel}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* 速溶 / 浓缩咖啡液 / 茶包：同步咖啡因摄入到健康代谢曲线 */}
-              <div className="rounded-xl bg-amber-50/60 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-900/60 p-3 space-y-2.5 text-xs">
-                <label className="flex items-center justify-between cursor-pointer">
-                  <div>
-                    <div className="font-bold text-amber-900 dark:text-amber-200">
-                      ☕ 同步咖啡因摄入（速溶 / 浓缩液 / 茶包）
-                    </div>
-                    <div className="text-[11px] text-amber-700/75 dark:text-amber-300/75">
-                      开启后每次点「+1 次」自动同步对应咖啡因至健康代谢曲线（0 元不重复记账）
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={caffeineSyncEnabled}
-                    onChange={(e) => setCaffeineSyncEnabled(e.target.checked)}
-                    className="w-4 h-4 accent-amber-500 shrink-0"
-                  />
-                </label>
-
-                {caffeineSyncEnabled && (
-                  <div className="space-y-2 pt-1 border-t border-amber-200/60 dark:border-amber-900/50">
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <div>
-                        <span className="text-[10px] text-slate-400 block mb-0.5">每次咖啡因(mg)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={600}
-                          value={caffeineMgPerUse}
-                          onChange={(e) => setCaffeineMgPerUse(e.target.value)}
-                          className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
-                        />
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 block mb-0.5">冲泡容量(ml)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={1500}
-                          value={caffeineVolPerUse}
-                          onChange={(e) => setCaffeineVolPerUse(e.target.value)}
-                          className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
-                        />
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 block mb-0.5">饮品类型</span>
-                        <select
-                          value={caffeineDrinkCat}
-                          onChange={(e) => setCaffeineDrinkCat(e.target.value as DrinkCategory)}
-                          className="w-full px-1.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold outline-none"
-                        >
-                          <option value="coffee">咖啡</option>
-                          <option value="tea">纯茶</option>
-                          <option value="milk_tea">奶茶</option>
-                          <option value="soda_bottled">碳酸饮料</option>
-                          <option value="energy">功能饮料</option>
-                        </select>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <div>
-                        <span className="text-[10px] text-slate-400 block mb-0.5">控糖健康分级</span>
-                        <div className="grid grid-cols-3 gap-1">
-                          {(
-                            [
-                              { id: 'clean', label: '绿灯', active: 'bg-emerald-500 text-white' },
-                              { id: 'moderate', label: '黄灯', active: 'bg-amber-500 text-white' },
-                              { id: 'unhealthy', label: '红灯', active: 'bg-rose-500 text-white' }
-                            ] as const
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setCaffeineHealthTier(opt.id)}
-                              className={`py-1 rounded-lg text-[11px] font-bold transition ${
-                                caffeineHealthTier === opt.id
-                                  ? opt.active
-                                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 block mb-0.5">每份含糖量(g)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={200}
-                          step="0.5"
-                          value={caffeineSugarG}
-                          onChange={(e) => setCaffeineSugarG(e.target.value)}
-                          className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
               {!editingId && (
                 <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2.5">
                   <label className="flex items-center justify-between text-xs cursor-pointer">
@@ -1453,8 +1266,12 @@ export function ConsumableSection({
 
       {/* ---------- 标记耗尽确认弹窗 ---------- */}
       {finishingItem && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10">
+        <div
+          onClick={() => setFinishingItem(null)}
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleConfirmFinish(e)}
             className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb space-y-4"
           >
@@ -1465,7 +1282,7 @@ export function ConsumableSection({
               </button>
             </div>
             <div className="text-xs text-slate-500">
-              开启日期：{finishingItem.openedDate ?? finishingItem.purchaseDate} · 总金额：{formatMoney(finishingItem.totalAmountCents)}
+              开启日期：{finishingItem.openedDate ?? finishingItem.purchaseDate} · 总金额：{maskAmount(formatMoney(finishingItem.totalAmountCents), hideAmounts)}
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">耗尽日期</label>
@@ -1491,8 +1308,14 @@ export function ConsumableSection({
       {detailItem && (() => {
         const m = computeConsumableMetrics(detailItem, todayStr);
         return (
-          <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10">
-            <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[85dvh] overflow-y-auto space-y-4">
+          <div
+            onClick={() => setDetailId(null)}
+            className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-10"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[85dvh] overflow-y-auto space-y-4"
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <h3 className="font-bold text-base truncate">{detailItem.name}</h3>
@@ -1516,7 +1339,7 @@ export function ConsumableSection({
                   <button
                     type="button"
                     onClick={async () => {
-                      if (!window.confirm(`确认删除消耗品「${detailItem.name}」？（不影响已产生的历史消费账单）`)) return;
+                      if (!window.confirm(`确认删除消耗品「${detailItem.name}」？同时清理该物品打卡同步的咖啡因记录（保留历史消费账单）`)) return;
                       await deleteConsumable(detailItem.id);
                       setDetailId(null);
                       onToast('已删除消耗品记录', 'info');
@@ -1587,6 +1410,7 @@ export function ConsumableSection({
                     <button
                       type="button"
                       onClick={async () => {
+                        if (!window.confirm('确认撤回最近一次使用打卡记录？')) return;
                         await undoLastConsumableUsage(detailItem.id);
                         onToast('已撤回最近一次打卡', 'info');
                       }}
@@ -1613,6 +1437,7 @@ export function ConsumableSection({
                           <button
                             type="button"
                             onClick={async () => {
+                              if (!window.confirm(`确认删除 ${log.date} 的使用打卡记录？`)) return;
                               await deleteConsumableUsageLog(detailItem.id, log.id);
                               onToast(`已删除 ${log.date} 的打卡记录`, 'info');
                             }}
@@ -1634,8 +1459,14 @@ export function ConsumableSection({
 
       {/* ---------- 一键批量勾选同步到「健康 → 补剂/药箱」弹窗 ---------- */}
       {batchSyncOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center">
-          <div className="w-full max-w-lg max-h-[85dvh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl">
+        <div
+          onClick={() => setBatchSyncOpen(false)}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[85dvh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+          >
             <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <div className="text-sm font-extrabold text-slate-900 dark:text-white">一键勾选同步到健康</div>

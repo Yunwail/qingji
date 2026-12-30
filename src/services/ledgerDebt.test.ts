@@ -18,9 +18,10 @@ import { createConsumable } from './consumableService';
 import { createGearItem } from './gearService';
 import { createWishlistItem } from './wishlistService';
 import { saveMerchantAliasRules } from '../db/database';
-import { addDebtRepayment, createDebt, deleteDebt, deleteDebtRepayment } from './debtService';
+import { addDebtRepayment, createDebt, deleteDebt, deleteDebtRepayment, updateDebt } from './debtService';
 import { computeBudgetProgress, computeNetWorthSummary, computePeriodSummary } from './statsService';
-import { upsertBudget } from './catalogService';
+import { createAccount, upsertBudget } from './catalogService';
+import { MAX_AMOUNT_CENTS } from '../utils/money';
 import { SYSTEM_CATEGORY_IDS, TOTAL_BUDGET_CATEGORY_ID } from '../types';
 
 let testDb: QingJiDB;
@@ -664,5 +665,74 @@ describe('Ledger + Debt + Stats financial invariants (fake-indexeddb)', () => {
     expect(await testDb.transactions.get(adj.id)).toBeDefined();
     expect(await testDb.ledgerEntries.where('transactionId').equals(adj.id).count()).toBe(1);
     expect(await getAccountCurrentBalance('acc_wechat', testDb)).toBe(50000);
+  });
+
+  it('validates debt dueDate/repayment date order, supports updateDebt, and enforces account initialBalance upper bound', async () => {
+    await expect(
+      createDebt(
+        {
+          direction: 'lend',
+          person: '王五',
+          principalCents: 10000,
+          date: '2026-12-20',
+          dueDate: '2026-12-10',
+          syncAccount: false
+        },
+        testDb
+      )
+    ).rejects.toThrow('约定还款日期不能早于发生日期');
+
+    const debt = await createDebt(
+      {
+        direction: 'lend',
+        person: '王五',
+        principalCents: 10000,
+        date: '2026-12-20',
+        dueDate: '2026-12-30',
+        syncAccount: false,
+        note: '原备注'
+      },
+      testDb
+    );
+
+    await expect(
+      addDebtRepayment(
+        {
+          debtId: debt.id,
+          principalCents: 5000,
+          date: '2026-12-19',
+          syncAccount: false
+        },
+        testDb
+      )
+    ).rejects.toThrow('还款日期不能早于借贷发生日期');
+
+    await expect(
+      updateDebt(debt.id, { dueDate: '2026-12-15' }, testDb)
+    ).rejects.toThrow('约定还款日期不能早于发生日期');
+
+    const updated = await updateDebt(
+      debt.id,
+      { person: '王五(同学)', dueDate: null, note: '修改后备注' },
+      testDb
+    );
+    expect(updated.person).toBe('王五(同学)');
+    expect(updated.dueDate).toBeUndefined();
+    expect(updated.note).toBe('修改后备注');
+
+    await expect(
+      createAccount(
+        {
+          name: '超限测试账户',
+          type: 'asset',
+          subType: 'bank',
+          initialBalanceCents: MAX_AMOUNT_CENTS + 1,
+          icon: 'Landmark',
+          color: '#f59e0b',
+          includeInNetWorth: true
+        },
+        testDb
+      )
+    ).rejects.toThrow('期初余额超出安全范围');
   });
 });

@@ -92,4 +92,76 @@ describe('wishlistService 购买冷静期心愿单与拔草省钱统计', () => 
     await deleteWishlistItem(wish.id, testDb);
     expect(await testDb.wishlistItems.count()).toBe(0);
   });
+
+  it('转化为消耗品并同步记账时自动兜底分类、禁止重复转化、且不污染商户名', async () => {
+    const wishConsumable = await createWishlistItem(
+      {
+        name: '冷萃咖啡液 20颗装',
+        estimatedPriceCents: 6900,
+        targetType: 'consumable',
+        coolingDays: 3,
+        startDate: '2026-12-20'
+      },
+      testDb
+    );
+
+    const done = await purchaseWishlistItem(
+      wishConsumable.id,
+      {
+        finalPriceCents: 5900,
+        purchaseDate: '2026-12-24',
+        convertTo: 'consumable',
+        categoryLabel: '零食饮品',
+        syncTransaction: true,
+        accountId: 'acc_wechat'
+      },
+      testDb
+    );
+    expect(done.status).toBe('purchased');
+    expect(done.linkedConsumableId).toBeTruthy();
+    expect(done.linkedTransactionId).toBeTruthy();
+
+    const tx = await testDb.transactions.get(done.linkedTransactionId!);
+    expect(tx?.categoryId).toBe('cat_s_daily_goods');
+
+    // 防重复转化
+    await expect(
+      purchaseWishlistItem(
+        wishConsumable.id,
+        {
+          finalPriceCents: 5900,
+          purchaseDate: '2026-12-24',
+          convertTo: 'consumable',
+          syncTransaction: true,
+          accountId: 'acc_wechat'
+        },
+        testDb
+      )
+    ).rejects.toThrow('已拿下转化');
+
+    // 转化为普通消费时不将商品名称写入 merchant
+    const wishExp = await createWishlistItem(
+      {
+        name: '限定手办摆件',
+        estimatedPriceCents: 19900,
+        targetType: 'expense',
+        coolingDays: 3,
+        startDate: '2026-12-20'
+      },
+      testDb
+    );
+    const doneExp = await purchaseWishlistItem(
+      wishExp.id,
+      {
+        finalPriceCents: 18900,
+        purchaseDate: '2026-12-25',
+        convertTo: 'expense',
+        syncTransaction: true,
+        accountId: 'acc_alipay'
+      },
+      testDb
+    );
+    const expTx = await testDb.transactions.get(doneExp.linkedTransactionId!);
+    expect(expTx?.merchant).toBeUndefined();
+  });
 });

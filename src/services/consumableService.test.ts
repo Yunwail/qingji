@@ -4,11 +4,14 @@ import {
   computeConsumableMetrics,
   computeConsumablesOverview,
   createConsumable,
+  deleteConsumable,
+  deleteConsumableUsageLog,
   finishConsumable,
   logConsumableUsage,
   openConsumable,
   reopenConsumable,
   undoLastConsumableUsage,
+  updateConsumable,
   updateConsumableRemainingPercent
 } from './consumableService';
 import { getAccountCurrentBalance } from './ledgerService';
@@ -208,5 +211,79 @@ describe('Consumable lifecycle & per-day / per-use cost tracking', () => {
     const restored = await testDb.consumables.get(sweetLatte.id);
     expect(restored?.caffeineSync?.healthTier).toBe('unhealthy');
     expect(restored?.caffeineSync?.sugarG).toBe(14.5);
+  });
+
+  it('enforces finished guards, cascades linked drinkLogs on delete, recalculates remainingPercent on totalUnits/reopen, and clamps future openedDate', async () => {
+    const coffee = await createConsumable(
+      {
+        name: '黑咖啡浓缩液',
+        categoryLabel: '零食饮品',
+        totalAmountCents: 6000,
+        trackingMode: 'usage',
+        startImmediately: true,
+        purchaseDate: '2026-12-01',
+        openedDate: '2026-12-20',
+        totalUnits: 10,
+        syncToHealth: true,
+        healthPlan: {
+          scheduleType: 'daily',
+          timesPerDay: 1,
+          dosePerTime: 1,
+          unitName: '颗',
+          timeSlots: ['morning']
+        },
+        caffeineSync: {
+          enabled: true,
+          caffeineMgPerUse: 80,
+          volumeMlPerUse: 250,
+          drinkCategory: 'coffee'
+        },
+        syncTransaction: true,
+        accountId: 'acc_wechat',
+        expenseCategoryId: 'cat_s_fun_drink'
+      },
+      testDb
+    );
+
+    // 未来开启日期应返回 usedDays = 0
+    expect(computeConsumableMetrics(coffee, '2026-12-10').usedDays).toBe(0);
+
+    // 打卡 4 次 -> 同步 1 条咖啡因记录
+    const { item: after4 } = await logConsumableUsage(
+      coffee.id,
+      { date: '2026-12-21', time: '09:00', count: 4 },
+      testDb
+    );
+    expect(await testDb.drinkLogs.count()).toBe(1);
+
+    // 修改 totalUnits 10 -> 20，remainingPercent 重算为 (20-4)/20 = 80%，且关闭 syncToHealth 清空 healthPlan
+    const updated = await updateConsumable(
+      coffee.id,
+      { totalUnits: 20, syncToHealth: false },
+      testDb
+    );
+    expect(updated.remainingPercent).toBe(80);
+    expect(updated.healthPlan).toBeUndefined();
+
+    // 标记耗尽后禁止打卡，且删打卡日志保持 remainingPercent === 0
+    await finishConsumable(coffee.id, '2026-12-25', testDb);
+    await expect(logConsumableUsage(coffee.id, { count: 1 }, testDb)).rejects.toThrow('已耗尽');
+    const afterDelLog = await deleteConsumableUsageLog(coffee.id, after4.usageLogs[0].id, testDb);
+    expect(afterDelLog.remainingPercent).toBe(0);
+    expect(await testDb.drinkLogs.count()).toBe(0);
+
+    // 恢复使用后按 totalUnits 重算 remainingPercent（usedCount=0 -> 100%）
+    const reopened = await reopenConsumable(coffee.id, testDb);
+    expect(reopened.remainingPercent).toBe(100);
+
+    // 再打卡一次后直接删除消耗品：联动清理 drinkLogs，保留历史消费账单
+    await logConsumableUsage(coffee.id, { date: '2026-12-26', time: '10:00', count: 1 }, testDb);
+    expect(await testDb.drinkLogs.count()).toBe(1);
+    expect(await testDb.transactions.count()).toBe(1);
+
+    await deleteConsumable(coffee.id, testDb);
+    expect(await testDb.consumables.get(coffee.id)).toBeUndefined();
+    expect(await testDb.drinkLogs.count()).toBe(0);
+    expect(await testDb.transactions.count()).toBe(1);
   });
 });

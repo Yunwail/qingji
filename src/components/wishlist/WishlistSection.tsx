@@ -25,6 +25,7 @@ import {
   updateWishlistItem,
   WISHLIST_TARGET_LABELS
 } from '../../services/wishlistService';
+import { buildCategoryTree } from '../../services/catalogService';
 import { getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { MoneyDisplay } from '../common/MoneyDisplay';
@@ -37,10 +38,18 @@ interface WishlistSectionProps {
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
+function getDefaultExpenseCatForWishlist(target: WishlistTargetType): string {
+  if (target === 'gear') return 'cat_s_shop_digital';
+  if (target === 'consumable') return 'cat_s_daily_goods';
+  return 'cat_s_shop_online';
+}
+
 export function WishlistSection({ hideAmounts, onToggleHideAmounts, onToast }: WishlistSectionProps) {
   const items = useLiveQuery(() => db.wishlistItems.orderBy('createdAt').reverse().toArray(), []) ?? [];
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
+  const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts]);
+  const expenseCatTree = useMemo(() => buildCategoryTree(categories, 'expense'), [categories]);
 
   const [statusTab, setStatusTab] = useState<WishlistStatus>('cooling');
 
@@ -63,6 +72,7 @@ export function WishlistSection({ hideAmounts, onToggleHideAmounts, onToast }: W
   const [buyConvertTo, setBuyConvertTo] = useState<WishlistTargetType>('gear');
   const [buySyncTx, setBuySyncTx] = useState(true);
   const [buyAccountId, setBuyAccountId] = useState('');
+  const [buyCategoryId, setBuyCategoryId] = useState('cat_s_shop_digital');
   const [buyBusy, setBuyBusy] = useState(false);
 
   useModalBackHandler(formOpen, () => setFormOpen(false), 'wish_form');
@@ -110,6 +120,7 @@ export function WishlistSection({ hideAmounts, onToggleHideAmounts, onToast }: W
     setBuyConvertTo(item.targetType);
     setBuySyncTx(true);
     setBuyAccountId(activeAccounts[0]?.id ?? 'acc_wechat');
+    setBuyCategoryId(getDefaultExpenseCatForWishlist(item.targetType));
   };
 
   const handleSaveForm = async (e: React.FormEvent) => {
@@ -160,7 +171,10 @@ export function WishlistSection({ hideAmounts, onToggleHideAmounts, onToast }: W
 
   const handleDrop = async (item: WishlistItem) => {
     await dropWishlistItem(item.id);
-    onToast(`成功拔草「${item.name}」！理智省下 ${formatMoney(item.estimatedPriceCents)}`, 'success');
+    onToast(
+      `成功拔草「${item.name}」！理智省下 ${maskAmount(formatMoney(item.estimatedPriceCents), hideAmounts)}`,
+      'success'
+    );
   };
 
   const handleReopen = async (item: WishlistItem) => {
@@ -180,15 +194,17 @@ export function WishlistSection({ hideAmounts, onToggleHideAmounts, onToast }: W
         convertTo: buyConvertTo,
         categoryLabel: purchasingItem.categoryLabel,
         syncTransaction: buySyncTx,
-        accountId: buyAccountId
+        accountId: buyAccountId,
+        expenseCategoryId: buyCategoryId
       });
       const destLabel = WISHLIST_TARGET_LABELS[buyConvertTo];
-      onToast(
-        buySyncTx
-          ? `已拿下「${purchasingItem.name}」，同步入「${destLabel}」并记账`
-          : `已拿下「${purchasingItem.name}」，同步入「${destLabel}」`,
-        'success'
-      );
+      const toastMsg =
+        buyConvertTo === 'expense' && !buySyncTx
+          ? `已标记拿下「${purchasingItem.name}」（未生成消费账单）`
+          : buySyncTx
+            ? `已拿下「${purchasingItem.name}」，同步入「${destLabel}」并记账`
+            : `已拿下「${purchasingItem.name}」，同步入「${destLabel}」`;
+      onToast(toastMsg, 'success');
       setPurchasingItem(null);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '转化失败', 'error');
@@ -604,7 +620,10 @@ export function WishlistSection({ hideAmounts, onToggleHideAmounts, onToast }: W
                   <button
                     key={t}
                     type="button"
-                    onClick={() => setBuyConvertTo(t)}
+                    onClick={() => {
+                      setBuyConvertTo(t);
+                      setBuyCategoryId(getDefaultExpenseCatForWishlist(t));
+                    }}
                     className={`py-2 rounded-xl text-xs font-bold transition ${
                       buyConvertTo === t
                         ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
@@ -628,19 +647,39 @@ export function WishlistSection({ hideAmounts, onToggleHideAmounts, onToast }: W
                 />
               </label>
               {buySyncTx && (
-                <div>
-                  <label className="text-[11px] text-slate-500 block mb-1">付款账户</label>
-                  <select
-                    value={buyAccountId}
-                    onChange={(e) => setBuyAccountId(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-none"
-                  >
-                    {activeAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name}
-                      </option>
-                    ))}
-                  </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] text-slate-500 block mb-1">付款账户</label>
+                    <select
+                      value={buyAccountId}
+                      onChange={(e) => setBuyAccountId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                    >
+                      {activeAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-500 block mb-1">支出分类</label>
+                    <select
+                      value={buyCategoryId}
+                      onChange={(e) => setBuyCategoryId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                    >
+                      {expenseCatTree.map((g) => (
+                        <optgroup key={g.parent.id} label={g.parent.name}>
+                          {(g.children.length > 0 ? g.children : [g.parent]).map((cat) => (
+                            <option key={cat.id} value={cat.id}>
+                              {g.parent.name} · {cat.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
             </div>

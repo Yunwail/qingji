@@ -1,5 +1,6 @@
 import { db, type QingJiDB } from '../db/database';
 import { TOTAL_BUDGET_CATEGORY_ID, type Account, type Budget, type Category, type Transaction } from '../types';
+import { MAX_AMOUNT_CENTS } from '../utils/money';
 import { generateId } from './ledgerService';
 
 export function makeBudgetId(month: string, categoryId: string): string {
@@ -52,6 +53,12 @@ export async function createAccount(
   };
   if (!acc.name) {
     throw new Error('账户名称不能为空');
+  }
+  if (
+    !Number.isSafeInteger(input.initialBalanceCents) ||
+    Math.abs(input.initialBalanceCents) > MAX_AMOUNT_CENTS
+  ) {
+    throw new Error('期初余额超出安全范围');
   }
   await targetDb.accounts.add(acc);
   return acc;

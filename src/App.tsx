@@ -71,6 +71,7 @@ export default function App() {
   const [recordOpen, setRecordOpen] = useState(false);
   const [recordDefaultTab, setRecordDefaultTab] = useState<'expense' | 'income' | 'transfer' | 'refund'>('expense');
   const [recordDefaultCategoryId, setRecordDefaultCategoryId] = useState<string | undefined>(undefined);
+  const [recordDefaultAccountId, setRecordDefaultAccountId] = useState<string | undefined>(undefined);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiAnalysisState, setAiAnalysisState] = useState<{ open: boolean; scope: 'month' | 'year'; month: string }>({
@@ -313,16 +314,19 @@ export default function App() {
 
   const handleOpenNewRecord = (
     defaultTab: 'expense' | 'income' | 'transfer' | 'refund' = 'expense',
-    defaultCategoryId?: string
+    defaultCategoryId?: string,
+    defaultAccountId?: string
   ) => {
     setEditingTx(null);
     setRecordDefaultTab(defaultTab);
     setRecordDefaultCategoryId(defaultCategoryId);
+    setRecordDefaultAccountId(defaultAccountId);
     setRecordOpen(true);
   };
 
   const handleEditTransaction = (tx: Transaction) => {
     setRecordDefaultCategoryId(undefined);
+    setRecordDefaultAccountId(undefined);
     setEditingTx(tx);
     setRecordOpen(true);
   };
@@ -486,7 +490,7 @@ export default function App() {
                   onClearHighlightedReimburseTx={() => setHighlightedReimburseTxId(null)}
                   externalItemsSubView={externalItemsSubView}
                   onClearExternalItemsSubView={() => setExternalItemsSubView(null)}
-                  onOpenTransfer={() => handleOpenNewRecord('transfer')}
+                  onOpenTransfer={(fromAccountId) => handleOpenNewRecord('transfer', undefined, fromAccountId)}
                   onQuickAddReimburse={() => handleOpenNewRecord('expense', REIMBURSE_CATEGORY_ID)}
                   onOpenInvoiceCenter={(opts) =>
                     setInvoiceCenterState({
@@ -657,6 +661,7 @@ export default function App() {
                 editingTx={editingTx}
                 defaultTab={recordDefaultTab}
                 defaultCategoryId={recordDefaultCategoryId}
+                defaultAccountId={recordDefaultAccountId}
                 onClose={() => setRecordOpen(false)}
                 onOpenAI={() => setAiOpen(true)}
                 onToast={(m, v) => showToast(m, v)}

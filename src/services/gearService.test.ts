@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ensureDatabaseInitialized, QingJiDB } from '../db/database';
+import { MAX_AMOUNT_CENTS } from '../utils/money';
 import {
   addGearExtraCost,
   computeGearMetrics,
@@ -123,5 +124,64 @@ describe('gearService（装备资产全生命周期与日均成本）', () => {
     const undone = await undoLastGearUsage(cam.id, testDb);
     expect(undone.usedCount).toBe(1);
     expect(computeGearMetrics(undone, '2026-12-28').costPerUseCents).toBe(800000);
+  });
+
+  it('出二手后恢复服役支持原子回滚变现收入并清理残余引用，且拦截超上限金额', async () => {
+    const pad = await createGearItem(
+      {
+        name: 'iPad Air',
+        categoryLabel: '数码电子',
+        purchasePriceCents: 450000,
+        purchaseDate: '2026-01-01'
+      },
+      testDb
+    );
+
+    const sold = await updateGearStatus(
+      pad.id,
+      {
+        status: 'sold',
+        retiredDate: '2026-06-01',
+        resalePriceCents: 300000,
+        syncResaleIncome: true,
+        accountId: 'acc_alipay'
+      },
+      testDb
+    );
+    const resaleTxId = sold.resaleTransactionId!;
+    expect(resaleTxId).toBeTruthy();
+    expect(await testDb.transactions.get(resaleTxId)).toBeDefined();
+
+    // 恢复服役并勾选撤销原变现收入
+    const restored = await updateGearStatus(
+      pad.id,
+      { status: 'active', rollbackResaleTx: true },
+      testDb
+    );
+    expect(restored.status).toBe('active');
+    expect(restored.resalePriceCents).toBeUndefined();
+    expect(restored.resaleTransactionId).toBeUndefined();
+    expect(await testDb.transactions.get(resaleTxId)).toBeUndefined();
+    expect(await testDb.ledgerEntries.where('transactionId').equals(resaleTxId).count()).toBe(0);
+
+    // 金额超上限拦截
+    await expect(
+      createGearItem(
+        {
+          name: '天价装备',
+          categoryLabel: '数码电子',
+          purchasePriceCents: MAX_AMOUNT_CENTS + 1,
+          purchaseDate: '2026-01-01'
+        },
+        testDb
+      )
+    ).rejects.toThrow();
+    await expect(
+      addGearExtraCost(
+        pad.id,
+        { title: '天价配件', amountCents: MAX_AMOUNT_CENTS + 1, date: '2026-07-01' },
+        testDb
+      )
+    ).rejects.toThrow();
   });
 });

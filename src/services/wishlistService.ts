@@ -5,7 +5,6 @@ import { MAX_AMOUNT_CENTS } from '../utils/money';
 import { createConsumable } from './consumableService';
 import { createGearItem } from './gearService';
 import { createTransaction, generateId } from './ledgerService';
-import { normalizeMerchantName } from './merchantService';
 
 export const COOLING_DAY_PRESETS = [3, 7, 14, 30] as const;
 
@@ -258,9 +257,6 @@ export async function purchaseWishlistItem(
   opts: PurchaseWishlistOptions,
   targetDb: QingJiDB = db
 ): Promise<WishlistItem> {
-  const existing = await targetDb.wishlistItems.get(id);
-  if (!existing) throw new Error('心愿记录不存在');
-
   const finalPriceCents = Math.round(opts.finalPriceCents);
   if (!Number.isSafeInteger(finalPriceCents) || finalPriceCents <= 0 || finalPriceCents > MAX_AMOUNT_CENTS) {
     throw new Error('实际成交价格必须大于 0');
@@ -268,78 +264,97 @@ export async function purchaseWishlistItem(
   const purchaseDate =
     opts.purchaseDate && isValidDateString(opts.purchaseDate) ? opts.purchaseDate : getLocalDateString();
 
-  let linkedGearId: string | undefined;
-  let linkedConsumableId: string | undefined;
-  let linkedTransactionId: string | undefined;
+  return targetDb.transaction(
+    'rw',
+    [
+      targetDb.accounts,
+      targetDb.categories,
+      targetDb.transactions,
+      targetDb.ledgerEntries,
+      targetDb.gearItems,
+      targetDb.consumables,
+      targetDb.wishlistItems
+    ],
+    async () => {
+      const existing = await targetDb.wishlistItems.get(id);
+      if (!existing) throw new Error('心愿记录不存在');
+      if (existing.status === 'purchased') {
+        throw new Error('该心愿已拿下转化，请勿重复操作');
+      }
 
-  if (opts.convertTo === 'gear') {
-    const gear = await createGearItem(
-      {
-        name: existing.name,
-        categoryLabel: opts.categoryLabel || existing.categoryLabel || '数码手机',
-        purchasePriceCents: finalPriceCents,
-        purchaseDate,
-        targetDays: existing.expectedUseDays,
-        note: existing.reason ? `冷静心愿转化 · ${existing.reason}` : '冷静心愿转化',
-        syncTransaction: Boolean(opts.syncTransaction),
-        accountId: opts.accountId,
-        expenseCategoryId: opts.expenseCategoryId
-      },
-      targetDb
-    );
-    linkedGearId = gear.id;
-    linkedTransactionId = gear.transactionId;
-  } else if (opts.convertTo === 'consumable') {
-    const cons = await createConsumable(
-      {
-        name: existing.name,
-        categoryLabel: opts.categoryLabel || existing.categoryLabel || '生活日用',
-        totalAmountCents: finalPriceCents,
-        trackingMode: 'daily',
-        startImmediately: true,
-        purchaseDate,
-        openedDate: purchaseDate,
-        note: existing.reason ? `冷静心愿转化 · ${existing.reason}` : '冷静心愿转化',
-        syncTransaction: Boolean(opts.syncTransaction),
-        accountId: opts.accountId,
-        expenseCategoryId: opts.expenseCategoryId
-      },
-      targetDb
-    );
-    linkedConsumableId = cons.id;
-    linkedTransactionId = cons.transactionId;
-  } else if (opts.syncTransaction) {
-    if (!opts.accountId) throw new Error('同步记账时请选择付款账户');
-    const tx = await createTransaction(
-      {
-        type: 'expense',
-        amountCents: finalPriceCents,
-        categoryId: opts.expenseCategoryId || 'cat_s_shop_online',
-        accountId: opts.accountId,
-        date: purchaseDate,
-        merchant: normalizeMerchantName(existing.name),
-        note: existing.name,
-        source: 'manual'
-      },
-      targetDb
-    );
-    linkedTransactionId = tx.id;
-  }
+      let linkedGearId: string | undefined;
+      let linkedConsumableId: string | undefined;
+      let linkedTransactionId: string | undefined;
 
-  const updated: WishlistItem = {
-    ...existing,
-    estimatedPriceCents: finalPriceCents,
-    targetType: opts.convertTo,
-    status: 'purchased',
-    decidedDate: purchaseDate,
-    linkedGearId,
-    linkedConsumableId,
-    linkedTransactionId,
-    updatedAt: Date.now()
-  };
+      if (opts.convertTo === 'gear') {
+        const gear = await createGearItem(
+          {
+            name: existing.name,
+            categoryLabel: opts.categoryLabel || existing.categoryLabel || '数码手机',
+            purchasePriceCents: finalPriceCents,
+            purchaseDate,
+            targetDays: existing.expectedUseDays,
+            note: existing.reason ? `冷静心愿转化 · ${existing.reason}` : '冷静心愿转化',
+            syncTransaction: Boolean(opts.syncTransaction),
+            accountId: opts.accountId,
+            expenseCategoryId: opts.expenseCategoryId
+          },
+          targetDb
+        );
+        linkedGearId = gear.id;
+        linkedTransactionId = gear.transactionId;
+      } else if (opts.convertTo === 'consumable') {
+        const cons = await createConsumable(
+          {
+            name: existing.name,
+            categoryLabel: opts.categoryLabel || existing.categoryLabel || '生活日用',
+            totalAmountCents: finalPriceCents,
+            trackingMode: 'daily',
+            startImmediately: true,
+            purchaseDate,
+            openedDate: purchaseDate,
+            note: existing.reason ? `冷静心愿转化 · ${existing.reason}` : '冷静心愿转化',
+            syncTransaction: Boolean(opts.syncTransaction),
+            accountId: opts.accountId,
+            expenseCategoryId: opts.expenseCategoryId || 'cat_s_daily_goods'
+          },
+          targetDb
+        );
+        linkedConsumableId = cons.id;
+        linkedTransactionId = cons.transactionId;
+      } else if (opts.syncTransaction) {
+        if (!opts.accountId) throw new Error('同步记账时请选择付款账户');
+        const tx = await createTransaction(
+          {
+            type: 'expense',
+            amountCents: finalPriceCents,
+            categoryId: opts.expenseCategoryId || 'cat_s_shop_online',
+            accountId: opts.accountId,
+            date: purchaseDate,
+            note: existing.name,
+            source: 'manual'
+          },
+          targetDb
+        );
+        linkedTransactionId = tx.id;
+      }
 
-  await targetDb.wishlistItems.put(updated);
-  return updated;
+      const updated: WishlistItem = {
+        ...existing,
+        estimatedPriceCents: finalPriceCents,
+        targetType: opts.convertTo,
+        status: 'purchased',
+        decidedDate: purchaseDate,
+        linkedGearId,
+        linkedConsumableId,
+        linkedTransactionId,
+        updatedAt: Date.now()
+      };
+
+      await targetDb.wishlistItems.put(updated);
+      return updated;
+    }
+  );
 }
 
 export async function deleteWishlistItem(id: string, targetDb: QingJiDB = db): Promise<void> {

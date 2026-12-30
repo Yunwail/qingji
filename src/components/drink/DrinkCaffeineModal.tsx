@@ -115,12 +115,16 @@ export function DrinkCaffeineModal({
     return () => window.clearInterval(id);
   }, [isOpen]);
 
+  const [activeView, setActiveView] = useState<'today' | 'review'>('today');
   const [showPkSettings, setShowPkSettings] = useState(false);
   const [showPresetLibrary, setShowPresetLibrary] = useState(false);
   const [presetCategory, setPresetCategory] = useState<DrinkCategory | 'all' | 'custom'>('all');
   const [presetQuery, setPresetQuery] = useState('');
   const [statsDays, setStatsDays] = useState<7 | 30>(7);
   const [barDays, setBarDays] = useState<14 | 30>(14);
+  const [barMetric, setBarMetric] = useState<'caffeine' | 'sugar'>('caffeine');
+  const [historyTierFilter, setHistoryTierFilter] = useState<'all' | DrinkHealthTier>('all');
+  const [showQuickResistBar, setShowQuickResistBar] = useState(false);
   const [selectedMatrixDate, setSelectedMatrixDate] = useState<string | null>(null);
   const [showResistDrawer, setShowResistDrawer] = useState(false);
 
@@ -223,11 +227,25 @@ export function DrinkCaffeineModal({
   );
 
   const dailyCaffeineStats = useMemo(
-    () => computeDescriptiveStats(dailyCaffeinePoints.map((p) => p.caffeineMg)),
-    [dailyCaffeinePoints]
+    () =>
+      computeDescriptiveStats(
+        dailyCaffeinePoints.map((p) => (barMetric === 'caffeine' ? p.caffeineMg : p.sugarG))
+      ),
+    [dailyCaffeinePoints, barMetric]
   );
 
-  const recentLogs = useMemo(() => drinkLogs.slice(0, 15), [drinkLogs]);
+  const todayLogs = useMemo(
+    () => drinkLogs.filter((l) => l.date === todayStr),
+    [drinkLogs, todayStr]
+  );
+
+  const filteredHistoryLogs = useMemo(() => {
+    const list =
+      historyTierFilter === 'all'
+        ? drinkLogs
+        : drinkLogs.filter((l) => resolveDrinkHealthInfo(l).healthTier === historyTierFilter);
+    return list.slice(0, 40);
+  }, [drinkLogs, historyTierFilter]);
 
   // 实时防失眠模拟（录入/编辑弹窗内动态计算）
   const formSimulation = useMemo(() => {
@@ -247,7 +265,7 @@ export function DrinkCaffeineModal({
   const dailyBarInstRef = useRef<ExportableEChart | null>(null);
 
   const pkChartOption = useMemo(() => {
-    if (!isOpen) return null;
+    if (!isOpen || activeView !== 'today') return null;
     const sciColors = getSciSemanticColors(isDark);
     const sciAxis = buildSciAxisBase(isDark);
     const sciTooltip = buildSciTooltipBase(isDark);
@@ -410,27 +428,32 @@ export function DrinkCaffeineModal({
         }
       ]
     };
-  }, [isOpen, snapshot, settings, isDark, nowMs]);
+  }, [isOpen, activeView, snapshot, settings, isDark, nowMs]);
 
   const dailyBarOption = useMemo(() => {
-    if (!isOpen) return null;
+    if (!isOpen || activeView !== 'review') return null;
     const sciColors = getSciSemanticColors(isDark);
     const sciAxis = buildSciAxisBase(isDark);
     const sciTooltip = buildSciTooltipBase(isDark);
-    const maxVal = dailyCaffeinePoints.reduce((m, p) => Math.max(m, p.caffeineMg), 0);
-    const yMax = Math.max(
-      settings.dailyLimitMg + 50,
-      Math.ceil((maxVal * 1.15) / 50) * 50
+    const isSugar = barMetric === 'sugar';
+    const limitVal = isSugar ? settings.dailySugarLimitG : settings.dailyLimitMg;
+    const unitLabel = isSugar ? 'g' : 'mg';
+    const maxVal = dailyCaffeinePoints.reduce(
+      (m, p) => Math.max(m, isSugar ? p.sugarG : p.caffeineMg),
+      0
     );
+    const yMax = isSugar
+      ? Math.max(limitVal + 10, Math.ceil((maxVal * 1.15) / 10) * 10)
+      : Math.max(limitVal + 50, Math.ceil((maxVal * 1.15) / 50) * 50);
 
     const markLines: Array<Record<string, unknown>> = [
       {
-        yAxis: settings.dailyLimitMg,
+        yAxis: limitVal,
         lineStyle: { color: sciColors.expense, type: 'dashed', width: 1.2 },
         label: {
           show: true,
           position: 'insideEndTop',
-          formatter: `安全上限 ${settings.dailyLimitMg}mg`,
+          formatter: isSugar ? `WHO 参考 ${limitVal}g` : `安全上限 ${limitVal}mg`,
           color: sciColors.expense,
           fontSize: 9,
           fontFamily: SCI_FONT_FAMILY
@@ -444,7 +467,7 @@ export function DrinkCaffeineModal({
         label: {
           show: true,
           position: 'insideStartTop',
-          formatter: `Mean ${Math.round(dailyCaffeineStats.mean)}mg`,
+          formatter: `Mean ${Math.round(dailyCaffeineStats.mean)}${unitLabel}`,
           color: sciColors.axisLabel,
           fontSize: 9,
           fontFamily: SCI_FONT_FAMILY
@@ -462,7 +485,7 @@ export function DrinkCaffeineModal({
           if (!p) return '';
           const pt = dailyCaffeinePoints[p.dataIndex];
           if (!pt) return '';
-          return `<b>${escapeHtml(pt.date)}</b><br/>咖啡因: <b>${pt.caffeineMg} mg</b><br/>饮品: ${pt.count} 杯 · ${pt.volumeMl} ml`;
+          return `<b>${escapeHtml(pt.date)}</b><br/>咖啡因: <b>${pt.caffeineMg} mg</b><br/>游离糖: <b>${pt.sugarG} g</b><br/>饮品: ${pt.count} 杯 · ${pt.volumeMl} ml`;
         }
       },
       grid: { left: 42, right: 14, top: 22, bottom: 26 },
@@ -475,7 +498,7 @@ export function DrinkCaffeineModal({
         type: 'value',
         min: 0,
         max: yMax,
-        name: 'mg/d',
+        name: isSugar ? 'g/d' : 'mg/d',
         nameTextStyle: {
           color: sciColors.axisTitle,
           fontSize: 9,
@@ -489,15 +512,19 @@ export function DrinkCaffeineModal({
         {
           type: 'bar',
           barMaxWidth: barDays === 14 ? 16 : 9,
-          data: dailyCaffeinePoints.map((p) => ({
-            value: p.caffeineMg,
-            itemStyle: {
-              borderRadius: [1, 1, 0, 0],
-              color: p.caffeineMg > settings.dailyLimitMg ? sciColors.expense : sciColors.balance,
-              borderColor: p.caffeineMg > settings.dailyLimitMg ? sciColors.expenseBorder : sciColors.axisLine,
-              borderWidth: 0.8
-            }
-          })),
+          data: dailyCaffeinePoints.map((p) => {
+            const val = isSugar ? p.sugarG : p.caffeineMg;
+            const exceeded = val > limitVal;
+            return {
+              value: val,
+              itemStyle: {
+                borderRadius: [1, 1, 0, 0],
+                color: exceeded ? sciColors.expense : isSugar ? '#D97706' : sciColors.balance,
+                borderColor: exceeded ? sciColors.expenseBorder : isSugar ? '#B45309' : sciColors.axisLine,
+                borderWidth: 0.8
+              }
+            };
+          }),
           markLine: {
             silent: true,
             symbol: ['none', 'none'],
@@ -506,7 +533,17 @@ export function DrinkCaffeineModal({
         }
       ]
     };
-  }, [isOpen, dailyCaffeinePoints, dailyCaffeineStats.mean, barDays, settings.dailyLimitMg, isDark]);
+  }, [
+    isOpen,
+    activeView,
+    barMetric,
+    dailyCaffeinePoints,
+    dailyCaffeineStats.mean,
+    barDays,
+    settings.dailyLimitMg,
+    settings.dailySugarLimitG,
+    isDark
+  ]);
 
   const openFromPreset = (preset: DrinkPreset) => {
     const now = new Date();
@@ -596,6 +633,23 @@ export function DrinkCaffeineModal({
         'success'
       );
     }
+  };
+
+  const handleQuickResistOneTap = async (label: string, savedSugarG: number, savedPriceCents: number) => {
+    await addDrinkResistLog({
+      drinkName: label,
+      savedSugarG,
+      savedPriceCents,
+      replacedWith: '白水 / 纯茶',
+      date: todayStr
+    });
+    setShowQuickResistBar(false);
+    onToast(
+      `忍住「${label}」+1！少摄入 ${savedSugarG}g 糖${
+        savedPriceCents > 0 && !hideAmounts ? ` · 省 ${formatMoney(savedPriceCents)}` : ''
+      }`,
+      'success'
+    );
   };
 
   const handleQuickUseConsumable = async (item: ConsumableItem) => {
@@ -799,6 +853,48 @@ export function DrinkCaffeineModal({
           </div>
         )}
 
+        {/* 吸顶双 Tab 切换栏：今日记录（高频 3 秒打卡） | 周期复盘（30天矩阵 + 趋势 + 三线表 + 历史筛选） */}
+        <div
+          className={`sticky top-0 z-10 px-4 py-2 ${
+            embedded
+              ? 'bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md'
+              : 'bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-black/[0.04] dark:border-white/[0.06]'
+          }`}
+        >
+          <div className="grid grid-cols-2 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveView('today')}
+              className={`py-1.5 rounded-lg transition flex items-center justify-center gap-1.5 ${
+                activeView === 'today'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <span>今日记录</span>
+              {todayLogs.length > 0 && (
+                <span className="text-[10px] font-mono px-1.5 py-0 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                  {todayLogs.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('review')}
+              className={`py-1.5 rounded-lg transition flex items-center justify-center gap-1.5 ${
+                activeView === 'review'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <span>周期复盘</span>
+              {drinkLogs.length > 0 && (
+                <span className="text-[10px] font-mono opacity-60">{drinkLogs.length}</span>
+              )}
+            </button>
+          </div>
+        </div>
+
         {/* 主滚动内容区 */}
         <div className={embedded ? 'px-4 pt-2 pb-28 space-y-3.5' : 'flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5 safe-pb'}>
           {/* 可折叠 PK 生理参数调节条 */}
@@ -927,595 +1023,359 @@ export function DrinkCaffeineModal({
             </div>
           )}
 
-          {/* 核心 3 栏实时 KPI 卡片 */}
-          <div className="hero-minimal rounded-[22px] p-4 space-y-3">
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div>
-                <div className="text-[10px] font-mono text-slate-400">当前体内残余</div>
-                <div
-                  className={`text-xl font-extrabold tabular-nums mt-0.5 ${
-                    snapshot.currentMg >= 200
-                      ? 'text-[#E64B35]'
-                      : snapshot.currentMg > settings.sleepThresholdMg
-                        ? 'text-slate-900 dark:text-white'
-                        : 'text-[#00A087] dark:text-[#19B89D]'
-                  }`}
-                >
-                  {Math.round(snapshot.currentMg)}
-                  <span className="text-[11px] font-semibold text-slate-400 ml-0.5">mg</span>
-                </div>
-              </div>
-              <div className="border-x border-slate-100 dark:border-slate-800">
-                <div className="text-[10px] font-mono text-slate-400">今日累计摄入</div>
-                <div
-                  className={`text-xl font-extrabold tabular-nums mt-0.5 ${
-                    snapshot.todayIntakeMg > settings.dailyLimitMg
-                      ? 'text-[#E64B35]'
-                      : 'text-slate-900 dark:text-white'
-                  }`}
-                >
-                  {snapshot.todayIntakeMg}
-                  <span className="text-[10px] font-mono text-slate-400">/{settings.dailyLimitMg}</span>
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] font-mono text-slate-400">{settings.bedtime} 睡前预计</div>
-                <div
-                  className={`text-xl font-extrabold tabular-nums mt-0.5 ${
-                    bedtimeRisk ? 'text-[#E64B35]' : 'text-[#00A087] dark:text-[#19B89D]'
-                  }`}
-                >
-                  {Math.round(snapshot.bedtimePredictedMg)}
-                  <span className="text-[11px] font-semibold text-slate-400 ml-0.5">mg</span>
-                </div>
-              </div>
-            </div>
-
-            {/* 每日 400mg 进度条 + 安全入睡结论 */}
-            <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
-              <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full rounded-full transition-all"
-                  style={{
-                    width: `${dailyPct}%`,
-                    backgroundColor:
-                      snapshot.todayIntakeMg > settings.dailyLimitMg
-                        ? '#E64B35'
-                        : dailyPct >= 75
-                          ? '#F39B7F'
-                          : '#00A087'
-                  }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-[11px] gap-2">
-                <span className="text-slate-500 dark:text-slate-400 tabular-nums">
-                  今日 {snapshot.todayCount} 杯 · {snapshot.todayVolumeMl} ml
-                  {snapshot.todaySpendCents > 0
-                    ? ` · ${maskAmount(formatMoney(snapshot.todaySpendCents), hideAmounts)}`
-                    : ''}
-                </span>
-                <span
-                  className={`font-bold flex items-center gap-1 shrink-0 ${
-                    bedtimeRisk ? 'text-[#E64B35]' : 'text-[#00A087] dark:text-[#19B89D]'
-                  }`}
-                >
-                  <Moon className="w-3 h-3" />
-                  {snapshot.safeSleepAtMs
-                    ? `≤${settings.sleepThresholdMg}mg: ${formatClockWithDayHint(snapshot.safeSleepAtMs, nowMs)}`
-                    : '当前已达安睡水平'}
-                </span>
-              </div>
-            </div>
-
-            {/* 饮品健康分级与控糖紧凑指标行 */}
-            <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2">
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/60 px-2 py-1.5">
-                  <div className="text-[10px] text-slate-400">
-                    {healthStats.countModerateAsUnhealthy ? '本周管控' : '本周红灯'}
+          {activeView === 'today' ? (
+            <>
+              {/* 核心实时 KPI + 控糖概览卡 */}
+              <div className="hero-minimal rounded-[22px] p-4 space-y-3">
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div>
+                    <div className="text-[10px] font-mono text-slate-400">当前体内残余</div>
+                    <div
+                      className={`text-xl font-extrabold tabular-nums mt-0.5 ${
+                        snapshot.currentMg >= 200
+                          ? 'text-[#E64B35]'
+                          : snapshot.currentMg > settings.sleepThresholdMg
+                            ? 'text-slate-900 dark:text-white'
+                            : 'text-[#00A087] dark:text-[#19B89D]'
+                      }`}
+                    >
+                      {Math.round(snapshot.currentMg)}
+                      <span className="text-[11px] font-semibold text-slate-400 ml-0.5">mg</span>
+                    </div>
                   </div>
-                  <div
-                    className={`text-sm font-extrabold font-mono tabular-nums mt-0.5 ${
-                      healthStats.weekControlledCount > healthStats.weeklyLimit
-                        ? 'text-[#E64B35]'
-                        : healthStats.weekControlledCount === healthStats.weeklyLimit && healthStats.weeklyLimit > 0
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-[#00A087] dark:text-[#19B89D]'
-                    }`}
-                  >
-                    {healthStats.weekControlledCount}/{healthStats.weeklyLimit}
-                    <span className="text-[10px] font-sans font-semibold text-slate-400 ml-0.5">杯</span>
+                  <div className="border-x border-slate-100 dark:border-slate-800">
+                    <div className="text-[10px] font-mono text-slate-400">今日累计摄入</div>
+                    <div
+                      className={`text-xl font-extrabold tabular-nums mt-0.5 ${
+                        snapshot.todayIntakeMg > settings.dailyLimitMg
+                          ? 'text-[#E64B35]'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {snapshot.todayIntakeMg}
+                      <span className="text-[10px] font-mono text-slate-400">/{settings.dailyLimitMg}</span>
+                    </div>
                   </div>
-                  <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden mt-1">
+                  <div>
+                    <div className="text-[10px] font-mono text-slate-400">{settings.bedtime} 睡前预计</div>
+                    <div
+                      className={`text-xl font-extrabold tabular-nums mt-0.5 ${
+                        bedtimeRisk ? 'text-[#E64B35]' : 'text-[#00A087] dark:text-[#19B89D]'
+                      }`}
+                    >
+                      {Math.round(snapshot.bedtimePredictedMg)}
+                      <span className="text-[11px] font-semibold text-slate-400 ml-0.5">mg</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 每日 400mg 进度条 + 安全入睡结论 */}
+                <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                  <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                     <div
                       className="h-full rounded-full transition-all"
                       style={{
-                        width: `${Math.min(100, Math.round(healthStats.weekQuotaRatio * 100))}%`,
+                        width: `${dailyPct}%`,
                         backgroundColor:
-                          healthStats.weekControlledCount > healthStats.weeklyLimit
+                          snapshot.todayIntakeMg > settings.dailyLimitMg
                             ? '#E64B35'
-                            : healthStats.weekQuotaRatio >= 0.75
-                              ? '#D97706'
+                            : dailyPct >= 75
+                              ? '#F39B7F'
                               : '#00A087'
                       }}
                     />
                   </div>
-                </div>
-
-                <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/60 px-2 py-1.5">
-                  <div className="text-[10px] text-slate-400">控糖连胜</div>
-                  <div className="text-sm font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
-                    {healthStats.cleanStreakDays > 0 ? (
-                      <>
-                        {healthStats.cleanStreakDays}
-                        <span className="text-[10px] font-sans font-semibold text-slate-400 ml-0.5">天</span>
-                      </>
-                    ) : (
-                      <span className="text-xs font-sans text-slate-400">待开启</span>
-                    )}
-                  </div>
-                  <div className="text-[9px] text-slate-400 truncate mt-0.5">
-                    本周黄灯 {healthStats.weekModerateCount} 杯
-                  </div>
-                </div>
-
-                <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/60 px-2 py-1.5">
-                  <div className="text-[10px] text-slate-400">今日游离糖</div>
-                  <div
-                    className={`text-sm font-extrabold font-mono tabular-nums mt-0.5 ${
-                      healthStats.todaySugarG > healthStats.dailySugarLimitG
-                        ? 'text-[#E64B35]'
-                        : healthStats.todaySugarG > 0
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-[#00A087] dark:text-[#19B89D]'
-                    }`}
-                  >
-                    {healthStats.todaySugarG}
-                    <span className="text-[10px] font-normal text-slate-400">/{healthStats.dailySugarLimitG}g</span>
-                  </div>
-                  <div className="text-[9px] text-slate-400 truncate mt-0.5">
-                    本周累计 {healthStats.weekTotalSugarG}g
-                  </div>
-                </div>
-              </div>
-
-              {healthStats.resistCount > 0 && (
-                <div className="space-y-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowResistDrawer((v) => !v)}
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 flex items-center justify-between text-[11px] text-emerald-800 dark:text-emerald-200"
-                  >
-                    <span className="flex items-center gap-1.5 font-bold truncate">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span className="truncate">
-                        已忍住 {healthStats.resistCount} 次 · 少喝 {healthStats.resistSavedSugarG}g 糖
-                        {healthStats.resistSavedPriceCents > 0
-                          ? ` · 省 ${maskAmount(formatMoney(healthStats.resistSavedPriceCents, { compact: true }), hideAmounts)}`
-                          : ''}
-                      </span>
+                  <div className="flex items-center justify-between text-[11px] gap-2">
+                    <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                      今日 {snapshot.todayCount} 杯 · {snapshot.todayVolumeMl} ml
+                      {snapshot.todaySpendCents > 0
+                        ? ` · ${maskAmount(formatMoney(snapshot.todaySpendCents), hideAmounts)}`
+                        : ''}
                     </span>
-                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 shrink-0 ml-1">
-                      {showResistDrawer ? '收起' : '明细'}
+                    <span
+                      className={`font-bold flex items-center gap-1 shrink-0 ${
+                        bedtimeRisk ? 'text-[#E64B35]' : 'text-[#00A087] dark:text-[#19B89D]'
+                      }`}
+                    >
+                      <Moon className="w-3 h-3" />
+                      {snapshot.safeSleepAtMs
+                        ? `≤${settings.sleepThresholdMg}mg: ${formatClockWithDayHint(snapshot.safeSleepAtMs, nowMs)}`
+                        : '当前已达安睡水平'}
                     </span>
-                  </button>
-                  {showResistDrawer && (
-                    <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 divide-y divide-slate-100 dark:divide-slate-800 px-2.5">
-                      {resistLogs.slice(0, 8).map((r) => (
-                        <div key={r.id} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
-                          <div className="min-w-0">
-                            <span className="font-semibold text-slate-700 dark:text-slate-200">
-                              忍住 {r.drinkName}
-                            </span>
-                            <span className="text-[10px] text-slate-400 ml-1.5 font-mono">
-                              {r.date.slice(5)} · -{r.savedSugarG}g糖
-                              {r.replacedWith ? ` → ${r.replacedWith}` : ''}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await deleteDrinkResistLog(r.id);
-                              onToast('已撤销该条克制记录', 'info');
-                            }}
-                            className="p-1 text-slate-400 hover:text-rose-500 shrink-0"
-                            aria-label="删除克制记录"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
+                  </div>
+                </div>
+
+                {/* 饮品健康分级与控糖紧凑指标行 */}
+                <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/60 px-2 py-1.5">
+                      <div className="text-[10px] text-slate-400">
+                        {healthStats.countModerateAsUnhealthy ? '本周管控' : '本周红灯'}
+                      </div>
+                      <div
+                        className={`text-sm font-extrabold font-mono tabular-nums mt-0.5 ${
+                          healthStats.weekControlledCount > healthStats.weeklyLimit
+                            ? 'text-[#E64B35]'
+                            : healthStats.weekControlledCount === healthStats.weeklyLimit && healthStats.weeklyLimit > 0
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-[#00A087] dark:text-[#19B89D]'
+                        }`}
+                      >
+                        {healthStats.weekControlledCount}/{healthStats.weeklyLimit}
+                        <span className="text-[10px] font-sans font-semibold text-slate-400 ml-0.5">杯</span>
+                      </div>
+                      <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden mt-1">
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: `${Math.min(100, Math.round(healthStats.weekQuotaRatio * 100))}%`,
+                            backgroundColor:
+                              healthStats.weekControlledCount > healthStats.weeklyLimit
+                                ? '#E64B35'
+                                : healthStats.weekQuotaRatio >= 0.75
+                                  ? '#D97706'
+                                  : '#00A087'
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/60 px-2 py-1.5">
+                      <div className="text-[10px] text-slate-400">控糖连胜</div>
+                      <div className="text-sm font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+                        {healthStats.cleanStreakDays > 0 ? (
+                          <>
+                            {healthStats.cleanStreakDays}
+                            <span className="text-[10px] font-sans font-semibold text-slate-400 ml-0.5">天</span>
+                          </>
+                        ) : (
+                          <span className="text-xs font-sans text-slate-400">待开启</span>
+                        )}
+                      </div>
+                      <div className="text-[9px] text-slate-400 truncate mt-0.5">
+                        本周黄灯 {healthStats.weekModerateCount} 杯
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/60 px-2 py-1.5">
+                      <div className="text-[10px] text-slate-400">今日游离糖</div>
+                      <div
+                        className={`text-sm font-extrabold font-mono tabular-nums mt-0.5 ${
+                          healthStats.todaySugarG > healthStats.dailySugarLimitG
+                            ? 'text-[#E64B35]'
+                            : healthStats.todaySugarG > 0
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-[#00A087] dark:text-[#19B89D]'
+                        }`}
+                      >
+                        {healthStats.todaySugarG}
+                        <span className="text-[10px] font-normal text-slate-400">/{healthStats.dailySugarLimitG}g</span>
+                      </div>
+                      <div className="text-[9px] text-slate-400 truncate mt-0.5">
+                        本周累计 {healthStats.weekTotalSugarG}g
+                      </div>
+                    </div>
+                  </div>
+
+                  {healthStats.resistCount > 0 && (
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowResistDrawer((v) => !v)}
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 flex items-center justify-between text-[11px] text-emerald-800 dark:text-emerald-200"
+                      >
+                        <span className="flex items-center gap-1.5 font-bold truncate">
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate">
+                            已忍住 {healthStats.resistCount} 次 · 少喝 {healthStats.resistSavedSugarG}g 糖
+                            {healthStats.resistSavedPriceCents > 0
+                              ? ` · 省 ${maskAmount(formatMoney(healthStats.resistSavedPriceCents, { compact: true }), hideAmounts)}`
+                              : ''}
+                          </span>
+                        </span>
+                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 shrink-0 ml-1">
+                          {showResistDrawer ? '收起' : '明细'}
+                        </span>
+                      </button>
+                      {showResistDrawer && (
+                        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 divide-y divide-slate-100 dark:divide-slate-800 px-2.5">
+                          {resistLogs.slice(0, 8).map((r) => (
+                            <div key={r.id} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                              <div className="min-w-0">
+                                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                                  忍住 {r.drinkName}
+                                </span>
+                                <span className="text-[10px] text-slate-400 ml-1.5 font-mono">
+                                  {r.date.slice(5)} · -{r.savedSugarG}g糖
+                                  {r.replacedWith ? ` → ${r.replacedWith}` : ''}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await deleteDrinkResistLog(r.id);
+                                  onToast('已撤销该条克制记录', 'info');
+                                }}
+                                className="p-1 text-slate-400 hover:text-rose-500 shrink-0"
+                                aria-label="删除克制记录"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                      )}
                     </div>
                   )}
                 </div>
-              )}
-            </div>
-          </div>
+              </div>
 
-          {/* Panel a: SCI 实时代谢曲线 */}
-          <div className="surface-card rounded-[22px] p-4 space-y-2">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="sci-panel-letter text-slate-900 dark:text-white">a</span>
-                  <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
-                    咖啡因实时代谢曲线
-                  </span>
-                </div>
-                <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                  Real-time Pharmacokinetics (-6h → +18h) · Bateman Model
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (exportEChartPng(pkChartInstRef.current, `qingji_caffeine_pk_${todayStr}.png`)) {
-                      onToast('已保存高清白底 PK 曲线 PNG', 'success');
-                    }
-                  }}
-                  className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 active:scale-95 transition"
-                  aria-label="保存高清 PNG"
-                  title="保存高清白底 PNG"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPresetLibrary(true)}
-                  className="px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 shrink-0 active:scale-95 transition"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  记一杯
-                </button>
-              </div>
-            </div>
-            <EChartBox
-              option={pkChartOption}
-              isDark={isDark}
-              className="w-full h-52"
-              onChartReady={(inst) => {
-                pkChartInstRef.current = inst;
-              }}
-            />
-            <p className="text-[10px] text-slate-400 leading-relaxed">
-              <strong className="text-slate-500 dark:text-slate-300">Fig. PK-1 |</strong> 一室口服吸收-消除模型（达峰 Tmax ≈ 45 min，t½ = {settings.halfLifeHours} h），自动叠加过去 48 小时内所有含咖啡因饮品。
-            </p>
-          </div>
-
-          {/* Panel b: 近 14/30 天每日咖啡因摄入柱状分布图（GraphPad Prism 风格） */}
-          <div className="surface-card rounded-[22px] p-4 space-y-2.5">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="sci-panel-letter text-slate-900 dark:text-white">b</span>
-                  <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
-                    每日咖啡因趋势分布
-                  </span>
-                </div>
-                <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                  Daily Intake ({barDays}d) · Dashed = {settings.dailyLimitMg}mg Limit
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
-                  {([14, 30] as const).map((d) => (
+              {/* 快捷打卡 + 「忍住了 +1」入口 */}
+              <div className="surface-card rounded-[22px] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="sci-panel-letter text-slate-900 dark:text-white">a</span>
+                    <span className="text-[15px] font-extrabold text-slate-900 dark:text-white truncate">
+                      常喝快点
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
-                      key={d}
                       type="button"
-                      onClick={() => setBarDays(d)}
-                      className={`px-2 py-1 rounded-md transition ${
-                        barDays === d
-                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                          : 'text-slate-500'
+                      onClick={() => setShowQuickResistBar((v) => !v)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition active:scale-95 ${
+                        showQuickResistBar
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60'
                       }`}
                     >
-                      {d}天
+                      <ShieldCheck className="w-3 h-3" />
+                      忍住了 +1
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={openCustomNew}
+                      className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                    >
+                      + 自定义
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPresetLibrary(true)}
+                      className="px-2 py-1 rounded-lg bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-0.5 active:scale-95"
+                    >
+                      <Plus className="w-3 h-3" />
+                      全部
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (exportEChartPng(dailyBarInstRef.current, `qingji_caffeine_daily_${barDays}d_${todayStr}.png`)) {
-                      onToast('已保存每日咖啡因柱状图 PNG', 'success');
-                    }
-                  }}
-                  className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 active:scale-95 transition"
-                  aria-label="保存每日趋势 PNG"
-                  title="保存高清白底 PNG"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-            <EChartBox
-              option={dailyBarOption}
-              isDark={isDark}
-              className="w-full h-48"
-              onChartReady={(inst) => {
-                dailyBarInstRef.current = inst;
-              }}
-            />
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
-              <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg px-2.5 py-1.5">
-                <div className="text-[9px] uppercase tracking-wider text-slate-400">Mean ± SD</div>
-                <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
-                  {Math.round(dailyCaffeineStats.mean)} ± {Math.round(dailyCaffeineStats.sd)} mg/d
-                </div>
-              </div>
-              <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg px-2.5 py-1.5">
-                <div className="text-[9px] uppercase tracking-wider text-slate-400">Median (IQR)</div>
-                <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
-                  {Math.round(dailyCaffeineStats.median)} ({Math.round(dailyCaffeineStats.iqr)}) mg/d
-                </div>
-              </div>
-            </div>
-          </div>
 
-          {/* 新增：近 30 天饮品健康分级矩阵（复用补剂热力方块语言） */}
-          <div className="surface-card rounded-[22px] p-4 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="sci-panel-letter text-slate-900 dark:text-white">c</span>
-                  <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
-                    近 30 天饮品健康矩阵
-                  </span>
-                </div>
-                <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                  30-Day Sugar & Drink Tier Matrix · Tap cell for daily logs
-                </div>
-              </div>
-              <div className="flex items-center gap-2 text-[10px] text-slate-400 shrink-0 pt-1">
-                <span className="inline-flex items-center gap-1">
-                  <i className="w-2 h-2 rounded-[2px] inline-block bg-[#00A087]" />绿
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <i className="w-2 h-2 rounded-[2px] inline-block bg-[#D97706]" />黄
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <i className="w-2 h-2 rounded-[2px] inline-block bg-[#E64B35]" />红
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-10 gap-1.5">
-              {healthStats.matrix30d.map((cell) => {
-                const isSelected = selectedMatrixDate === cell.date;
-                const isTodayCell = cell.date === todayStr;
-                const bgStyle =
-                  cell.status === 'unhealthy'
-                    ? 'bg-[#E64B35] text-white'
-                    : cell.status === 'moderate'
-                      ? 'bg-[#D97706] text-white'
-                      : cell.status === 'clean'
-                        ? 'bg-[#00A087] text-white'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-400';
-                return (
-                  <button
-                    key={cell.date}
-                    type="button"
-                    onClick={() => setSelectedMatrixDate((prev) => (prev === cell.date ? null : cell.date))}
-                    title={`${cell.date}：${cell.count}杯 · ${cell.sugarG}g糖`}
-                    className={`aspect-square rounded-lg text-[9px] font-mono font-bold flex flex-col items-center justify-center transition active:scale-95 ${bgStyle} ${
-                      isSelected
-                        ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white dark:ring-offset-slate-900'
-                        : isTodayCell
-                          ? 'ring-1 ring-slate-400 dark:ring-slate-500'
-                          : ''
-                    }`}
-                  >
-                    <span>{Number(cell.date.slice(8, 10))}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {selectedMatrixDate && (
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-slate-800 dark:text-slate-100 font-mono">
-                    {selectedMatrixDate} 饮品明细（{selectedMatrixDayLogs.length} 杯）
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedMatrixDate(null)}
-                    className="text-[11px] text-slate-400"
-                  >
-                    关闭
-                  </button>
-                </div>
-                {selectedMatrixDayLogs.length === 0 ? (
-                  <div className="text-[11px] text-slate-400">当日无饮品摄入记录（纯净白水日 ✨）</div>
-                ) : (
-                  <div className="divide-y divide-slate-200/60 dark:divide-slate-700/60">
-                    {selectedMatrixDayLogs.map((log) => {
-                      const h = resolveDrinkHealthInfo(log);
-                      const tierMeta = DRINK_HEALTH_TIER_META[h.healthTier];
-                      return (
-                        <div key={log.id} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
-                          <div className="min-w-0 flex items-center gap-1.5">
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: tierMeta.dotColor }}
-                            />
-                            <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
-                              {log.name}
-                            </span>
+                {showQuickResistBar && (
+                  <div className="rounded-xl bg-emerald-50/75 dark:bg-emerald-950/35 border border-emerald-200/70 dark:border-emerald-800/60 p-2.5 space-y-2">
+                    <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+                      刚刚忍住了哪款高糖诱惑？（一键记入控糖成就）
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[
+                        { label: '高糖奶茶', sugarG: 30, priceCents: 1600 },
+                        { label: '含糖可乐/汽水', sugarG: 35, priceCents: 350 },
+                        { label: '瓶装甜茶/功能饮', sugarG: 27, priceCents: 600 }
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => void handleQuickResistOneTap(opt.label, opt.sugarG, opt.priceCents)}
+                          className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-left active:scale-95 transition"
+                        >
+                          <div className="text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate">
+                            {opt.label}
                           </div>
-                          <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 shrink-0">
-                            {log.time} · {h.sugarG}g糖 · {log.caffeineMg}mg
-                            {log.priceCents > 0
-                              ? ` · ${maskAmount(formatMoney(log.priceCents, { compact: true }), hideAmounts)}`
-                              : ''}
-                          </span>
-                        </div>
-                      );
-                    })}
+                          <div className="text-[9px] font-mono text-emerald-600 dark:text-emerald-400">
+                            -{opt.sugarG}g糖
+                          </div>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
-              </div>
-            )}
-          </div>
 
-          {/* Panel d: 常喝快点 + 展开 54+ 饮品库 */}
-          <div className="surface-card rounded-[22px] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="sci-panel-letter text-slate-900 dark:text-white">d</span>
-                <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
-                  常喝快点（1 秒打卡）
-                </span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={openCustomNew}
-                  className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200"
-                >
-                  + 自定义
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPresetLibrary(true)}
-                  className="text-xs font-bold text-emerald-600 dark:text-emerald-400"
-                >
-                  全部 {DRINK_PRESETS.length + customPresets.length} 款 →
-                </button>
-              </div>
-            </div>
+                {/* 我的自定义饮品快捷栏 */}
+                {customPresets.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                      <BookmarkPlus className="w-3 h-3 text-emerald-500" />
+                      <span>我的自定义饮品（{customPresets.length}）</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                      {customPresets.map((cp) => {
+                        const h = resolveDrinkHealthInfo(cp);
+                        return (
+                          <button
+                            key={cp.id}
+                            type="button"
+                            onClick={() => openFromPreset({ ...cp, healthTier: h.healthTier, sugarG: h.sugarG })}
+                            className="shrink-0 px-2.5 py-1.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 text-left active:scale-95 transition"
+                          >
+                            <div className="flex items-center gap-1 text-[11px] font-bold text-emerald-900 dark:text-emerald-200 max-w-[140px]">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: DRINK_HEALTH_TIER_META[h.healthTier].dotColor }}
+                              />
+                              <span className="truncate">{cp.name}</span>
+                            </div>
+                            <div className="text-[9px] font-mono text-emerald-700/80 dark:text-emerald-300/80">
+                              {cp.caffeineMg}mg · {h.sugarG}g糖
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
-            {/* 我的自定义饮品快捷栏 */}
-            {customPresets.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
-                  <BookmarkPlus className="w-3 h-3 text-emerald-500" />
-                  <span>我的自定义饮品（{customPresets.length}）</span>
-                </div>
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                  {customPresets.map((cp) => {
-                    const h = resolveDrinkHealthInfo(cp);
+                {/* 我的在用咖啡消耗品直连栏 */}
+                {caffeinatedConsumables.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                      <Package className="w-3 h-3 text-amber-500" />
+                      <span>在用咖啡 / 茶消耗品（点一下自动扣库存 + 入曲线）</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                      {caffeinatedConsumables.map((item) => {
+                        const rem =
+                          item.totalUnits && item.totalUnits > 0
+                            ? Math.max(0, item.totalUnits - item.usedCount)
+                            : null;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => void handleQuickUseConsumable(item)}
+                            className="shrink-0 px-2.5 py-1.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/35 border border-amber-200/70 dark:border-amber-800/60 text-left active:scale-95 transition"
+                          >
+                            <div className="text-[11px] font-bold text-amber-900 dark:text-amber-200 max-w-[140px] truncate">
+                              ☕ {item.name}
+                            </div>
+                            <div className="text-[9px] font-mono text-amber-700/80 dark:text-amber-300/80">
+                              +{item.caffeineSync?.caffeineMgPerUse ?? 0}mg
+                              {rem !== null ? ` · 剩 ${rem}/${item.totalUnits}` : ` · 已用${item.usedCount}次`}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  {frequentPresets.map((preset) => {
+                    const tierMeta = DRINK_HEALTH_TIER_META[preset.healthTier];
                     return (
                       <button
-                        key={cp.id}
+                        key={preset.id}
                         type="button"
-                        onClick={() => openFromPreset({ ...cp, healthTier: h.healthTier, sugarG: h.sugarG })}
-                        className="shrink-0 px-2.5 py-1.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 text-left active:scale-95 transition"
-                      >
-                        <div className="flex items-center gap-1 text-[11px] font-bold text-emerald-900 dark:text-emerald-200 max-w-[140px]">
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: DRINK_HEALTH_TIER_META[h.healthTier].dotColor }}
-                          />
-                          <span className="truncate">{cp.name}</span>
-                        </div>
-                        <div className="text-[9px] font-mono text-emerald-700/80 dark:text-emerald-300/80">
-                          {cp.caffeineMg}mg · {h.sugarG}g糖
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* 我的在用咖啡消耗品直连栏（速溶/浓缩咖啡液：点一下同步扣库存+入曲线） */}
-            {caffeinatedConsumables.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
-                  <Package className="w-3 h-3 text-amber-500" />
-                  <span>在用咖啡 / 茶消耗品（点一下自动扣库存 + 入曲线）</span>
-                </div>
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                  {caffeinatedConsumables.map((item) => {
-                    const rem =
-                      item.totalUnits && item.totalUnits > 0
-                        ? Math.max(0, item.totalUnits - item.usedCount)
-                        : null;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => void handleQuickUseConsumable(item)}
-                        className="shrink-0 px-2.5 py-1.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/35 border border-amber-200/70 dark:border-amber-800/60 text-left active:scale-95 transition"
-                      >
-                        <div className="text-[11px] font-bold text-amber-900 dark:text-amber-200 max-w-[140px] truncate">
-                          ☕ {item.name}
-                        </div>
-                        <div className="text-[9px] font-mono text-amber-700/80 dark:text-amber-300/80">
-                          +{item.caffeineSync?.caffeineMgPerUse ?? 0}mg
-                          {rem !== null ? ` · 剩 ${rem}/${item.totalUnits}` : ` · 已用${item.usedCount}次`}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-2">
-              {frequentPresets.map((preset) => {
-                const tierMeta = DRINK_HEALTH_TIER_META[preset.healthTier];
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => openFromPreset(preset)}
-                    className="text-left p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 active:scale-[0.98] transition space-y-1"
-                  >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: tierMeta.dotColor }}
-                        title={tierMeta.label}
-                      />
-                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{preset.name}</span>
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                      <span className={preset.caffeineMg > 0 ? 'text-[#3C5488] dark:text-[#6E88C4] font-bold' : ''}>
-                        {preset.caffeineMg}mg · {preset.sugarG > 0 ? `${preset.sugarG}g糖` : '0糖'}
-                      </span>
-                      {preset.defaultPriceCents > 0 && (
-                        <span>{maskAmount(formatMoney(preset.defaultPriceCents, { compact: true }), hideAmounts)}</span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Panel e: 近期饮品摄入记录 */}
-          <div className="surface-card rounded-[22px] p-4 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <span className="sci-panel-letter text-slate-900 dark:text-white">e</span>
-                <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
-                  近期饮品记录
-                </span>
-              </div>
-              <span className="text-[10px] font-mono text-slate-400">
-                n = {drinkLogs.length}
-              </span>
-            </div>
-
-            {recentLogs.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-400 space-y-1">
-                <div>还没有饮料记录，点上方「无糖可乐」或「记一杯」试试吧</div>
-                <div className="text-[11px]">支持 54 款常见瓶装饮料、瑞幸/星巴克/霸王茶姬/蜜雪等预设与红黄绿控糖分级</div>
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {recentLogs.map((log) => {
-                  const health = resolveDrinkHealthInfo(log);
-                  const tierMeta = DRINK_HEALTH_TIER_META[health.healthTier];
-                  return (
-                    <div key={log.id} className="py-2.5 flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openEditLog(log)}
-                        className="flex-1 min-w-0 text-left active:opacity-75"
+                        onClick={() => openFromPreset(preset)}
+                        className="text-left p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 active:scale-[0.98] transition space-y-1"
                       >
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
@@ -1523,158 +1383,560 @@ export function DrinkCaffeineModal({
                             style={{ backgroundColor: tierMeta.dotColor }}
                             title={tierMeta.label}
                           />
-                          <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                            {log.name}
-                          </span>
-                          <span className={`px-1.5 py-0 rounded text-[9px] font-bold shrink-0 ${tierMeta.badgeClass}`}>
-                            {tierMeta.shortLabel}
-                          </span>
+                          <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{preset.name}</span>
                         </div>
-                        <div className="text-[10px] font-mono text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
-                          <span>{log.date === todayStr ? `今天 ${log.time}` : `${log.date.slice(5)} ${log.time}`}</span>
-                          <span>·</span>
-                          <span className="font-bold text-slate-600 dark:text-slate-300">{log.caffeineMg} mg</span>
-                          <span>· {health.sugarG > 0 ? `${health.sugarG}g 糖` : '0g 糖'}</span>
-                          {log.priceCents > 0 && (
-                            <span>· {maskAmount(formatMoney(log.priceCents), hideAmounts)}</span>
+                        <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                          <span className={preset.caffeineMg > 0 ? 'text-[#3C5488] dark:text-[#6E88C4] font-bold' : ''}>
+                            {preset.caffeineMg}mg · {preset.sugarG > 0 ? `${preset.sugarG}g糖` : '0糖'}
+                          </span>
+                          {preset.defaultPriceCents > 0 && (
+                            <span>{maskAmount(formatMoney(preset.defaultPriceCents, { compact: true }), hideAmounts)}</span>
                           )}
                         </div>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteLog(log)}
-                        className="p-1.5 text-slate-300 hover:text-rose-500 shrink-0"
-                        aria-label="删除饮品记录"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
-            )}
-          </div>
 
-          {/* Panel f: Table 1 · 周期饮品、咖啡因与游离糖定量三线表 */}
-          <div className="surface-card rounded-[22px] p-4 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="sci-panel-letter text-slate-900 dark:text-white">f</span>
-                  <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
-                    Table 1 · 饮品摄入定量表
-                  </span>
-                </div>
-                <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                  Daily Mean {periodStats.dailyAvgCaffeineMg} mg/d · Sugar {periodStats.totalSugarG}g
-                  {periodStats.centsPer100MgCaffeine !== null && !hideAmounts
-                    ? ` · ${formatMoney(periodStats.centsPer100MgCaffeine)} / 100mg`
-                    : ''}
-                </div>
-              </div>
-              <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold shrink-0">
-                {([7, 30] as const).map((d) => (
+              {/* 今日饮品列表（编辑 / 删除） */}
+              <div className="surface-card rounded-[22px] p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <span className="sci-panel-letter text-slate-900 dark:text-white">b</span>
+                    <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                      今日饮品列表
+                    </span>
+                  </div>
                   <button
-                    key={d}
                     type="button"
-                    onClick={() => setStatsDays(d)}
-                    className={`px-2 py-1 rounded-md transition ${
-                      statsDays === d
-                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-500'
-                    }`}
+                    onClick={() => setActiveView('review')}
+                    className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400"
                   >
-                    近{d}天
+                    历史共 {drinkLogs.length} 杯 →
                   </button>
-                ))}
-              </div>
-            </div>
+                </div>
 
-            {periodStats.rows.length === 0 ? (
-              <div className="text-xs text-slate-400 py-4 text-center">近 {statsDays} 天暂无饮品统计数据</div>
-            ) : (
-              <div className="space-y-2">
-                <table className="sci-table text-[11px]">
-                  <thead>
-                    <tr className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
-                      <th className="py-2 text-left font-bold">Category</th>
-                      <th className="py-2 px-1 text-center font-bold w-8">灯</th>
-                      <th className="py-2 px-1 text-center font-bold w-7">n</th>
-                      <th className="py-2 px-1 text-right font-bold">Caff.</th>
-                      <th className="py-2 px-1 text-right font-bold">Sugar</th>
-                      <th className="py-2 pl-1 text-right font-bold">Spend</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                    {periodStats.rows.map((row, idx) => {
-                      const tierMeta = DRINK_HEALTH_TIER_META[row.dominantTier];
+                {todayLogs.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-slate-400 space-y-1">
+                    <div>今天还没有饮品记录，保持纯净白水日或点上方快点打卡</div>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {todayLogs.map((log) => {
+                      const health = resolveDrinkHealthInfo(log);
+                      const tierMeta = DRINK_HEALTH_TIER_META[health.healthTier];
                       return (
-                        <tr key={row.category}>
-                          <td className="py-2 pr-1">
-                            <span className="inline-flex items-center gap-1.5">
-                              <span
-                                className="w-2 h-2 rounded-[1.5px] shrink-0"
-                                style={{ backgroundColor: getNpgColor(idx, isDark) }}
-                              />
-                              <span className="font-bold text-slate-800 dark:text-slate-100">{row.shortLabel}</span>
-                            </span>
-                          </td>
-                          <td className="py-2 px-1 text-center">
-                            <span
-                              className="inline-block w-2 h-2 rounded-full"
-                              style={{ backgroundColor: tierMeta.dotColor }}
-                              title={`红${row.unhealthyCount}/黄${row.moderateCount}/绿${row.cleanCount}`}
-                            />
-                          </td>
-                          <td className="py-2 px-1 text-center text-slate-500">{row.count}</td>
-                          <td className="py-2 px-1 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                            {row.caffeineMg}mg
-                          </td>
-                          <td
-                            className={`py-2 px-1 text-right font-mono whitespace-nowrap ${
-                              row.sugarG > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-slate-400'
-                            }`}
+                        <div key={log.id} className="py-2.5 flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditLog(log)}
+                            className="flex-1 min-w-0 text-left active:opacity-75"
                           >
-                            {row.sugarG}g
-                          </td>
-                          <td className="py-2 pl-1 text-right font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                            {row.spendCents > 0
-                              ? maskAmount(formatMoney(row.spendCents, { compact: true }), hideAmounts)
-                              : '—'}
-                          </td>
-                        </tr>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: tierMeta.dotColor }}
+                                title={tierMeta.label}
+                              />
+                              <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                                {log.name}
+                              </span>
+                              <span className={`px-1.5 py-0 rounded text-[9px] font-bold shrink-0 ${tierMeta.badgeClass}`}>
+                                {tierMeta.shortLabel}
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                              <span>今天 {log.time}</span>
+                              <span>·</span>
+                              <span className="font-bold text-slate-600 dark:text-slate-300">{log.caffeineMg} mg</span>
+                              <span>· {health.sugarG > 0 ? `${health.sugarG}g 糖` : '0g 糖'}</span>
+                              {log.priceCents > 0 && (
+                                <span>· {maskAmount(formatMoney(log.priceCents), hideAmounts)}</span>
+                              )}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteLog(log)}
+                            className="p-1.5 text-slate-300 hover:text-rose-500 shrink-0"
+                            aria-label="删除饮品记录"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       );
                     })}
-                  </tbody>
-                  <tfoot>
-                    <tr className="font-bold text-slate-900 dark:text-white bg-slate-50/70 dark:bg-slate-800/35">
-                      <td className="py-2 font-mono uppercase">Total</td>
-                      <td className="py-2 px-1 text-center text-[9px] font-mono text-slate-400">
-                        {periodStats.unhealthyCount}红
-                      </td>
-                      <td className="py-2 px-1 text-center">{periodStats.totalCount}</td>
-                      <td className="py-2 px-1 text-right whitespace-nowrap">{periodStats.totalCaffeineMg}mg</td>
-                      <td className="py-2 px-1 text-right font-mono whitespace-nowrap">{periodStats.totalSugarG}g</td>
-                      <td className="py-2 pl-1 text-right whitespace-nowrap">
-                        {maskAmount(formatMoney(periodStats.totalSpendCents, { compact: true }), hideAmounts)}
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
-                <div className="flex items-center justify-between text-[10px] px-2 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span>
-                    近 {statsDays} 天分级：绿 {periodStats.cleanCount} · 黄 {periodStats.moderateCount} · 红{' '}
-                    {periodStats.unhealthyCount}
-                  </span>
-                  <span className="font-semibold text-slate-700 dark:text-slate-200">
-                    {settings.countModerateAsUnhealthy ? '管控' : '红灯'}花费{' '}
-                    {maskAmount(formatMoney(periodStats.unhealthySpendCents, { compact: true }), hideAmounts)}
-                    {periodStats.totalSpendCents > 0 ? ` (${periodStats.unhealthySpendPercent}%)` : ''}
-                  </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Panel c: SCI 实时 Bateman 咖啡因代谢曲线 */}
+              <div className="surface-card rounded-[22px] p-4 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="sci-panel-letter text-slate-900 dark:text-white">c</span>
+                      <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                        咖啡因实时代谢曲线
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                      Real-time Pharmacokinetics (-6h → +18h) · Bateman Model
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (exportEChartPng(pkChartInstRef.current, `qingji_caffeine_pk_${todayStr}.png`)) {
+                          onToast('已保存高清白底 PK 曲线 PNG', 'success');
+                        }
+                      }}
+                      className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 active:scale-95 transition"
+                      aria-label="保存高清 PNG"
+                      title="保存高清白底 PNG"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <EChartBox
+                  key="pk-today"
+                  option={pkChartOption}
+                  isDark={isDark}
+                  className="w-full h-52"
+                  onChartReady={(inst) => {
+                    pkChartInstRef.current = inst;
+                  }}
+                />
+                <p className="text-[10px] text-slate-400 leading-relaxed">
+                  <strong className="text-slate-500 dark:text-slate-300">Fig. PK-1 |</strong> 一室口服吸收-消除模型（达峰 Tmax ≈ 45 min，t½ = {settings.halfLifeHours} h），自动叠加过去 48 小时内所有含咖啡因饮品。
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* 周期复盘 Panel a: 近 30 天饮品健康分级矩阵 */}
+              <div className="surface-card rounded-[22px] p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="sci-panel-letter text-slate-900 dark:text-white">a</span>
+                      <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                        近 30 天饮品健康矩阵
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                      30-Day Sugar & Drink Tier Matrix · Tap cell for daily logs
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10px] text-slate-400 shrink-0 pt-1">
+                    <span className="inline-flex items-center gap-1">
+                      <i className="w-2 h-2 rounded-[2px] inline-block bg-[#00A087]" />绿
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <i className="w-2 h-2 rounded-[2px] inline-block bg-[#D97706]" />黄
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <i className="w-2 h-2 rounded-[2px] inline-block bg-[#E64B35]" />红
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-10 gap-1.5">
+                  {healthStats.matrix30d.map((cell) => {
+                    const isSelected = selectedMatrixDate === cell.date;
+                    const isTodayCell = cell.date === todayStr;
+                    const bgStyle =
+                      cell.status === 'unhealthy'
+                        ? 'bg-[#E64B35] text-white'
+                        : cell.status === 'moderate'
+                          ? 'bg-[#D97706] text-white'
+                          : cell.status === 'clean'
+                            ? 'bg-[#00A087] text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-400';
+                    return (
+                      <button
+                        key={cell.date}
+                        type="button"
+                        onClick={() => setSelectedMatrixDate((prev) => (prev === cell.date ? null : cell.date))}
+                        title={`${cell.date}：${cell.count}杯 · ${cell.sugarG}g糖`}
+                        className={`aspect-square rounded-lg text-[9px] font-mono font-bold flex flex-col items-center justify-center transition active:scale-95 ${bgStyle} ${
+                          isSelected
+                            ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white dark:ring-offset-slate-900'
+                            : isTodayCell
+                              ? 'ring-1 ring-slate-400 dark:ring-slate-500'
+                              : ''
+                        }`}
+                      >
+                        <span>{Number(cell.date.slice(8, 10))}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedMatrixDate && (
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-slate-800 dark:text-slate-100 font-mono">
+                        {selectedMatrixDate} 饮品明细（{selectedMatrixDayLogs.length} 杯）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMatrixDate(null)}
+                        className="text-[11px] text-slate-400"
+                      >
+                        关闭
+                      </button>
+                    </div>
+                    {selectedMatrixDayLogs.length === 0 ? (
+                      <div className="text-[11px] text-slate-400">当日无饮品摄入记录（纯净白水日 ✨）</div>
+                    ) : (
+                      <div className="divide-y divide-slate-200/60 dark:divide-slate-700/60">
+                        {selectedMatrixDayLogs.map((log) => {
+                          const h = resolveDrinkHealthInfo(log);
+                          const tierMeta = DRINK_HEALTH_TIER_META[h.healthTier];
+                          return (
+                            <div key={log.id} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                              <div className="min-w-0 flex items-center gap-1.5">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: tierMeta.dotColor }}
+                                />
+                                <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                  {log.name}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 shrink-0">
+                                {log.time} · {h.sugarG}g糖 · {log.caffeineMg}mg
+                                {log.priceCents > 0
+                                  ? ` · ${maskAmount(formatMoney(log.priceCents, { compact: true }), hideAmounts)}`
+                                  : ''}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 周期复盘 Panel b: 近 14/30 天咖啡因 & 游离糖柱状分布图 */}
+              <div className="surface-card rounded-[22px] p-4 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="sci-panel-letter text-slate-900 dark:text-white">b</span>
+                      <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                        {barMetric === 'caffeine' ? '每日咖啡因趋势' : '每日游离糖趋势'}
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                      Daily {barMetric === 'caffeine' ? 'Caffeine' : 'Free Sugar'} ({barDays}d) · Dashed ={' '}
+                      {barMetric === 'caffeine' ? `${settings.dailyLimitMg}mg` : `${settings.dailySugarLimitG}g`}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
+                      {(
+                        [
+                          { id: 'caffeine', label: '咖啡因' },
+                          { id: 'sugar', label: '糖分' }
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setBarMetric(m.id)}
+                          className={`px-2 py-1 rounded-md transition ${
+                            barMetric === m.id
+                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
+                      {([14, 30] as const).map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setBarDays(d)}
+                          className={`px-1.5 py-1 rounded-md transition ${
+                            barDays === d
+                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {d}d
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (
+                          exportEChartPng(
+                            dailyBarInstRef.current,
+                            `qingji_drink_${barMetric}_${barDays}d_${todayStr}.png`
+                          )
+                        ) {
+                          onToast('已保存每日趋势柱状图 PNG', 'success');
+                        }
+                      }}
+                      className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 active:scale-95 transition"
+                      aria-label="保存每日趋势 PNG"
+                      title="保存高清白底 PNG"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <EChartBox
+                  key={`bar-review-${barMetric}`}
+                  option={dailyBarOption}
+                  isDark={isDark}
+                  className="w-full h-48"
+                  onChartReady={(inst) => {
+                    dailyBarInstRef.current = inst;
+                  }}
+                />
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
+                  <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg px-2.5 py-1.5">
+                    <div className="text-[9px] uppercase tracking-wider text-slate-400">Mean ± SD</div>
+                    <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                      {Math.round(dailyCaffeineStats.mean)} ± {Math.round(dailyCaffeineStats.sd)}{' '}
+                      {barMetric === 'caffeine' ? 'mg/d' : 'g/d'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg px-2.5 py-1.5">
+                    <div className="text-[9px] uppercase tracking-wider text-slate-400">Median (IQR)</div>
+                    <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                      {Math.round(dailyCaffeineStats.median)} ({Math.round(dailyCaffeineStats.iqr)}){' '}
+                      {barMetric === 'caffeine' ? 'mg/d' : 'g/d'}
+                    </div>
+                  </div>
                 </div>
               </div>
-            )}
-          </div>
+
+              {/* 周期复盘 Panel c: Table 1 · 饮品摄入定量表 */}
+              <div className="surface-card rounded-[22px] p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="sci-panel-letter text-slate-900 dark:text-white">c</span>
+                      <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                        Table 1 · 饮品摄入定量表
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                      Daily Mean {periodStats.dailyAvgCaffeineMg} mg/d · Sugar {periodStats.totalSugarG}g
+                      {periodStats.centsPer100MgCaffeine !== null && !hideAmounts
+                        ? ` · ${formatMoney(periodStats.centsPer100MgCaffeine)} / 100mg`
+                        : ''}
+                    </div>
+                  </div>
+                  <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold shrink-0">
+                    {([7, 30] as const).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setStatsDays(d)}
+                        className={`px-2 py-1 rounded-md transition ${
+                          statsDays === d
+                            ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        近{d}天
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {periodStats.rows.length === 0 ? (
+                  <div className="text-xs text-slate-400 py-4 text-center">近 {statsDays} 天暂无饮品统计数据</div>
+                ) : (
+                  <div className="space-y-2">
+                    <table className="sci-table text-[11px]">
+                      <thead>
+                        <tr className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
+                          <th className="py-2 text-left font-bold">Category</th>
+                          <th className="py-2 px-1 text-center font-bold w-8">灯</th>
+                          <th className="py-2 px-1 text-center font-bold w-7">n</th>
+                          <th className="py-2 px-1 text-right font-bold">Caff.</th>
+                          <th className="py-2 px-1 text-right font-bold">Sugar</th>
+                          <th className="py-2 pl-1 text-right font-bold">Spend</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                        {periodStats.rows.map((row, idx) => {
+                          const tierMeta = DRINK_HEALTH_TIER_META[row.dominantTier];
+                          return (
+                            <tr key={row.category}>
+                              <td className="py-2 pr-1">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span
+                                    className="w-2 h-2 rounded-[1.5px] shrink-0"
+                                    style={{ backgroundColor: getNpgColor(idx, isDark) }}
+                                  />
+                                  <span className="font-bold text-slate-800 dark:text-slate-100">{row.shortLabel}</span>
+                                </span>
+                              </td>
+                              <td className="py-2 px-1 text-center">
+                                <span
+                                  className="inline-block w-2 h-2 rounded-full"
+                                  style={{ backgroundColor: tierMeta.dotColor }}
+                                  title={`红${row.unhealthyCount}/黄${row.moderateCount}/绿${row.cleanCount}`}
+                                />
+                              </td>
+                              <td className="py-2 px-1 text-center text-slate-500">{row.count}</td>
+                              <td className="py-2 px-1 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                {row.caffeineMg}mg
+                              </td>
+                              <td
+                                className={`py-2 px-1 text-right font-mono whitespace-nowrap ${
+                                  row.sugarG > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-slate-400'
+                                }`}
+                              >
+                                {row.sugarG}g
+                              </td>
+                              <td className="py-2 pl-1 text-right font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                                {row.spendCents > 0
+                                  ? maskAmount(formatMoney(row.spendCents, { compact: true }), hideAmounts)
+                                  : '—'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                      <tfoot>
+                        <tr className="font-bold text-slate-900 dark:text-white bg-slate-50/70 dark:bg-slate-800/35">
+                          <td className="py-2 font-mono uppercase">Total</td>
+                          <td className="py-2 px-1 text-center text-[9px] font-mono text-slate-400">
+                            {periodStats.unhealthyCount}红
+                          </td>
+                          <td className="py-2 px-1 text-center">{periodStats.totalCount}</td>
+                          <td className="py-2 px-1 text-right whitespace-nowrap">{periodStats.totalCaffeineMg}mg</td>
+                          <td className="py-2 px-1 text-right font-mono whitespace-nowrap">{periodStats.totalSugarG}g</td>
+                          <td className="py-2 pl-1 text-right whitespace-nowrap">
+                            {maskAmount(formatMoney(periodStats.totalSpendCents, { compact: true }), hideAmounts)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                    <div className="flex items-center justify-between text-[10px] px-2 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span>
+                        近 {statsDays} 天分级：绿 {periodStats.cleanCount} · 黄 {periodStats.moderateCount} · 红{' '}
+                        {periodStats.unhealthyCount}
+                      </span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {settings.countModerateAsUnhealthy ? '管控' : '红灯'}花费{' '}
+                        {maskAmount(formatMoney(periodStats.unhealthySpendCents, { compact: true }), hideAmounts)}
+                        {periodStats.totalSpendCents > 0 ? ` (${periodStats.unhealthySpendPercent}%)` : ''}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 周期复盘 Panel d: 历史饮品明细与分级筛选 */}
+              <div className="surface-card rounded-[22px] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="sci-panel-letter text-slate-900 dark:text-white">d</span>
+                    <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
+                      历史饮品明细
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    n = {filteredHistoryLogs.length}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {(
+                    [
+                      { id: 'all', label: '全部' },
+                      { id: 'clean', label: '绿灯清爽' },
+                      { id: 'moderate', label: '黄灯轻负担' },
+                      { id: 'unhealthy', label: '红灯高糖' }
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setHistoryTierFilter(opt.id)}
+                      className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                        historyTierFilter === opt.id
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {filteredHistoryLogs.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-slate-400">
+                    当前筛选下暂无饮品记录
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredHistoryLogs.map((log) => {
+                      const health = resolveDrinkHealthInfo(log);
+                      const tierMeta = DRINK_HEALTH_TIER_META[health.healthTier];
+                      return (
+                        <div key={log.id} className="py-2.5 flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditLog(log)}
+                            className="flex-1 min-w-0 text-left active:opacity-75"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: tierMeta.dotColor }}
+                                title={tierMeta.label}
+                              />
+                              <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                                {log.name}
+                              </span>
+                              <span className={`px-1.5 py-0 rounded text-[9px] font-bold shrink-0 ${tierMeta.badgeClass}`}>
+                                {tierMeta.shortLabel}
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                              <span>{log.date === todayStr ? `今天 ${log.time}` : `${log.date.slice(5)} ${log.time}`}</span>
+                              <span>·</span>
+                              <span className="font-bold text-slate-600 dark:text-slate-300">{log.caffeineMg} mg</span>
+                              <span>· {health.sugarG > 0 ? `${health.sugarG}g 糖` : '0g 糖'}</span>
+                              {log.priceCents > 0 && (
+                                <span>· {maskAmount(formatMoney(log.priceCents), hideAmounts)}</span>
+                              )}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteLog(log)}
+                            className="p-1.5 text-slate-300 hover:text-rose-500 shrink-0"
+                            aria-label="删除饮品记录"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
 

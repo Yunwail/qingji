@@ -956,6 +956,8 @@ const BackupDataSchema = z.object({
         accountId: z.string().optional(),
         dueMonth: z.number().int().optional(),
         dueDay: z.number().int().optional(),
+        lastRecordedPeriod: z.string().optional(),
+        lastRecordedAt: z.number().optional(),
         isActive: z.boolean(),
         note: z.string(),
         createdAt: z.number(),
@@ -1008,7 +1010,9 @@ const BackupDataSchema = z.object({
             enabled: z.boolean(),
             caffeineMgPerUse: z.number().nonnegative(),
             volumeMlPerUse: z.number().int().nonnegative(),
-            drinkCategory: z.enum(['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free'])
+            drinkCategory: z.enum(['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free']),
+            healthTier: z.enum(['clean', 'moderate', 'unhealthy']).optional(),
+            sugarG: z.number().nonnegative().optional()
           })
           .optional(),
         transactionId: z.string().optional(),

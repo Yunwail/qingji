@@ -21,6 +21,7 @@ import type {
   ConsumableStatus,
   ConsumableTrackingMode,
   DrinkCategory,
+  DrinkHealthTier,
   SupplementScheduleType,
   SupplementTimeSlot
 } from '../../types';
@@ -115,6 +116,8 @@ export function ConsumableSection({
   const [caffeineMgPerUse, setCaffeineMgPerUse] = useState('85');
   const [caffeineVolPerUse, setCaffeineVolPerUse] = useState('250');
   const [caffeineDrinkCat, setCaffeineDrinkCat] = useState<DrinkCategory>('coffee');
+  const [caffeineHealthTier, setCaffeineHealthTier] = useState<DrinkHealthTier>('clean');
+  const [caffeineSugarG, setCaffeineSugarG] = useState('0');
 
   // 一键批量勾选同步到健康弹窗
   const [batchSyncOpen, setBatchSyncOpen] = useState(false);
@@ -184,6 +187,8 @@ export function ConsumableSection({
       setCaffeineMgPerUse(String(repurchaseFrom.caffeineSync?.caffeineMgPerUse ?? 85));
       setCaffeineVolPerUse(String(repurchaseFrom.caffeineSync?.volumeMlPerUse ?? 250));
       setCaffeineDrinkCat(repurchaseFrom.caffeineSync?.drinkCategory ?? 'coffee');
+      setCaffeineHealthTier(repurchaseFrom.caffeineSync?.healthTier ?? 'clean');
+      setCaffeineSugarG(String(repurchaseFrom.caffeineSync?.sugarG ?? 0));
     } else {
       setName('');
       setCategoryLabel(CONSUMABLE_TAGS[0]);
@@ -208,6 +213,8 @@ export function ConsumableSection({
       setCaffeineMgPerUse('85');
       setCaffeineVolPerUse('250');
       setCaffeineDrinkCat('coffee');
+      setCaffeineHealthTier('clean');
+      setCaffeineSugarG('0');
     }
     setShowForm(true);
   };
@@ -237,6 +244,8 @@ export function ConsumableSection({
     setCaffeineMgPerUse(String(item.caffeineSync?.caffeineMgPerUse ?? 85));
     setCaffeineVolPerUse(String(item.caffeineSync?.volumeMlPerUse ?? 250));
     setCaffeineDrinkCat(item.caffeineSync?.drinkCategory ?? 'coffee');
+    setCaffeineHealthTier(item.caffeineSync?.healthTier ?? 'clean');
+    setCaffeineSugarG(String(item.caffeineSync?.sugarG ?? 0));
     setShowForm(true);
   };
 
@@ -301,7 +310,9 @@ export function ConsumableSection({
             enabled: true,
             caffeineMgPerUse: Math.max(0, Math.round(Number(caffeineMgPerUse) || 0)),
             volumeMlPerUse: Math.max(0, Math.round(Number(caffeineVolPerUse) || 250)),
-            drinkCategory: caffeineDrinkCat
+            drinkCategory: caffeineDrinkCat,
+            healthTier: caffeineHealthTier,
+            sugarG: Math.max(0, Math.round((Number(caffeineSugarG) || 0) * 10) / 10)
           }
         : undefined;
       if (editingId) {
@@ -1025,42 +1036,83 @@ export function ConsumableSection({
                 </label>
 
                 {caffeineSyncEnabled && (
-                  <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-amber-200/60 dark:border-amber-900/50">
-                    <div>
-                      <span className="text-[10px] text-slate-400 block mb-0.5">每次咖啡因(mg)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={600}
-                        value={caffeineMgPerUse}
-                        onChange={(e) => setCaffeineMgPerUse(e.target.value)}
-                        className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
-                      />
+                  <div className="space-y-2 pt-1 border-t border-amber-200/60 dark:border-amber-900/50">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <span className="text-[10px] text-slate-400 block mb-0.5">每次咖啡因(mg)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={600}
+                          value={caffeineMgPerUse}
+                          onChange={(e) => setCaffeineMgPerUse(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 block mb-0.5">冲泡容量(ml)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1500}
+                          value={caffeineVolPerUse}
+                          onChange={(e) => setCaffeineVolPerUse(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 block mb-0.5">饮品类型</span>
+                        <select
+                          value={caffeineDrinkCat}
+                          onChange={(e) => setCaffeineDrinkCat(e.target.value as DrinkCategory)}
+                          className="w-full px-1.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold outline-none"
+                        >
+                          <option value="coffee">咖啡</option>
+                          <option value="tea">纯茶</option>
+                          <option value="milk_tea">奶茶</option>
+                          <option value="soda_bottled">碳酸饮料</option>
+                          <option value="energy">功能饮料</option>
+                        </select>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-[10px] text-slate-400 block mb-0.5">冲泡容量(ml)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={1500}
-                        value={caffeineVolPerUse}
-                        onChange={(e) => setCaffeineVolPerUse(e.target.value)}
-                        className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
-                      />
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-slate-400 block mb-0.5">饮品类型</span>
-                      <select
-                        value={caffeineDrinkCat}
-                        onChange={(e) => setCaffeineDrinkCat(e.target.value as DrinkCategory)}
-                        className="w-full px-1.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold outline-none"
-                      >
-                        <option value="coffee">咖啡</option>
-                        <option value="tea">纯茶</option>
-                        <option value="milk_tea">奶茶</option>
-                        <option value="soda_bottled">碳酸饮料</option>
-                        <option value="energy">功能饮料</option>
-                      </select>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div>
+                        <span className="text-[10px] text-slate-400 block mb-0.5">控糖健康分级</span>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { id: 'clean', label: '绿灯', active: 'bg-emerald-500 text-white' },
+                              { id: 'moderate', label: '黄灯', active: 'bg-amber-500 text-white' },
+                              { id: 'unhealthy', label: '红灯', active: 'bg-rose-500 text-white' }
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setCaffeineHealthTier(opt.id)}
+                              className={`py-1 rounded-lg text-[11px] font-bold transition ${
+                                caffeineHealthTier === opt.id
+                                  ? opt.active
+                                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 block mb-0.5">每份含糖量(g)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={200}
+                          step="0.5"
+                          value={caffeineSugarG}
+                          onChange={(e) => setCaffeineSugarG(e.target.value)}
+                          className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1253,42 +1305,83 @@ export function ConsumableSection({
                 </label>
 
                 {caffeineSyncEnabled && (
-                  <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-amber-200/60 dark:border-amber-900/50">
-                    <div>
-                      <span className="text-[10px] text-slate-400 block mb-0.5">每次咖啡因(mg)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={600}
-                        value={caffeineMgPerUse}
-                        onChange={(e) => setCaffeineMgPerUse(e.target.value)}
-                        className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
-                      />
+                  <div className="space-y-2 pt-1 border-t border-amber-200/60 dark:border-amber-900/50">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <span className="text-[10px] text-slate-400 block mb-0.5">每次咖啡因(mg)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={600}
+                          value={caffeineMgPerUse}
+                          onChange={(e) => setCaffeineMgPerUse(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 block mb-0.5">冲泡容量(ml)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1500}
+                          value={caffeineVolPerUse}
+                          onChange={(e) => setCaffeineVolPerUse(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 block mb-0.5">饮品类型</span>
+                        <select
+                          value={caffeineDrinkCat}
+                          onChange={(e) => setCaffeineDrinkCat(e.target.value as DrinkCategory)}
+                          className="w-full px-1.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold outline-none"
+                        >
+                          <option value="coffee">咖啡</option>
+                          <option value="tea">纯茶</option>
+                          <option value="milk_tea">奶茶</option>
+                          <option value="soda_bottled">碳酸饮料</option>
+                          <option value="energy">功能饮料</option>
+                        </select>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-[10px] text-slate-400 block mb-0.5">冲泡容量(ml)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={1500}
-                        value={caffeineVolPerUse}
-                        onChange={(e) => setCaffeineVolPerUse(e.target.value)}
-                        className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
-                      />
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-slate-400 block mb-0.5">饮品类型</span>
-                      <select
-                        value={caffeineDrinkCat}
-                        onChange={(e) => setCaffeineDrinkCat(e.target.value as DrinkCategory)}
-                        className="w-full px-1.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold outline-none"
-                      >
-                        <option value="coffee">咖啡</option>
-                        <option value="tea">纯茶</option>
-                        <option value="milk_tea">奶茶</option>
-                        <option value="soda_bottled">碳酸饮料</option>
-                        <option value="energy">功能饮料</option>
-                      </select>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div>
+                        <span className="text-[10px] text-slate-400 block mb-0.5">控糖健康分级</span>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { id: 'clean', label: '绿灯', active: 'bg-emerald-500 text-white' },
+                              { id: 'moderate', label: '黄灯', active: 'bg-amber-500 text-white' },
+                              { id: 'unhealthy', label: '红灯', active: 'bg-rose-500 text-white' }
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setCaffeineHealthTier(opt.id)}
+                              className={`py-1 rounded-lg text-[11px] font-bold transition ${
+                                caffeineHealthTier === opt.id
+                                  ? opt.active
+                                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 block mb-0.5">每份含糖量(g)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={200}
+                          step="0.5"
+                          value={caffeineSugarG}
+                          onChange={(e) => setCaffeineSugarG(e.target.value)}
+                          className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}

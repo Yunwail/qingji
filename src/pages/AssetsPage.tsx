@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Archive, ArrowRightLeft, ChevronDown, ChevronRight, ChevronUp, Plus, Settings, Sliders, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences } from '../db/database';
@@ -30,6 +30,8 @@ interface AssetsPageProps {
   onClearExternalDebt?: () => void;
   highlightedReimburseTxId?: string | null;
   onClearHighlightedReimburseTx?: () => void;
+  externalItemsSubView?: 'gear' | 'consumables' | 'wishlist' | null;
+  onClearExternalItemsSubView?: () => void;
   onOpenTransfer: () => void;
   onQuickAddReimburse: () => void;
   onOpenInvoiceCenter: (options?: {
@@ -60,6 +62,8 @@ export function AssetsPage({
   onClearExternalDebt,
   highlightedReimburseTxId,
   onClearHighlightedReimburseTx,
+  externalItemsSubView,
+  onClearExternalItemsSubView,
   onOpenTransfer,
   onQuickAddReimburse,
   onOpenInvoiceCenter,
@@ -77,6 +81,13 @@ export function AssetsPage({
   const prefs = useLiveQuery(() => getPreferences(), []);
 
   const [itemsSubView, setItemsSubView] = useState<'gear' | 'consumables' | 'wishlist'>('gear');
+
+  useEffect(() => {
+    if (externalItemsSubView) {
+      setItemsSubView(externalItemsSubView);
+      onClearExternalItemsSubView?.();
+    }
+  }, [externalItemsSubView, onClearExternalItemsSubView]);
 
   const includeDebts = prefs?.includeDebtsInNetWorth ?? true;
   const activeDebtCount = debts.filter((d) => d.status === 'active').length;

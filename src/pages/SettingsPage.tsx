@@ -78,11 +78,13 @@ import {
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../utils/money';
 import { formatMonthLabel } from '../utils/date';
 import { DynamicIcon, SELECTABLE_ICON_NAMES } from '../components/common/DynamicIcon';
+import { maskAmount } from '../components/common/PrivacyEyeButton';
 import { ImportBillModal } from '../components/settings/ImportBillModal';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
 
 interface SettingsPageProps {
   month: string;
+  hideAmounts?: boolean;
   externalDrawer?: 'budget' | 'ai' | 'cloud' | null;
   onClearExternalDrawer?: () => void;
   onClose?: () => void;
@@ -101,6 +103,7 @@ const COLOR_PALETTE = [
 
 export function SettingsPage({
   month,
+  hideAmounts = false,
   externalDrawer,
   onClearExternalDrawer,
   onClose,
@@ -486,7 +489,7 @@ export function SettingsPage({
               <div className="text-sm font-bold text-slate-900 dark:text-white">预算管理</div>
               <div className="text-xs text-slate-400">
                 {budgetProgress.total
-                  ? `本月总预算 ${formatMoney(budgetProgress.total.budgetCents, { compact: true })} · 已用 ${budgetProgress.total.rawPercent}%`
+                  ? `本月总预算 ${maskAmount(formatMoney(budgetProgress.total.budgetCents, { compact: true }), hideAmounts)} · 已用 ${budgetProgress.total.rawPercent}%`
                   : '设置月总预算与分类预算预警'}
               </div>
             </div>
@@ -545,7 +548,7 @@ export function SettingsPage({
               <div className="text-sm font-bold text-slate-900 dark:text-white">固定支出前置规划</div>
               <div className="text-xs text-slate-400">
                 {fixedPlanSummary.activeCount > 0
-                  ? `${fixedPlanSummary.activeCount} 项 · 月摊 ${formatMoney(fixedPlanSummary.monthlyReserveCents)} · 全年 ${formatMoney(fixedPlanSummary.yearlyTotalCents, { compact: true })}`
+                  ? `${fixedPlanSummary.activeCount} 项 · 月摊 ${maskAmount(formatMoney(fixedPlanSummary.monthlyReserveCents), hideAmounts)} · 全年 ${maskAmount(formatMoney(fixedPlanSummary.yearlyTotalCents, { compact: true }), hideAmounts)}`
                   : '提前规划学费、健身房、话费、加速器等年/月固定支出'}
               </div>
             </div>
@@ -566,7 +569,7 @@ export function SettingsPage({
               <div className="text-sm font-bold text-slate-900 dark:text-white">物品管理（装备与消耗品）</div>
               <div className="text-xs text-slate-400">
                 {gearOverview.activeCount > 0 || consumableOverview.inUseCount > 0
-                  ? `在役装备 ${gearOverview.activeCount} 件（${formatMoney(gearOverview.activeDailyCostCents)}/天）· 消耗品 ${consumableOverview.inUseCount} 件`
+                  ? `在役装备 ${gearOverview.activeCount} 件（${maskAmount(formatMoney(gearOverview.activeDailyCostCents), hideAmounts)}/天）· 消耗品 ${consumableOverview.inUseCount} 件`
                   : '追踪数码/自行车/电脑日均持有成本与消耗品性价比'}
               </div>
             </div>
@@ -914,7 +917,7 @@ export function SettingsPage({
                               />
                             </div>
                             <div className="flex justify-between text-[10px] text-slate-400">
-                              <span>本月整类净支出 {formatMoney(parentProg.spentCents)}</span>
+                              <span>本月整类净支出 {maskAmount(formatMoney(parentProg.spentCents), hideAmounts)}</span>
                               <span>{parentProg.rawPercent}%</span>
                             </div>
                           </div>
@@ -942,7 +945,7 @@ export function SettingsPage({
                                 </div>
                                 {prog && (
                                   <div className="flex justify-between text-[10px] text-slate-400">
-                                    <span>本月 {formatMoney(prog.spentCents)}</span>
+                                    <span>本月 {maskAmount(formatMoney(prog.spentCents), hideAmounts)}</span>
                                     <span>{prog.rawPercent}%</span>
                                   </div>
                                 )}

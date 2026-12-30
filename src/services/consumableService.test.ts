@@ -166,4 +166,47 @@ describe('Consumable lifecycle & per-day / per-use cost tracking', () => {
     expect(exp.expiryStatus).toBe('expired');
     expect(exp.daysUntilExpiry).toBe(-2);
   });
+
+  it('propagates custom healthTier and sugarG from consumable caffeineSync into DrinkLog and preserves them in backup', async () => {
+    const sweetLatte = await createConsumable(
+      {
+        name: '焦糖玛奇朵速溶',
+        categoryLabel: '零食饮品',
+        totalAmountCents: 4990,
+        trackingMode: 'usage',
+        startImmediately: true,
+        purchaseDate: '2026-12-20',
+        totalUnits: 12,
+        caffeineSync: {
+          enabled: true,
+          caffeineMgPerUse: 65,
+          volumeMlPerUse: 240,
+          drinkCategory: 'coffee',
+          healthTier: 'unhealthy',
+          sugarG: 14.5
+        }
+      },
+      testDb
+    );
+
+    const { syncedCaffeineMg } = await logConsumableUsage(
+      sweetLatte.id,
+      { date: '2026-12-21', time: '09:30', count: 2 },
+      testDb
+    );
+    expect(syncedCaffeineMg).toBe(130);
+
+    const logs = await testDb.drinkLogs.toArray();
+    expect(logs).toHaveLength(1);
+    expect(logs[0].healthTier).toBe('unhealthy');
+    expect(logs[0].sugarG).toBe(29);
+    expect(logs[0].linkedConsumableId).toBe(sweetLatte.id);
+
+    const backup = await exportBackupJson(testDb);
+    await testDb.consumables.clear();
+    await restoreBackupJson(backup, testDb);
+    const restored = await testDb.consumables.get(sweetLatte.id);
+    expect(restored?.caffeineSync?.healthTier).toBe('unhealthy');
+    expect(restored?.caffeineSync?.sugarG).toBe(14.5);
+  });
 });

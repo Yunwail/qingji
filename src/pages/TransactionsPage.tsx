@@ -1,12 +1,39 @@
-import { useMemo, useState } from 'react';
-import { ArrowUpDown, ChevronLeft, ChevronRight, Hash, Receipt, Search, Settings, Sparkles, SlidersHorizontal, Store, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowUpDown,
+  Bell,
+  Check,
+  CheckSquare,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  FolderKanban,
+  Hash,
+  Receipt,
+  Search,
+  Settings,
+  Sparkles,
+  SlidersHorizontal,
+  Store,
+  Tag,
+  Trash2,
+  X
+} from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getMerchantAliasRules } from '../db/database';
 import type { Transaction } from '../types';
 import { computeBudgetProgress, computeMerchantSummaries, computePeriodSummary, computeTagSummaries } from '../services/statsService';
-import { inferMerchantFromTransaction } from '../services/merchantService';
-import { formatCategoryDisplayName, sortDailyTransactionsByCategory } from '../services/catalogService';
+import { buildMerchantSuggestions, inferMerchantFromTransaction } from '../services/merchantService';
+import { buildCategoryTree, formatCategoryDisplayName, sortDailyTransactionsByCategory } from '../services/catalogService';
+import { batchDeleteTransactions, batchUpdateTransactions } from '../services/ledgerService';
 import { isPendingReimbursement } from '../services/reimburseService';
+import {
+  computeTodayReminders,
+  getTodayReminderCollapseKey,
+  type TodayReminderCategory
+} from '../services/todayReminderService';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import {
   formatFriendlyDate,
   formatMonthLabel,
@@ -31,9 +58,11 @@ interface TransactionsPageProps {
   onEditTransaction: (tx: Transaction) => void;
   onOpenDebtDetail: (debtId: string) => void;
   onOpenReimburseTab: () => void;
+  onOpenReminderCategory?: (category: TodayReminderCategory) => void;
   onOpenAI: () => void;
   onOpenBudgetSettings: () => void;
   onOpenSettings: () => void;
+  onToast?: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
 export function TransactionsPage({
@@ -44,15 +73,58 @@ export function TransactionsPage({
   onEditTransaction,
   onOpenDebtDetail,
   onOpenReimburseTab,
+  onOpenReminderCategory,
   onOpenAI,
   onOpenBudgetSettings,
-  onOpenSettings
+  onOpenSettings,
+  onToast
 }: TransactionsPageProps) {
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
   const merchantAliasRules = useLiveQuery(() => getMerchantAliasRules(), []) ?? [];
+  const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
+  const careRoutines = useLiveQuery(() => db.careRoutines.toArray(), []) ?? [];
+  const fixedPlans = useLiveQuery(() => db.fixedPlans.toArray(), []) ?? [];
+  const wishlistItems = useLiveQuery(() => db.wishlistItems.toArray(), []) ?? [];
+  const debts = useLiveQuery(() => db.debts.toArray(), []) ?? [];
+
+  const todayStr = getLocalDateString();
+  const reminderCollapseKey = getTodayReminderCollapseKey(todayStr);
+  const [reminderCollapsed, setReminderCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(getTodayReminderCollapseKey()) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleReminderCollapsed = () => {
+    setReminderCollapsed((prev) => {
+      const next = !prev;
+      try {
+        if (next) localStorage.setItem(reminderCollapseKey, '1');
+        else localStorage.removeItem(reminderCollapseKey);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const todayReminders = useMemo(
+    () =>
+      computeTodayReminders({
+        consumables,
+        careRoutines,
+        fixedPlans,
+        wishlistItems,
+        debts,
+        todayStr
+      }),
+    [consumables, careRoutines, fixedPlans, wishlistItems, debts, todayStr]
+  );
 
   const [keyword, setKeyword] = useState('');
   const [searchAllMonths, setSearchAllMonths] = useState(false);
@@ -64,6 +136,38 @@ export function TransactionsPage({
   const [expandedAdjustDates, setExpandedAdjustDates] = useState<Record<string, boolean>>({});
   const [sortBy, setSortBy] = useState<TxSortKey>('date_desc');
   const [showFilters, setShowFilters] = useState(false);
+
+  // 批量编辑 / 批量删除状态
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchAction, setBatchAction] = useState<'category' | 'merchant' | 'tags' | null>(null);
+  const [batchCatTab, setBatchCatTab] = useState<'expense' | 'income'>('expense');
+  const [batchCategoryId, setBatchCategoryId] = useState('');
+  const [batchMerchantInput, setBatchMerchantInput] = useState('');
+  const [batchTagsInput, setBatchTagsInput] = useState('');
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+
+  const exitBatchMode = () => {
+    setBatchAction(null);
+    setBatchMode(false);
+    setSelectedIds(new Set());
+  };
+
+  useModalBackHandler(Boolean(batchAction), () => setBatchAction(null), 'tx_batch_sheet');
+  useModalBackHandler(batchMode && !batchAction, exitBatchMode, 'tx_batch_mode');
+
+  useEffect(() => {
+    setBatchAction(null);
+    setBatchMode(false);
+    setSelectedIds(new Set());
+  }, [month]);
+
+  const expenseCatTree = useMemo(() => buildCategoryTree(categories, 'expense'), [categories]);
+  const incomeCatTree = useMemo(() => buildCategoryTree(categories, 'income'), [categories]);
+  const merchantSuggestions = useMemo(
+    () => buildMerchantSuggestions(transactions, undefined, merchantAliasRules, 12),
+    [transactions, merchantAliasRules]
+  );
 
   const allTagSummaries = useMemo(() => computeTagSummaries(transactions), [transactions]);
   const activeTagStat = useMemo(
@@ -223,7 +327,130 @@ export function TransactionsPage({
     return groups;
   }, [filteredTxs, catMap, sortBy]);
 
+  const visibleSelectedIds = useMemo(() => {
+    if (!batchMode) return [];
+    return filteredTxs.filter((tx) => selectedIds.has(tx.id)).map((tx) => tx.id);
+  }, [batchMode, filteredTxs, selectedIds]);
+
+  const allFilteredSelected =
+    filteredTxs.length > 0 && visibleSelectedIds.length === filteredTxs.length;
+
+  const toggleSelectId = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filteredTxs.map((t) => t.id)));
+    }
+  };
+
+  const handleBatchApplyCategory = async () => {
+    if (visibleSelectedIds.length === 0 || !batchCategoryId) return;
+    setBatchSubmitting(true);
+    try {
+      const res = await batchUpdateTransactions(visibleSelectedIds, { categoryId: batchCategoryId });
+      onToast?.(
+        res.skippedCount > 0
+          ? `已修改 ${res.updatedCount} 笔分类，跳过 ${res.skippedCount} 笔不适用记录`
+          : `已批量修改 ${res.updatedCount} 笔流水的分类`,
+        res.updatedCount > 0 ? 'success' : 'info'
+      );
+      exitBatchMode();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : '批量改分类失败', 'error');
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
+  const handleBatchApplyMerchant = async (clearMerchant = false) => {
+    if (visibleSelectedIds.length === 0) return;
+    const val = clearMerchant ? '' : batchMerchantInput.trim();
+    if (!clearMerchant && !val) {
+      onToast?.('请输入商户/品牌名，或点击「清空商户」', 'error');
+      return;
+    }
+    setBatchSubmitting(true);
+    try {
+      const res = await batchUpdateTransactions(visibleSelectedIds, { merchant: val });
+      onToast?.(
+        res.skippedCount > 0
+          ? `${clearMerchant ? '已清空' : '已更新'} ${res.updatedCount} 笔商户，跳过 ${res.skippedCount} 笔校准/借贷记录`
+          : `${clearMerchant ? '已批量清空' : '已批量更新'} ${res.updatedCount} 笔流水的商户`,
+        res.updatedCount > 0 ? 'success' : 'info'
+      );
+      exitBatchMode();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : '批量改商户失败', 'error');
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
+  const handleBatchApplyTags = async () => {
+    if (visibleSelectedIds.length === 0) return;
+    const parsedTags = batchTagsInput
+      .split(/[\s,，#]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parsedTags.length === 0) {
+      onToast?.('请输入至少一个标签名称', 'error');
+      return;
+    }
+    setBatchSubmitting(true);
+    try {
+      const res = await batchUpdateTransactions(visibleSelectedIds, { addTags: parsedTags });
+      onToast?.(
+        res.skippedCount > 0
+          ? `已为 ${res.updatedCount} 笔流水追加标签，跳过 ${res.skippedCount} 笔校准/借贷记录`
+          : `已为 ${res.updatedCount} 笔流水追加标签`,
+        res.updatedCount > 0 ? 'success' : 'info'
+      );
+      exitBatchMode();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : '批量加标签失败', 'error');
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (visibleSelectedIds.length === 0) return;
+    if (
+      !window.confirm(
+        `确认批量删除已选的 ${visibleSelectedIds.length} 笔流水？（借贷与已报销流水将自动跳过保护，普通关联记录会自动解除关联）`
+      )
+    ) {
+      return;
+    }
+    setBatchSubmitting(true);
+    try {
+      const res = await batchDeleteTransactions(visibleSelectedIds);
+      const parts = [`已删除 ${res.deletedCount} 笔流水`];
+      if (res.unlinkedCount > 0) parts.push(`解除 ${res.unlinkedCount} 处模块关联`);
+      if (res.skippedCount > 0) parts.push(`跳过 ${res.skippedCount} 笔受保护记录`);
+      onToast?.(parts.join('，'), res.deletedCount > 0 ? 'success' : 'info');
+      exitBatchMode();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : '批量删除失败', 'error');
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
   const handleRowClick = (tx: Transaction) => {
+    if (batchMode) {
+      toggleSelectId(tx.id);
+      return;
+    }
     if (tx.debtId) {
       onOpenDebtDetail(tx.debtId);
       return;
@@ -460,6 +687,57 @@ export function TransactionsPage({
         )}
       </div>
 
+      {/* 可折叠「今日提醒条」（零待办时完全隐藏，手动折叠按天记忆） */}
+      {todayReminders.totalCount > 0 && (
+        <div className="surface-card rounded-2xl px-3.5 py-2.5 space-y-2">
+          <button
+            type="button"
+            onClick={toggleReminderCollapsed}
+            className="w-full flex items-center justify-between gap-2 text-left"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Bell className="w-4 h-4 text-amber-500 shrink-0" />
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                今日提醒 · {todayReminders.totalCount} 项待处理
+              </span>
+            </div>
+            <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-0.5 shrink-0">
+              {reminderCollapsed ? '展开' : '收起'}
+              {reminderCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+            </span>
+          </button>
+
+          {!reminderCollapsed && (
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {todayReminders.items.map((item) => {
+                const toneClass =
+                  item.tone === 'violet'
+                    ? 'bg-violet-50 text-violet-700 border-violet-200/80 dark:bg-violet-950/60 dark:text-violet-300 dark:border-violet-800'
+                    : item.tone === 'rose'
+                      ? 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
+                      : item.tone === 'blue'
+                        ? 'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800'
+                        : item.tone === 'amber'
+                          ? 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
+                return (
+                  <button
+                    key={item.category}
+                    type="button"
+                    onClick={() => onOpenReminderCategory?.(item.category)}
+                    title={item.detail}
+                    className={`px-2.5 py-1 rounded-full border text-[11px] font-bold flex items-center gap-1 active:scale-95 transition ${toneClass}`}
+                  >
+                    <span>{item.label}</span>
+                    <ChevronRight className="w-3 h-3 opacity-70" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 极简轻量化单行待报销提醒条 */}
       {pendingReimburseStats.count > 0 && (
         <button
@@ -483,28 +761,72 @@ export function TransactionsPage({
         </button>
       )}
 
-      {/* 常驻显眼搜索栏（支持搜索本月或一键切换搜全部月份） */}
+      {/* 常驻显眼搜索栏 + 轻量批量模式切换 */}
       <div className="space-y-2">
-        <div className="flex items-center gap-2 surface-card rounded-2xl px-3.5 py-2.5">
-          <Search className="w-4 h-4 text-emerald-500 shrink-0" />
-          <input
-            type="text"
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            placeholder="搜索备注、商户、分类、账户或 #标签（如：瑞幸、食堂、#旅行）..."
-            className="flex-1 min-w-0 bg-transparent text-xs outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
-          />
-          {keyword && (
+        <div className="flex items-center gap-2">
+          <div className="flex-1 min-w-0 flex items-center gap-2 surface-card rounded-2xl px-3.5 py-2.5">
+            <Search className="w-4 h-4 text-emerald-500 shrink-0" />
+            <input
+              type="text"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="搜索备注、商户、分类、账户或 #标签..."
+              className="flex-1 min-w-0 bg-transparent text-xs outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+            />
+            {keyword && (
+              <button
+                type="button"
+                onClick={() => setKeyword('')}
+                className="p-0.5 text-slate-400 hover:text-slate-600"
+                aria-label="清空搜索"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (batchMode) exitBatchMode();
+              else setBatchMode(true);
+            }}
+            className={`px-3 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-1 shrink-0 transition active:scale-95 ${
+              batchMode
+                ? 'bg-slate-900 text-white dark:bg-emerald-500 dark:text-white shadow-sm'
+                : 'surface-card text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            <span>{batchMode ? '完成' : '批量'}</span>
+          </button>
+        </div>
+
+        {/* 批量选择顶部控制条 */}
+        {batchMode && (
+          <div className="rounded-2xl bg-slate-900 dark:bg-slate-800 text-white px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
             <button
               type="button"
-              onClick={() => setKeyword('')}
-              className="p-0.5 text-slate-400 hover:text-slate-600"
-              aria-label="清空搜索"
+              onClick={toggleSelectAllFiltered}
+              className="font-bold text-emerald-400 active:opacity-80"
             >
-              <X className="w-4 h-4" />
+              {allFilteredSelected
+                ? '取消全选'
+                : `全选当前筛选（${filteredTxs.length} 条）`}
             </button>
-          )}
-        </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <span className="text-[11px] text-slate-300 tabular-nums">
+                已选 <strong className="text-white">{visibleSelectedIds.length}</strong> 笔
+              </span>
+              <button
+                type="button"
+                onClick={exitBatchMode}
+                className="text-[11px] text-slate-300 hover:text-white"
+              >
+                退出
+              </button>
+            </div>
+          </div>
+        )}
 
         {keyword.trim() && !filterTag && !filterMerchant && (
           <div className="flex items-center justify-between px-1 text-[11px]">
@@ -661,13 +983,29 @@ export function TransactionsPage({
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {filteredTxs.map((tx) => {
               const meta = renderTxMeta(tx);
+              const isSelected = batchMode && selectedIds.has(tx.id);
               return (
                 <button
                   key={tx.id}
                   type="button"
                   onClick={() => handleRowClick(tx)}
-                  className="w-full px-4 py-3 flex items-center gap-3 text-left active:bg-slate-50 dark:active:bg-slate-800/60 transition"
+                  className={`w-full px-4 py-3 flex items-center gap-3 text-left transition ${
+                    isSelected
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/35'
+                      : 'active:bg-slate-50 dark:active:bg-slate-800/60'
+                  }`}
                 >
+                  {batchMode && (
+                    <span
+                      className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition ${
+                        isSelected
+                          ? 'bg-emerald-500 border-emerald-500 text-white'
+                          : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                      }`}
+                    >
+                      {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.6]" />}
+                    </span>
+                  )}
                   <div
                     className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
                     style={{ backgroundColor: `${meta.color}14`, color: meta.color }}
@@ -754,13 +1092,29 @@ export function TransactionsPage({
                     <>
                       {visibleItems.map((tx) => {
                         const meta = renderTxMeta(tx);
+                        const isSelected = batchMode && selectedIds.has(tx.id);
                         return (
                           <button
                             key={tx.id}
                             type="button"
                             onClick={() => handleRowClick(tx)}
-                            className="w-full px-4 py-3 flex items-center gap-3 text-left active:bg-slate-50 dark:active:bg-slate-800/60 transition"
+                            className={`w-full px-4 py-3 flex items-center gap-3 text-left transition ${
+                              isSelected
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/35'
+                                : 'active:bg-slate-50 dark:active:bg-slate-800/60'
+                            }`}
                           >
+                            {batchMode && (
+                              <span
+                                className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition ${
+                                  isSelected
+                                    ? 'bg-emerald-500 border-emerald-500 text-white'
+                                    : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                                }`}
+                              >
+                                {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.6]" />}
+                              </span>
+                            )}
                             <div
                               className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
                               style={{ backgroundColor: `${meta.color}14`, color: meta.color }}
@@ -832,16 +1186,264 @@ export function TransactionsPage({
         </div>
       )}
 
-      {/* 右下角清晰悬浮 AI 快记胶囊（修复此前无效透明度类导致隐身的 Bug） */}
-      <button
-        type="button"
-        onClick={onOpenAI}
-        className="fixed right-4 bottom-20 z-30 h-11 px-4 rounded-full bg-slate-900 dark:bg-emerald-500 text-white shadow-lg shadow-black/20 dark:shadow-emerald-500/25 flex items-center gap-1.5 active:scale-95 transition"
-        aria-label="AI 识别快记"
-      >
-        <Sparkles className="w-4 h-4 text-emerald-400 dark:text-white" />
-        <span className="text-xs font-bold">AI 快记</span>
-      </button>
+      {/* 右下角清晰悬浮 AI 快记胶囊（批量模式下隐藏避免遮挡底部操作栏） */}
+      {!batchMode && (
+        <button
+          type="button"
+          onClick={onOpenAI}
+          className="fixed right-4 bottom-20 z-30 h-11 px-4 rounded-full bg-slate-900 dark:bg-emerald-500 text-white shadow-lg shadow-black/20 dark:shadow-emerald-500/25 flex items-center gap-1.5 active:scale-95 transition"
+          aria-label="AI 识别快记"
+        >
+          <Sparkles className="w-4 h-4 text-emerald-400 dark:text-white" />
+          <span className="text-xs font-bold">AI 快记</span>
+        </button>
+      )}
+
+      {/* 批量模式底部悬浮操作栏（z-[45] 覆盖底部导航栏，含 safe-pb） */}
+      {batchMode && (
+        <div className="fixed bottom-0 left-0 right-0 z-[45] bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800 shadow-2xl safe-pb">
+          <div className="max-w-lg mx-auto px-3 py-2.5 space-y-2">
+            <div className="flex items-center justify-between text-[11px] px-1">
+              <span className="font-bold text-slate-700 dark:text-slate-200 tabular-nums">
+                已选择 {visibleSelectedIds.length} 笔流水
+              </span>
+              <span className="text-slate-400">余额校准与借贷记录将自动跳过</span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              <button
+                type="button"
+                disabled={visibleSelectedIds.length === 0 || batchSubmitting}
+                onClick={() => {
+                  setBatchCatTab('expense');
+                  const firstChild = expenseCatTree[0]?.children[0]?.id ?? expenseCatTree[0]?.parent.id ?? '';
+                  setBatchCategoryId(firstChild);
+                  setBatchAction('category');
+                }}
+                className="py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[11px] font-bold flex flex-col items-center gap-1 disabled:opacity-40 active:scale-95 transition"
+              >
+                <FolderKanban className="w-4 h-4 text-blue-500" />
+                <span>改分类</span>
+              </button>
+              <button
+                type="button"
+                disabled={visibleSelectedIds.length === 0 || batchSubmitting}
+                onClick={() => {
+                  setBatchMerchantInput('');
+                  setBatchAction('merchant');
+                }}
+                className="py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[11px] font-bold flex flex-col items-center gap-1 disabled:opacity-40 active:scale-95 transition"
+              >
+                <Store className="w-4 h-4 text-emerald-500" />
+                <span>改商户</span>
+              </button>
+              <button
+                type="button"
+                disabled={visibleSelectedIds.length === 0 || batchSubmitting}
+                onClick={() => {
+                  setBatchTagsInput('');
+                  setBatchAction('tags');
+                }}
+                className="py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[11px] font-bold flex flex-col items-center gap-1 disabled:opacity-40 active:scale-95 transition"
+              >
+                <Tag className="w-4 h-4 text-indigo-500" />
+                <span>加标签</span>
+              </button>
+              <button
+                type="button"
+                disabled={visibleSelectedIds.length === 0 || batchSubmitting}
+                onClick={() => void handleBatchDelete()}
+                className="py-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 text-[11px] font-bold flex flex-col items-center gap-1 disabled:opacity-40 active:scale-95 transition"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>批量删除</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 批量操作子抽屉：改分类 / 改商户 / 加标签 */}
+      {batchAction && (
+        <div
+          className="fixed inset-0 z-[55] bg-black/50 flex items-end sm:items-center justify-center pt-10"
+          onClick={() => setBatchAction(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[82dvh] flex flex-col space-y-3.5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                {batchAction === 'category'
+                  ? `批量改分类（已选 ${visibleSelectedIds.length} 笔）`
+                  : batchAction === 'merchant'
+                    ? `批量改商户（已选 ${visibleSelectedIds.length} 笔）`
+                    : `批量追加标签（已选 ${visibleSelectedIds.length} 笔）`}
+              </h3>
+              <button type="button" onClick={() => setBatchAction(null)} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {batchAction === 'category' && (
+              <>
+                <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold">
+                  {(
+                    [
+                      { id: 'expense', label: '支出 / 退款分类' },
+                      { id: 'income', label: '收入分类' }
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setBatchCatTab(t.id);
+                        const tree = t.id === 'expense' ? expenseCatTree : incomeCatTree;
+                        setBatchCategoryId(tree[0]?.children[0]?.id ?? tree[0]?.parent.id ?? '');
+                      }}
+                      className={`py-1.5 rounded-lg transition ${
+                        batchCatTab === t.id
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+                  {(batchCatTab === 'expense' ? expenseCatTree : incomeCatTree).map((group) => (
+                    <div key={group.parent.id} className="space-y-1.5">
+                      <div className="text-[11px] font-bold text-slate-400">{group.parent.name}</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(group.children.length > 0 ? group.children : [group.parent]).map((cat) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => setBatchCategoryId(cat.id)}
+                            className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold transition ${
+                              batchCategoryId === cat.id
+                                ? 'bg-emerald-500 text-white shadow-sm'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {cat.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={!batchCategoryId || batchSubmitting}
+                  onClick={() => void handleBatchApplyCategory()}
+                  className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  {batchSubmitting ? '正在更新...' : '确认修改分类（自动跳过不匹配类型）'}
+                </button>
+              </>
+            )}
+
+            {batchAction === 'merchant' && (
+              <>
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={batchMerchantInput}
+                    onChange={(e) => setBatchMerchantInput(e.target.value)}
+                    placeholder="输入目标商户/品牌（如：瑞幸、食堂、Steam）..."
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  />
+                  {merchantSuggestions.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-slate-400">历史高频商户快捷点选</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {merchantSuggestions.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setBatchMerchantInput(m)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
+                              batchMerchantInput === m
+                                ? 'bg-emerald-500 text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={batchSubmitting}
+                    onClick={() => void handleBatchApplyMerchant(true)}
+                    className="py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold"
+                  >
+                    清空商户
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!batchMerchantInput.trim() || batchSubmitting}
+                    onClick={() => void handleBatchApplyMerchant(false)}
+                    className="col-span-2 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    {batchSubmitting ? '正在更新...' : '应用商户（自动别名归一化）'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {batchAction === 'tags' && (
+              <>
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={batchTagsInput}
+                    onChange={(e) => setBatchTagsInput(e.target.value)}
+                    placeholder="输入要追加的标签（多个用空格或逗号分隔）..."
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                  />
+                  {allTagSummaries.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-slate-400">已有专项标签快捷点选</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {allTagSummaries.slice(0, 12).map((ts) => (
+                          <button
+                            key={ts.tag}
+                            type="button"
+                            onClick={() =>
+                              setBatchTagsInput((prev) =>
+                                prev.trim() ? `${prev.trim()} ${ts.tag}` : ts.tag
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold"
+                          >
+                            #{ts.tag}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={!batchTagsInput.trim() || batchSubmitting}
+                  onClick={() => void handleBatchApplyTags()}
+                  className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  {batchSubmitting ? '正在追加...' : '确认追加标签（保留原有标签）'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

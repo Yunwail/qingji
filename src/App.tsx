@@ -80,6 +80,7 @@ export default function App() {
   });
   const [aiHealthOpen, setAiHealthOpen] = useState(false);
   const [highlightedReimburseTxId, setHighlightedReimburseTxId] = useState<string | null>(null);
+  const [externalItemsSubView, setExternalItemsSubView] = useState<'gear' | 'consumables' | 'wishlist' | null>(null);
   const [fixedPlansOpen, setFixedPlansOpen] = useState(false);
 
   const openSettings = useCallback((drawer: 'budget' | 'ai' | 'cloud' | null = null) => {
@@ -422,9 +423,25 @@ export default function App() {
                     setActiveTab('assets');
                     setAssetsSubTab('reimburse');
                   }}
+                  onOpenReminderCategory={(category) => {
+                    if (category === 'fixedPlans') {
+                      setFixedPlansOpen(true);
+                    } else if (category === 'debts') {
+                      setActiveTab('assets');
+                      setAssetsSubTab('debts');
+                    } else if (category === 'wishlist') {
+                      setExternalItemsSubView('wishlist');
+                      setActiveTab('assets');
+                      setAssetsSubTab('items');
+                    } else {
+                      setActiveTab('health');
+                      setHealthSubTab('supplements');
+                    }
+                  }}
                   onOpenAI={() => setAiOpen(true)}
                   onOpenBudgetSettings={() => openSettings('budget')}
                   onOpenSettings={() => openSettings(null)}
+                  onToast={(m, v) => showToast(m, v)}
                 />
               )}
 
@@ -466,6 +483,8 @@ export default function App() {
                   onClearExternalDebt={() => setSelectedDebtIdExternal(null)}
                   highlightedReimburseTxId={highlightedReimburseTxId}
                   onClearHighlightedReimburseTx={() => setHighlightedReimburseTxId(null)}
+                  externalItemsSubView={externalItemsSubView}
+                  onClearExternalItemsSubView={() => setExternalItemsSubView(null)}
                   onOpenTransfer={() => handleOpenNewRecord('transfer')}
                   onQuickAddReimburse={() => handleOpenNewRecord('expense', REIMBURSE_CATEGORY_ID)}
                   onOpenInvoiceCenter={(opts) =>
@@ -493,6 +512,7 @@ export default function App() {
                 <Suspense fallback={<LazyPageFallback />}>
                   <SettingsPage
                     month={month}
+                    hideAmounts={hideAmounts}
                     externalDrawer={settingsExternalDrawer}
                     onClearExternalDrawer={() => setSettingsExternalDrawer(null)}
                     onClose={closeSettings}

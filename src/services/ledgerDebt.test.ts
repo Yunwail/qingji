@@ -1,14 +1,23 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ensureDatabaseInitialized, QingJiDB } from '../db/database';
 import {
+  batchDeleteTransactions,
+  batchUpdateTransactions,
   calibrateAccountBalance,
   computeAccountBalances,
   createTransaction,
   deleteTransactionWithSnapshot,
   getAccountCurrentBalance,
+  inspectTransactionLinks,
   restoreTransactionSnapshot,
   updateTransaction
 } from './ledgerService';
+import { settleReimbursement } from './reimburseService';
+import { createDrinkLog } from './drinkService';
+import { createConsumable } from './consumableService';
+import { createGearItem } from './gearService';
+import { createWishlistItem } from './wishlistService';
+import { saveMerchantAliasRules } from '../db/database';
 import { addDebtRepayment, createDebt, deleteDebt, deleteDebtRepayment } from './debtService';
 import { computeBudgetProgress, computeNetWorthSummary, computePeriodSummary } from './statsService';
 import { upsertBudget } from './catalogService';
@@ -408,5 +417,226 @@ describe('Ledger + Debt + Stats financial invariants (fake-indexeddb)', () => {
     expect(allCats.some((c) => c.id === 'cat_p_daily')).toBe(true);
     expect(allCats.some((c) => c.id === 'cat_p_fun')).toBe(true);
     expect(allCats.some((c) => c.id === 'cat_food')).toBe(false);
+  });
+
+  it('blocks deleting/mutating reimbursed transactions and atomically unlinks + restores 5 cross-module FKs', async () => {
+    // 1. 报销保护：已报销垫付单与报销到账退款流水禁止直接删除与修改金额
+    const reimbExp = await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 12000,
+        categoryId: 'cat_s_other_reimburse',
+        accountId: 'acc_alipay',
+        date: '2026-12-10',
+        note: '实验室试剂垫付'
+      },
+      testDb
+    );
+    const { refundTx } = await settleReimbursement(
+      { expenseTxId: reimbExp.id, accountId: 'acc_bank', amountCents: 12000, date: '2026-12-20' },
+      testDb
+    );
+
+    const expInspect = await inspectTransactionLinks(reimbExp.id, testDb);
+    expect(expInspect.isReimbursedExpense).toBe(true);
+    const refInspect = await inspectTransactionLinks(refundTx.id, testDb);
+    expect(refInspect.isReimburseRefundTx).toBe(true);
+
+    await expect(deleteTransactionWithSnapshot(reimbExp.id, testDb)).rejects.toThrow(/报销/);
+    await expect(deleteTransactionWithSnapshot(refundTx.id, testDb)).rejects.toThrow(/报销/);
+    await expect(updateTransaction(reimbExp.id, { amountCents: 9900 }, testDb)).rejects.toThrow(/报销/);
+
+    // 2. 跨模块外键原子解绑 + 5 秒撤销原子回绑
+    const normalTx = await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 990,
+        categoryId: 'cat_s_fun_drink',
+        accountId: 'acc_wechat',
+        date: '2026-12-21',
+        note: '瑞幸冰美式'
+      },
+      testDb
+    );
+
+    const drink = await createDrinkLog(
+      {
+        name: '瑞幸冰美式',
+        category: 'coffee',
+        date: '2026-12-21',
+        time: '10:00',
+        caffeineMg: 150,
+        volumeMl: 480,
+        priceCents: 990,
+        syncToLedger: false
+      },
+      testDb
+    );
+    await testDb.drinkLogs.update(drink.id, { linkedTransactionId: normalTx.id });
+
+    const cons = await createConsumable(
+      {
+        name: '挂耳咖啡',
+        categoryLabel: '零食饮品',
+        totalAmountCents: 990,
+        trackingMode: 'usage',
+        startImmediately: true,
+        purchaseDate: '2026-12-21',
+        existingTransactionId: normalTx.id
+      },
+      testDb
+    );
+
+    const gear = await createGearItem(
+      {
+        name: '咖啡杯',
+        categoryLabel: '生活好物',
+        purchasePriceCents: 990,
+        purchaseDate: '2026-12-21',
+        existingTransactionId: normalTx.id
+      },
+      testDb
+    );
+
+    await testDb.invoices.add({
+      id: 'inv_link_1',
+      transactionId: normalTx.id,
+      title: '饮品电子发票',
+      amountCents: 990,
+      issueDate: '2026-12-21',
+      status: 'unused',
+      fileName: 'a.png',
+      mimeType: 'image/png',
+      fileDataUrl: 'data:image/png;base64,AA==',
+      fileSizeBytes: 2,
+      note: '',
+      createdAt: 1,
+      updatedAt: 1
+    });
+
+    const wish = await createWishlistItem(
+      { name: '手冲壶', estimatedPriceCents: 990, coolingDays: 3, startDate: '2026-12-15' },
+      testDb
+    );
+    await testDb.wishlistItems.update(wish.id, { linkedTransactionId: normalTx.id });
+
+    const inspection = await inspectTransactionLinks(normalTx.id, testDb);
+    expect(inspection.drinkLogCount).toBe(1);
+    expect(inspection.consumableCount).toBe(1);
+    expect(inspection.gearCount).toBe(1);
+    expect(inspection.invoiceCount).toBe(1);
+    expect(inspection.wishlistCount).toBe(1);
+    expect(inspection.totalCrossModuleLinks).toBe(5);
+
+    const snapshot = await deleteTransactionWithSnapshot(normalTx.id, testDb);
+    expect((await testDb.drinkLogs.get(drink.id))?.linkedTransactionId).toBeUndefined();
+    expect((await testDb.consumables.get(cons.id))?.transactionId).toBeUndefined();
+    expect((await testDb.gearItems.get(gear.id))?.transactionId).toBeUndefined();
+    expect((await testDb.invoices.get('inv_link_1'))?.transactionId).toBeUndefined();
+    expect((await testDb.wishlistItems.get(wish.id))?.linkedTransactionId).toBeUndefined();
+
+    // 5 秒撤销原子恢复所有 5 张表外键
+    await restoreTransactionSnapshot(snapshot, testDb);
+    expect((await testDb.drinkLogs.get(drink.id))?.linkedTransactionId).toBe(normalTx.id);
+    expect((await testDb.consumables.get(cons.id))?.transactionId).toBe(normalTx.id);
+    expect((await testDb.gearItems.get(gear.id))?.transactionId).toBe(normalTx.id);
+    expect((await testDb.invoices.get('inv_link_1'))?.transactionId).toBe(normalTx.id);
+    expect((await testDb.wishlistItems.get(wish.id))?.linkedTransactionId).toBe(normalTx.id);
+  });
+
+  it('batchUpdateTransactions and batchDeleteTransactions normalize merchants, preserve tags, guard directions, and skip protected txs', async () => {
+    await saveMerchantAliasRules([{ alias: '校内一食堂', canonical: '食堂', group: 'canteen' }], testDb);
+
+    const exp1 = await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 1500,
+        categoryId: 'cat_s_daily_meals',
+        accountId: 'acc_wechat',
+        date: '2026-12-22',
+        tags: ['午饭'],
+        note: '午饭'
+      },
+      testDb
+    );
+    const inc1 = await createTransaction(
+      {
+        type: 'income',
+        amountCents: 50000,
+        categoryId: 'cat_s_inc_stipend',
+        accountId: 'acc_bank',
+        date: '2026-12-22',
+        note: '助研津贴'
+      },
+      testDb
+    );
+    const adj1 = (await calibrateAccountBalance('acc_alipay', 10000, '2026-12-22', '校准', testDb))!;
+    const debt = await createDebt(
+      { direction: 'lend', person: '王五', principalCents: 30000, date: '2026-12-22', syncAccount: true, accountId: 'acc_bank' },
+      testDb
+    );
+    const reimbExp = await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 8000,
+        categoryId: 'cat_s_other_reimburse',
+        accountId: 'acc_alipay',
+        date: '2026-12-22',
+        note: '待报销耗材'
+      },
+      testDb
+    );
+    const { refundTx: reimbRefund } = await settleReimbursement(
+      { expenseTxId: reimbExp.id, accountId: 'acc_bank', amountCents: 8000, date: '2026-12-23' },
+      testDb
+    );
+
+    // 1. 批量改支出分类：exp1 命中，inc1（收入方向不匹配）、adj1（校准）、debt（借贷）自动跳过
+    const catRes = await batchUpdateTransactions(
+      [exp1.id, inc1.id, adj1.id, debt.transactionId!],
+      { categoryId: 'cat_s_fun_drink' },
+      testDb
+    );
+    expect(catRes).toEqual({ updatedCount: 1, skippedCount: 3 });
+    expect((await testDb.transactions.get(exp1.id))?.categoryId).toBe('cat_s_fun_drink');
+    expect((await testDb.transactions.get(inc1.id))?.categoryId).toBe('cat_s_inc_stipend');
+
+    // 2. 批量改商户 + 追加标签（去重且保留已有标签）
+    const metaRes = await batchUpdateTransactions(
+      [exp1.id, inc1.id, adj1.id],
+      { merchant: '校内一食堂', addTags: ['午饭', '校园'] },
+      testDb
+    );
+    expect(metaRes).toEqual({ updatedCount: 2, skippedCount: 1 });
+    const updatedExp = (await testDb.transactions.get(exp1.id))!;
+    expect(updatedExp.merchant).toBe('食堂');
+    expect(updatedExp.tags).toEqual(['午饭', '校园']);
+
+    // 3. 批量删除：删除普通流水并自动解绑外键，安全跳过借贷与已报销/报销退款流水
+    const drink = await createDrinkLog(
+      {
+        name: '可乐',
+        category: 'soda_bottled',
+        date: '2026-12-22',
+        time: '12:00',
+        caffeineMg: 35,
+        volumeMl: 500,
+        priceCents: 350,
+        syncToLedger: false
+      },
+      testDb
+    );
+    await testDb.drinkLogs.update(drink.id, { linkedTransactionId: exp1.id });
+
+    const delRes = await batchDeleteTransactions(
+      [exp1.id, inc1.id, debt.transactionId!, reimbExp.id, reimbRefund.id],
+      testDb
+    );
+    expect(delRes).toEqual({ deletedCount: 2, skippedCount: 3, unlinkedCount: 1 });
+    expect(await testDb.transactions.get(exp1.id)).toBeUndefined();
+    expect(await testDb.transactions.get(reimbExp.id)).toBeDefined();
+    expect(await testDb.transactions.get(reimbRefund.id)).toBeDefined();
+    expect(await testDb.transactions.get(debt.transactionId!)).toBeDefined();
+    expect((await testDb.drinkLogs.get(drink.id))?.linkedTransactionId).toBeUndefined();
   });
 });

@@ -8,12 +8,15 @@ import {
   CYCLE_LABELS,
   deleteFixedPlan,
   FIXED_PLAN_TEMPLATES,
+  getFixedPlanDueStatus,
+  isPlanRecordedInCurrentPeriod,
   normalizePlanAmounts,
   recordTransactionFromFixedPlan,
   saveFixedPlan,
   toggleFixedPlanActive
 } from '../../services/fixedPlanService';
 import { buildCategoryTree, formatCategoryDisplayName } from '../../services/catalogService';
+import { getLocalDateString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
 import { MoneyDisplay } from '../common/MoneyDisplay';
@@ -34,14 +37,19 @@ export function FixedExpensePlanModal({
   onClose,
   onToast
 }: FixedExpensePlanModalProps) {
-  const plans =
-    useLiveQuery(
-      () =>
-        db.fixedPlans
-          .toArray()
-          .then((l) => l.sort((a, b) => Number(b.isActive) - Number(a.isActive) || b.createdAt - a.createdAt)),
-      []
-    ) ?? [];
+  const rawPlans = useLiveQuery(() => db.fixedPlans.toArray(), []) ?? [];
+  const todayStr = getLocalDateString();
+  const plans = useMemo(() => {
+    const rank = (plan: FixedExpensePlan): number => {
+      const s = getFixedPlanDueStatus(plan, todayStr).status;
+      if (s === 'overdue') return 0;
+      if (s === 'due_soon') return 1;
+      if (s === 'pending') return 2;
+      if (s === 'recorded') return 3;
+      return 4; // inactive
+    };
+    return [...rawPlans].sort((a, b) => rank(a) - rank(b) || b.createdAt - a.createdAt);
+  }, [rawPlans, todayStr]);
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const activeAccounts = accounts.filter((a) => !a.isArchived);
@@ -138,7 +146,11 @@ export function FixedExpensePlanModal({
       onToast('请先创建至少一个可用账户', 'error');
       return;
     }
-    if (!window.confirm(`确认按「${plan.name}」一键记一笔 ${formatMoney(plan.amountCents)} 支出到今日明细？`)) {
+    const alreadyRecorded = isPlanRecordedInCurrentPeriod(plan, todayStr);
+    const confirmText = alreadyRecorded
+      ? `「${plan.name}」本期已记过一次，确定要重复记一笔 ${formatMoney(plan.amountCents)} 支出吗？`
+      : `确认按「${plan.name}」一键记一笔 ${formatMoney(plan.amountCents)} 支出到今日明细？`;
+    if (!window.confirm(confirmText)) {
       return;
     }
     try {
@@ -253,13 +265,16 @@ export function FixedExpensePlanModal({
               const { monthlyCents, yearlyCents } = normalizePlanAmounts(plan);
               const catName = formatCategoryDisplayName(plan.categoryId, catMap);
               const accName = plan.accountId ? accMap.get(plan.accountId)?.name : undefined;
+              const dueInfo = getFixedPlanDueStatus(plan, todayStr);
               return (
                 <div
                   key={plan.id}
                   className={`bg-white dark:bg-slate-900 rounded-2xl p-4 border shadow-sm space-y-2.5 transition ${
-                    plan.isActive
-                      ? 'border-slate-100 dark:border-slate-800'
-                      : 'border-slate-200 dark:border-slate-800 opacity-55'
+                    !plan.isActive
+                      ? 'border-slate-200 dark:border-slate-800 opacity-55'
+                      : dueInfo.status === 'overdue' || dueInfo.status === 'due_soon'
+                        ? 'border-amber-300/80 dark:border-amber-800/70'
+                        : 'border-slate-100 dark:border-slate-800'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -283,9 +298,26 @@ export function FixedExpensePlanModal({
                         <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
                           {plan.name}
                         </span>
-                        {!plan.isActive && (
+                        {!plan.isActive ? (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-400">
                             已暂停
+                          </span>
+                        ) : dueInfo.status === 'recorded' ? (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                            <CheckCircle2 className="w-3 h-3" />
+                            本期已记
+                          </span>
+                        ) : dueInfo.status === 'overdue' ? (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300">
+                            已过账单日
+                          </span>
+                        ) : dueInfo.status === 'due_soon' ? (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+                            {dueInfo.daysUntilDue === 0 ? '今日账单日' : `${dueInfo.daysUntilDue}天后账单日`}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                            待入账
                           </span>
                         )}
                       </div>
@@ -299,13 +331,15 @@ export function FixedExpensePlanModal({
 
                     <div className="text-right shrink-0">
                       <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
-                        {formatMoney(plan.amountCents)}
-                        <span className="text-[10px] font-normal text-slate-400">/{CYCLE_LABELS[plan.cycle].replace('每', '')}</span>
+                        {maskAmount(formatMoney(plan.amountCents), hideAmounts)}
+                        {!hideAmounts && (
+                          <span className="text-[10px] font-normal text-slate-400">/{CYCLE_LABELS[plan.cycle].replace('每', '')}</span>
+                        )}
                       </div>
                       <div className="text-[11px] text-violet-600 dark:text-violet-400 font-semibold tabular-nums mt-0.5">
                         {plan.cycle === 'monthly'
-                          ? `全年 ${formatMoney(yearlyCents, { compact: true })}`
-                          : `月摊 ${formatMoney(monthlyCents)}`}
+                          ? `全年 ${maskAmount(formatMoney(yearlyCents, { compact: true }), hideAmounts)}`
+                          : `月摊 ${maskAmount(formatMoney(monthlyCents), hideAmounts)}`}
                       </div>
                     </div>
                   </div>
@@ -314,10 +348,14 @@ export function FixedExpensePlanModal({
                     <button
                       type="button"
                       onClick={() => void handleQuickRecord(plan)}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold flex items-center gap-1 active:scale-95"
+                      className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1 active:scale-95 ${
+                        dueInfo.status === 'recorded'
+                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300'
+                          : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                      }`}
                     >
                       <ReceiptText className="w-3.5 h-3.5" />
-                      一键记一笔
+                      {dueInfo.status === 'recorded' ? '再记一笔' : '一键记一笔'}
                     </button>
 
                     <div className="flex items-center gap-2">

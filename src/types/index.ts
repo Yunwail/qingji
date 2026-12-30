@@ -282,6 +282,10 @@ export interface FixedExpensePlan {
   dueMonth?: number;
   /** 每期扣款/缴费日 1~31（选填） */
   dueDay?: number;
+  /** 最近一次通过一键入账记录的周期键（如 2026-12 / 2026-Q4 / 2026） */
+  lastRecordedPeriod?: string;
+  /** 最近一次通过一键入账记录的时间戳（毫秒） */
+  lastRecordedAt?: number;
   isActive: boolean;
   note: string;
   createdAt: number;
@@ -314,6 +318,10 @@ export interface ConsumableCaffeineSync {
   volumeMlPerUse: number;
   /** 对应饮品分类（默认 coffee） */
   drinkCategory: DrinkCategory;
+  /** 同步写入饮品记录的默认健康分级（默认 clean） */
+  healthTier?: DrinkHealthTier;
+  /** 每次使用含游离糖克数（g，默认 0） */
+  sugarG?: number;
 }
 
 export interface ConsumableUsageLog {
@@ -634,9 +642,20 @@ export interface CareRoutineItem {
   updatedAt: number;
 }
 
+export interface TransactionUnlinkedRefs {
+  drinkLogIds?: string[];
+  consumableIds?: string[];
+  gearPurchaseIds?: string[];
+  gearResaleIds?: string[];
+  gearExtraCostRefs?: Array<{ gearId: string; extraCostId: string }>;
+  invoiceIds?: string[];
+  wishlistIds?: string[];
+}
+
 export interface TransactionSnapshot {
   transaction: Transaction;
   ledgerEntries: LedgerEntry[];
+  unlinkedRefs?: TransactionUnlinkedRefs;
 }
 
 export type AIDraftLinkAction = 'none' | 'drink' | 'gear' | 'consumable';

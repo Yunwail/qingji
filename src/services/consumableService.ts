@@ -393,6 +393,8 @@ export async function logConsumableUsage(
   if (existing.caffeineSync?.enabled && existing.caffeineSync.caffeineMgPerUse >= 0) {
     syncedCaffeineMg = Math.round(existing.caffeineSync.caffeineMgPerUse * count);
     const syncedVolumeMl = Math.round((existing.caffeineSync.volumeMlPerUse || 250) * count);
+    const perUseSugarG = Math.max(0, Number(existing.caffeineSync.sugarG ?? 0) || 0);
+    const syncedSugarG = Math.round(perUseSugarG * count * 10) / 10;
     const drinkLog = await createDrinkLog(
       {
         name: count > 1 ? `${existing.name} ×${count}` : existing.name,
@@ -402,8 +404,8 @@ export async function logConsumableUsage(
         caffeineMg: syncedCaffeineMg,
         volumeMl: syncedVolumeMl,
         priceCents: 0, // 整盒购买价已在消耗品/账单记录，此处不重复记支出
-        healthTier: 'clean',
-        sugarG: 0,
+        healthTier: existing.caffeineSync.healthTier ?? 'clean',
+        sugarG: syncedSugarG,
         syncToLedger: false,
         linkedConsumableId: existing.id,
         note: options.note?.trim() ? `${options.note.trim()} · 来自消耗品` : '来自消耗品打卡'

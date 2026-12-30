@@ -6,6 +6,7 @@ import type { Transaction, TransactionSnapshot } from '../../types';
 import {
   createTransaction,
   deleteTransactionWithSnapshot,
+  inspectTransactionLinks,
   normalizeTransactionTags,
   updateTransaction
 } from '../../services/ledgerService';
@@ -482,6 +483,23 @@ export function RecordModal({
     if (!editingTx) return;
     setSubmitting(true);
     try {
+      const inspection = await inspectTransactionLinks(editingTx.id);
+      if (inspection.isReimbursedExpense || inspection.isReimburseRefundTx) {
+        onToast('该流水关联了已完成的报销记录，请先在报销管理中撤销到账后再删除', 'error');
+        return;
+      }
+      if (inspection.totalCrossModuleLinks > 0) {
+        const parts: string[] = [];
+        if (inspection.drinkLogCount > 0) parts.push(`${inspection.drinkLogCount} 条饮品记录`);
+        if (inspection.consumableCount > 0) parts.push(`${inspection.consumableCount} 件消耗品`);
+        if (inspection.gearCount > 0) parts.push(`${inspection.gearCount} 件装备资产`);
+        if (inspection.invoiceCount > 0) parts.push(`${inspection.invoiceCount} 张发票`);
+        if (inspection.wishlistCount > 0) parts.push(`${inspection.wishlistCount} 条冷静心愿`);
+        const ok = window.confirm(
+          `该流水关联了 ${parts.join('、')}，删除后将自动解除关联（不会删除原记录），是否继续？`
+        );
+        if (!ok) return;
+      }
       const snapshot = await deleteTransactionWithSnapshot(editingTx.id);
       onClose();
       onDeletedWithUndo?.(snapshot);

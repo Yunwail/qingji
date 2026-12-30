@@ -1586,12 +1586,13 @@ export interface DailyCaffeinePoint {
   date: string;
   label: string;
   caffeineMg: number;
+  sugarG: number;
   count: number;
   volumeMl: number;
 }
 
 /**
- * 计算近 N 天（如 14 天 / 30 天）每日咖啡因摄入柱状分布数据。
+ * 计算近 N 天（如 14 天 / 30 天）每日咖啡因与游离糖摄入柱状分布数据。
  */
 export function computeDailyCaffeineTrend(
   logs: DrinkLog[],
@@ -1600,17 +1601,18 @@ export function computeDailyCaffeineTrend(
 ): DailyCaffeinePoint[] {
   const days = Math.max(1, Math.min(90, Math.round(rangeDays)));
   const startDate = addDaysToDateString(todayStr, -(days - 1));
-  const map = new Map<string, { caffeineMg: number; count: number; volumeMl: number }>();
+  const map = new Map<string, { caffeineMg: number; sugarG: number; count: number; volumeMl: number }>();
 
   for (let i = 0; i < days; i += 1) {
     const d = addDaysToDateString(startDate, i);
-    map.set(d, { caffeineMg: 0, count: 0, volumeMl: 0 });
+    map.set(d, { caffeineMg: 0, sugarG: 0, count: 0, volumeMl: 0 });
   }
 
   for (const log of logs) {
     const bucket = map.get(log.date);
     if (!bucket) continue;
     bucket.caffeineMg += log.caffeineMg;
+    bucket.sugarG += resolveDrinkHealthInfo(log).sugarG;
     bucket.count += 1;
     bucket.volumeMl += log.volumeMl;
   }
@@ -1623,6 +1625,7 @@ export function computeDailyCaffeineTrend(
       date: d,
       label: `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`,
       caffeineMg: Math.round(b.caffeineMg),
+      sugarG: Math.round(b.sugarG),
       count: b.count,
       volumeMl: Math.round(b.volumeMl)
     });

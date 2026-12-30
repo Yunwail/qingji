@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { ensureDatabaseInitialized, QingJiDB } from '../db/database';
 import {
   computeFixedPlanSummary,
+  getDueDateForPlanInCurrentPeriod,
+  getPeriodKeyForPlan,
+  isPlanDueSoonOrOverdue,
+  isPlanRecordedInCurrentPeriod,
   recordTransactionFromFixedPlan,
   saveFixedPlan,
   toggleFixedPlanActive
@@ -75,5 +79,56 @@ describe('Fixed expense advance planning service', () => {
     await testDb.fixedPlans.clear();
     await restoreBackupJson(backup, testDb);
     expect(await testDb.fixedPlans.count()).toBe(3);
+    const restoredTuition = await testDb.fixedPlans.get(tuition.id);
+    expect(restoredTuition?.lastRecordedPeriod).toBe('2026');
+  });
+
+  it('tracks current-period recording status, clamps month-end dueDay, and preserves recorded metadata on edit', async () => {
+    expect(getPeriodKeyForPlan('monthly', '2026-02-15')).toBe('2026-02');
+    expect(getPeriodKeyForPlan('quarterly', '2026-10-05')).toBe('2026-Q4');
+    expect(getPeriodKeyForPlan('yearly', '2026-12-30')).toBe('2026');
+
+    const rent = await saveFixedPlan(
+      {
+        name: '房租',
+        amountCents: 150000,
+        cycle: 'monthly',
+        categoryId: 'cat_s_fixed_housing',
+        accountId: 'acc_bank',
+        dueDay: 31
+      },
+      testDb
+    );
+
+    // 2026年2月只有 28 天，dueDay=31 自动钳制到 2026-02-28
+    expect(getDueDateForPlanInCurrentPeriod(rent, '2026-02-24')).toBe('2026-02-28');
+    expect(isPlanDueSoonOrOverdue(rent, '2026-02-24', 5)).toBe(true);
+    expect(isPlanDueSoonOrOverdue(rent, '2026-02-10', 5)).toBe(false);
+    expect(isPlanRecordedInCurrentPeriod(rent, '2026-02-24')).toBe(false);
+
+    // 一键记账后自动标记本期已记，并移出到期提醒窗口
+    await recordTransactionFromFixedPlan(rent, 'acc_bank', '2026-02-24', testDb);
+    const afterRecord = (await testDb.fixedPlans.get(rent.id))!;
+    expect(afterRecord.lastRecordedPeriod).toBe('2026-02');
+    expect(afterRecord.lastRecordedAt).toBeGreaterThan(0);
+    expect(isPlanRecordedInCurrentPeriod(afterRecord, '2026-02-25')).toBe(true);
+    expect(isPlanDueSoonOrOverdue(afterRecord, '2026-02-25', 5)).toBe(false);
+    // 跨月后重新进入未记状态
+    expect(isPlanRecordedInCurrentPeriod(afterRecord, '2026-03-01')).toBe(false);
+
+    // 编辑该固定支出名称/金额时不得抹掉 lastRecordedPeriod
+    const edited = await saveFixedPlan(
+      {
+        id: rent.id,
+        name: '房租（含物业）',
+        amountCents: 160000,
+        cycle: 'monthly',
+        categoryId: 'cat_s_fixed_housing',
+        accountId: 'acc_bank',
+        dueDay: 31
+      },
+      testDb
+    );
+    expect(edited.lastRecordedPeriod).toBe('2026-02');
   });
 });

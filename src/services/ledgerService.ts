@@ -1,4 +1,4 @@
-import { db, type QingJiDB } from '../db/database';
+import { db, getMerchantAliasRules, type QingJiDB } from '../db/database';
 import type {
   Account,
   LedgerEntry,
@@ -6,10 +6,12 @@ import type {
   Transaction,
   TransactionSnapshot,
   TransactionSource,
-  TransactionType
+  TransactionType,
+  TransactionUnlinkedRefs
 } from '../types';
 import { isValidDateString } from '../utils/date';
 import { MAX_AMOUNT_CENTS } from '../utils/money';
+import { normalizeMerchantName } from './merchantService';
 
 export function generateId(prefix: string): string {
   const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
@@ -286,8 +288,190 @@ export async function createTransaction(
   );
 }
 
+export interface TransactionLinkInspection {
+  exists: boolean;
+  isDebtTx: boolean;
+  isReimbursedExpense: boolean;
+  isReimburseRefundTx: boolean;
+  linkedReimburseExpenseId?: string;
+  drinkLogCount: number;
+  consumableCount: number;
+  gearCount: number;
+  invoiceCount: number;
+  wishlistCount: number;
+  totalCrossModuleLinks: number;
+}
+
+export function isDebtTransaction(tx: Transaction): boolean {
+  return Boolean(
+    tx.debtId ||
+      tx.type === 'lend' ||
+      tx.type === 'borrow' ||
+      tx.type === 'repay_in' ||
+      tx.type === 'repay_out'
+  );
+}
+
+/**
+ * 只读检查某笔流水是否受到借贷/报销保护，以及与其他 5 个业务模块的外键关联数量。
+ */
+export async function inspectTransactionLinks(
+  txId: string,
+  targetDb: QingJiDB = db
+): Promise<TransactionLinkInspection> {
+  const [tx, allTxs, drinkLogs, consumables, gearItems, invoices, wishlistItems] = await Promise.all([
+    targetDb.transactions.get(txId),
+    targetDb.transactions.toArray(),
+    targetDb.drinkLogs.toArray(),
+    targetDb.consumables.toArray(),
+    targetDb.gearItems.toArray(),
+    targetDb.invoices.toArray(),
+    targetDb.wishlistItems.toArray()
+  ]);
+
+  if (!tx) {
+    return {
+      exists: false,
+      isDebtTx: false,
+      isReimbursedExpense: false,
+      isReimburseRefundTx: false,
+      drinkLogCount: 0,
+      consumableCount: 0,
+      gearCount: 0,
+      invoiceCount: 0,
+      wishlistCount: 0,
+      totalCrossModuleLinks: 0
+    };
+  }
+
+  const reimburseOwner = allTxs.find((item) => item.id !== txId && item.reimburseTxId === txId);
+  const drinkLogCount = drinkLogs.filter((d) => d.linkedTransactionId === txId).length;
+  const consumableCount = consumables.filter((c) => c.transactionId === txId).length;
+  const gearCount = gearItems.filter(
+    (g) =>
+      g.transactionId === txId ||
+      g.resaleTransactionId === txId ||
+      g.extraCosts.some((ec) => ec.transactionId === txId)
+  ).length;
+  const invoiceCount = invoices.filter((inv) => inv.transactionId === txId).length;
+  const wishlistCount = wishlistItems.filter((w) => w.linkedTransactionId === txId).length;
+
+  return {
+    exists: true,
+    isDebtTx: isDebtTransaction(tx),
+    isReimbursedExpense: tx.reimburseStatus === 'reimbursed',
+    isReimburseRefundTx: Boolean(reimburseOwner),
+    linkedReimburseExpenseId: reimburseOwner?.id,
+    drinkLogCount,
+    consumableCount,
+    gearCount,
+    invoiceCount,
+    wishlistCount,
+    totalCrossModuleLinks: drinkLogCount + consumableCount + gearCount + invoiceCount + wishlistCount
+  };
+}
+
+/**
+ * 在已有 rw 事务内将 5 张业务表指向 txId 的外键置空，并返回可用于原子撤销的引用清单。
+ */
+async function unlinkTransactionReferencesInTx(
+  txId: string,
+  targetDb: QingJiDB,
+  now: number
+): Promise<{ unlinkedRefs?: TransactionUnlinkedRefs; unlinkedCount: number }> {
+  const refs: TransactionUnlinkedRefs = {};
+  let unlinkedCount = 0;
+
+  const linkedDrinks = await targetDb.drinkLogs.filter((d) => d.linkedTransactionId === txId).toArray();
+  if (linkedDrinks.length > 0) {
+    refs.drinkLogIds = linkedDrinks.map((d) => d.id);
+    unlinkedCount += linkedDrinks.length;
+    await targetDb.drinkLogs.bulkPut(
+      linkedDrinks.map((d) => ({ ...d, linkedTransactionId: undefined, updatedAt: now }))
+    );
+  }
+
+  const linkedConsumables = await targetDb.consumables.filter((c) => c.transactionId === txId).toArray();
+  if (linkedConsumables.length > 0) {
+    refs.consumableIds = linkedConsumables.map((c) => c.id);
+    unlinkedCount += linkedConsumables.length;
+    await targetDb.consumables.bulkPut(
+      linkedConsumables.map((c) => ({ ...c, transactionId: undefined, updatedAt: now }))
+    );
+  }
+
+  const linkedGears = await targetDb.gearItems
+    .filter(
+      (g) =>
+        g.transactionId === txId ||
+        g.resaleTransactionId === txId ||
+        g.extraCosts.some((ec) => ec.transactionId === txId)
+    )
+    .toArray();
+  if (linkedGears.length > 0) {
+    const purchaseIds: string[] = [];
+    const resaleIds: string[] = [];
+    const extraRefs: Array<{ gearId: string; extraCostId: string }> = [];
+    const nextGears = linkedGears.map((g) => {
+      let nextTransactionId = g.transactionId;
+      let nextResaleTxId = g.resaleTransactionId;
+      if (nextTransactionId === txId) {
+        purchaseIds.push(g.id);
+        nextTransactionId = undefined;
+      }
+      if (nextResaleTxId === txId) {
+        resaleIds.push(g.id);
+        nextResaleTxId = undefined;
+      }
+      const nextExtraCosts = g.extraCosts.map((ec) => {
+        if (ec.transactionId === txId) {
+          extraRefs.push({ gearId: g.id, extraCostId: ec.id });
+          return { ...ec, transactionId: undefined };
+        }
+        return ec;
+      });
+      return {
+        ...g,
+        transactionId: nextTransactionId,
+        resaleTransactionId: nextResaleTxId,
+        extraCosts: nextExtraCosts,
+        updatedAt: now
+      };
+    });
+    if (purchaseIds.length > 0) refs.gearPurchaseIds = purchaseIds;
+    if (resaleIds.length > 0) refs.gearResaleIds = resaleIds;
+    if (extraRefs.length > 0) refs.gearExtraCostRefs = extraRefs;
+    unlinkedCount += linkedGears.length;
+    await targetDb.gearItems.bulkPut(nextGears);
+  }
+
+  const linkedInvoices = await targetDb.invoices.filter((inv) => inv.transactionId === txId).toArray();
+  if (linkedInvoices.length > 0) {
+    refs.invoiceIds = linkedInvoices.map((inv) => inv.id);
+    unlinkedCount += linkedInvoices.length;
+    await targetDb.invoices.bulkPut(
+      linkedInvoices.map((inv) => ({ ...inv, transactionId: undefined, updatedAt: now }))
+    );
+  }
+
+  const linkedWishlists = await targetDb.wishlistItems.filter((w) => w.linkedTransactionId === txId).toArray();
+  if (linkedWishlists.length > 0) {
+    refs.wishlistIds = linkedWishlists.map((w) => w.id);
+    unlinkedCount += linkedWishlists.length;
+    await targetDb.wishlistItems.bulkPut(
+      linkedWishlists.map((w) => ({ ...w, linkedTransactionId: undefined, updatedAt: now }))
+    );
+  }
+
+  return {
+    unlinkedRefs: unlinkedCount > 0 ? refs : undefined,
+    unlinkedCount
+  };
+}
+
 /**
  * 更新普通交易：禁止越权修改借贷/校准交易；
+ * 已完成报销的垫付单与报销到账退款流水禁止直接改金额或类型；
  * 事务内强制全删旧 LedgerEntries 再按新内容重建，彻底杜绝切换类型残留幽灵分录。
  */
 export async function updateTransaction(
@@ -304,7 +488,7 @@ export async function updateTransaction(
       if (!existing) {
         throw new Error('交易记录不存在');
       }
-      if (existing.debtId || existing.type === 'lend' || existing.type === 'borrow' || existing.type === 'repay_in' || existing.type === 'repay_out') {
+      if (isDebtTransaction(existing)) {
         throw new Error('借贷及还款流水请在借贷账本详情中操作，禁止直接编辑');
       }
       if (existing.type === 'adjustment') {
@@ -313,6 +497,16 @@ export async function updateTransaction(
 
       const nextType = patch.type ?? (existing.type as 'expense' | 'income' | 'transfer' | 'refund');
       const nextAmount = patch.amountCents ?? existing.amountCents;
+
+      if (nextType !== existing.type || nextAmount !== existing.amountCents) {
+        const isReimbursedExpense = existing.reimburseStatus === 'reimbursed';
+        const linkedReimburseOwner = isReimbursedExpense
+          ? null
+          : await targetDb.transactions.filter((t) => t.id !== id && t.reimburseTxId === id).first();
+        if (isReimbursedExpense || linkedReimburseOwner) {
+          throw new Error('该流水关联了已完成的报销记录，修改金额或类型前请先在报销管理中撤销到账');
+        }
+      }
       const nextDate = patch.date ?? existing.date;
       const nextAccountId = patch.accountId ?? existing.accountId;
       const nextToAccountId =
@@ -363,42 +557,324 @@ export async function updateTransaction(
 
 /**
  * 立即真实删库并返回快照供 UI 5 秒内一键原子撤销。
- * 禁止越权删除带 debtId 的借贷流水。
+ * - 禁止越权删除带 debtId 的借贷流水；
+ * - 禁止直接删除已报销垫付单或报销到账退款流水；
+ * - 在同一原子事务内自动解绑饮品/消耗品/装备/发票/心愿单外键，并在快照中保留引用以便撤销恢复。
  */
 export async function deleteTransactionWithSnapshot(
   id: string,
   targetDb: QingJiDB = db
 ): Promise<TransactionSnapshot> {
-  return targetDb.transaction('rw', [targetDb.transactions, targetDb.ledgerEntries], async () => {
-    const existing = await targetDb.transactions.get(id);
-    if (!existing) {
-      throw new Error('交易记录不存在');
-    }
-    if (existing.debtId || existing.type === 'lend' || existing.type === 'borrow' || existing.type === 'repay_in' || existing.type === 'repay_out') {
-      throw new Error('借贷及还款流水请在借贷账本详情中撤销或删除');
-    }
+  const now = Date.now();
+  return targetDb.transaction(
+    'rw',
+    [
+      targetDb.transactions,
+      targetDb.ledgerEntries,
+      targetDb.drinkLogs,
+      targetDb.consumables,
+      targetDb.gearItems,
+      targetDb.invoices,
+      targetDb.wishlistItems
+    ],
+    async () => {
+      const existing = await targetDb.transactions.get(id);
+      if (!existing) {
+        throw new Error('交易记录不存在');
+      }
+      if (isDebtTransaction(existing)) {
+        throw new Error('借贷及还款流水请在借贷账本详情中撤销或删除');
+      }
 
-    const entries = await targetDb.ledgerEntries.where('transactionId').equals(id).toArray();
-    await targetDb.ledgerEntries.where('transactionId').equals(id).delete();
-    await targetDb.transactions.delete(id);
+      const reimburseOwner = await targetDb.transactions
+        .filter((t) => t.id !== id && t.reimburseTxId === id)
+        .first();
+      if (existing.reimburseStatus === 'reimbursed' || reimburseOwner) {
+        throw new Error('该流水关联了已完成的报销记录，请先在报销管理中撤销到账后再删除');
+      }
 
-    return {
-      transaction: existing,
-      ledgerEntries: entries
-    };
-  });
+      const { unlinkedRefs } = await unlinkTransactionReferencesInTx(id, targetDb, now);
+
+      const entries = await targetDb.ledgerEntries.where('transactionId').equals(id).toArray();
+      await targetDb.ledgerEntries.where('transactionId').equals(id).delete();
+      await targetDb.transactions.delete(id);
+
+      return {
+        transaction: existing,
+        ledgerEntries: entries,
+        unlinkedRefs
+      };
+    }
+  );
 }
 
 export async function restoreTransactionSnapshot(
   snapshot: TransactionSnapshot,
   targetDb: QingJiDB = db
 ): Promise<void> {
-  await targetDb.transaction('rw', [targetDb.transactions, targetDb.ledgerEntries], async () => {
-    await targetDb.transactions.put(snapshot.transaction);
-    if (snapshot.ledgerEntries.length > 0) {
-      await targetDb.ledgerEntries.bulkPut(snapshot.ledgerEntries);
+  const now = Date.now();
+  const txId = snapshot.transaction.id;
+  await targetDb.transaction(
+    'rw',
+    [
+      targetDb.transactions,
+      targetDb.ledgerEntries,
+      targetDb.drinkLogs,
+      targetDb.consumables,
+      targetDb.gearItems,
+      targetDb.invoices,
+      targetDb.wishlistItems
+    ],
+    async () => {
+      await targetDb.transactions.put(snapshot.transaction);
+      if (snapshot.ledgerEntries.length > 0) {
+        await targetDb.ledgerEntries.bulkPut(snapshot.ledgerEntries);
+      }
+
+      const refs = snapshot.unlinkedRefs;
+      if (!refs) return;
+
+      if (refs.drinkLogIds && refs.drinkLogIds.length > 0) {
+        for (const drinkId of refs.drinkLogIds) {
+          const item = await targetDb.drinkLogs.get(drinkId);
+          if (item && !item.linkedTransactionId) {
+            await targetDb.drinkLogs.put({ ...item, linkedTransactionId: txId, updatedAt: now });
+          }
+        }
+      }
+
+      if (refs.consumableIds && refs.consumableIds.length > 0) {
+        for (const consId of refs.consumableIds) {
+          const item = await targetDb.consumables.get(consId);
+          if (item && !item.transactionId) {
+            await targetDb.consumables.put({ ...item, transactionId: txId, updatedAt: now });
+          }
+        }
+      }
+
+      const gearIds = new Set<string>([
+        ...(refs.gearPurchaseIds ?? []),
+        ...(refs.gearResaleIds ?? []),
+        ...(refs.gearExtraCostRefs ?? []).map((r) => r.gearId)
+      ]);
+      if (gearIds.size > 0) {
+        const purchaseSet = new Set(refs.gearPurchaseIds ?? []);
+        const resaleSet = new Set(refs.gearResaleIds ?? []);
+        const extraMap = new Map<string, Set<string>>();
+        for (const r of refs.gearExtraCostRefs ?? []) {
+          const set = extraMap.get(r.gearId) ?? new Set<string>();
+          set.add(r.extraCostId);
+          extraMap.set(r.gearId, set);
+        }
+        for (const gearId of gearIds) {
+          const item = await targetDb.gearItems.get(gearId);
+          if (!item) continue;
+          const extraSet = extraMap.get(gearId);
+          await targetDb.gearItems.put({
+            ...item,
+            transactionId: purchaseSet.has(gearId) && !item.transactionId ? txId : item.transactionId,
+            resaleTransactionId: resaleSet.has(gearId) && !item.resaleTransactionId ? txId : item.resaleTransactionId,
+            extraCosts: extraSet
+              ? item.extraCosts.map((ec) =>
+                  extraSet.has(ec.id) && !ec.transactionId ? { ...ec, transactionId: txId } : ec
+                )
+              : item.extraCosts,
+            updatedAt: now
+          });
+        }
+      }
+
+      if (refs.invoiceIds && refs.invoiceIds.length > 0) {
+        for (const invId of refs.invoiceIds) {
+          const item = await targetDb.invoices.get(invId);
+          if (item && !item.transactionId) {
+            await targetDb.invoices.put({ ...item, transactionId: txId, updatedAt: now });
+          }
+        }
+      }
+
+      if (refs.wishlistIds && refs.wishlistIds.length > 0) {
+        for (const wishId of refs.wishlistIds) {
+          const item = await targetDb.wishlistItems.get(wishId);
+          if (item && !item.linkedTransactionId) {
+            await targetDb.wishlistItems.put({ ...item, linkedTransactionId: txId, updatedAt: now });
+          }
+        }
+      }
     }
-  });
+  );
+}
+
+export interface BatchUpdateTransactionPatch {
+  categoryId?: string;
+  /** undefined 表示不改动商户；空字符串 '' 表示清空商户；非空字符串经商户别名归一化后覆盖 */
+  merchant?: string;
+  /** 向已有 tags 追加去重，不覆盖原有标签 */
+  addTags?: string[];
+}
+
+export interface BatchUpdateResult {
+  updatedCount: number;
+  skippedCount: number;
+}
+
+export interface BatchDeleteResult {
+  deletedCount: number;
+  skippedCount: number;
+  unlinkedCount: number;
+}
+
+/**
+ * 批量更新筛选后的交易：单次原子事务执行，自动跳过余额校准（adjustment）、借贷流水与方向不匹配的分类修改。
+ */
+export async function batchUpdateTransactions(
+  txIds: string[],
+  patch: BatchUpdateTransactionPatch,
+  targetDb: QingJiDB = db
+): Promise<BatchUpdateResult> {
+  const uniqueIds = Array.from(new Set(txIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return { updatedCount: 0, skippedCount: 0 };
+  }
+
+  const hasCategory = patch.categoryId !== undefined;
+  const hasMerchant = patch.merchant !== undefined;
+  const hasTags = Boolean(patch.addTags && patch.addTags.length > 0);
+  if (!hasCategory && !hasMerchant && !hasTags) {
+    return { updatedCount: 0, skippedCount: uniqueIds.length };
+  }
+
+  const aliasRules = hasMerchant ? await getMerchantAliasRules(targetDb) : [];
+  const normalizedMerchant = hasMerchant
+    ? patch.merchant!.trim() === ''
+      ? undefined
+      : normalizeTransactionMerchant(normalizeMerchantName(patch.merchant!, aliasRules) ?? patch.merchant!)
+    : undefined;
+  const now = Date.now();
+
+  return targetDb.transaction(
+    'rw',
+    [targetDb.categories, targetDb.transactions],
+    async () => {
+      const targetCategory = hasCategory ? await targetDb.categories.get(patch.categoryId!) : undefined;
+      if (hasCategory && !targetCategory) {
+        throw new Error('目标分类不存在');
+      }
+
+      let updatedCount = 0;
+      let skippedCount = 0;
+      const toPut: Transaction[] = [];
+
+      for (const id of uniqueIds) {
+        const existing = await targetDb.transactions.get(id);
+        if (!existing) {
+          skippedCount += 1;
+          continue;
+        }
+        if (existing.type === 'adjustment' || isDebtTransaction(existing)) {
+          skippedCount += 1;
+          continue;
+        }
+        if (hasCategory && targetCategory) {
+          if (existing.type === 'transfer') {
+            skippedCount += 1;
+            continue;
+          }
+          if ((existing.type === 'expense' || existing.type === 'refund') && targetCategory.type !== 'expense') {
+            skippedCount += 1;
+            continue;
+          }
+          if (existing.type === 'income' && targetCategory.type !== 'income') {
+            skippedCount += 1;
+            continue;
+          }
+        }
+
+        const nextTags = hasTags
+          ? normalizeTransactionTags([...(existing.tags ?? []), ...(patch.addTags ?? [])])
+          : existing.tags;
+
+        toPut.push({
+          ...existing,
+          categoryId: hasCategory ? targetCategory!.id : existing.categoryId,
+          merchant: hasMerchant ? normalizedMerchant : existing.merchant,
+          tags: nextTags,
+          updatedAt: now
+        });
+        updatedCount += 1;
+      }
+
+      if (toPut.length > 0) {
+        await targetDb.transactions.bulkPut(toPut);
+      }
+
+      return { updatedCount, skippedCount };
+    }
+  );
+}
+
+/**
+ * 批量删除筛选后的交易：单次原子事务执行，复用外键解绑逻辑，自动跳过借贷流水与已完成报销关联流水而不中断整批操作。
+ */
+export async function batchDeleteTransactions(
+  txIds: string[],
+  targetDb: QingJiDB = db
+): Promise<BatchDeleteResult> {
+  const uniqueIds = Array.from(new Set(txIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return { deletedCount: 0, skippedCount: 0, unlinkedCount: 0 };
+  }
+
+  const now = Date.now();
+  return targetDb.transaction(
+    'rw',
+    [
+      targetDb.transactions,
+      targetDb.ledgerEntries,
+      targetDb.drinkLogs,
+      targetDb.consumables,
+      targetDb.gearItems,
+      targetDb.invoices,
+      targetDb.wishlistItems
+    ],
+    async () => {
+      const allTxs = await targetDb.transactions.toArray();
+      const reimburseRefundIdSet = new Set<string>();
+      for (const tx of allTxs) {
+        if (tx.reimburseTxId) {
+          reimburseRefundIdSet.add(tx.reimburseTxId);
+        }
+      }
+
+      let deletedCount = 0;
+      let skippedCount = 0;
+      let unlinkedCount = 0;
+
+      for (const id of uniqueIds) {
+        const existing = await targetDb.transactions.get(id);
+        if (!existing) {
+          skippedCount += 1;
+          continue;
+        }
+        if (isDebtTransaction(existing)) {
+          skippedCount += 1;
+          continue;
+        }
+        if (existing.reimburseStatus === 'reimbursed' || reimburseRefundIdSet.has(id)) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const { unlinkedCount: curUnlinked } = await unlinkTransactionReferencesInTx(id, targetDb, now);
+        unlinkedCount += curUnlinked;
+        await targetDb.ledgerEntries.where('transactionId').equals(id).delete();
+        await targetDb.transactions.delete(id);
+        deletedCount += 1;
+      }
+
+      return { deletedCount, skippedCount, unlinkedCount };
+    }
+  );
 }
 
 /**

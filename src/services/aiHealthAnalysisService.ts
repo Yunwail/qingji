@@ -1,7 +1,8 @@
-import type { AIConfig, AppPreferences, ConsumableItem, DrinkLog, SleepRecord } from '../types';
+import type { AIConfig, AppPreferences, ConsumableItem, DrinkLog, DrinkResistLog, SleepRecord } from '../types';
 import type { AnalysisChatMessage } from './aiAnalysisService';
 import {
   computeCaffeineRealtimeSnapshot,
+  computeDrinkHealthStats,
   computeDrinkPeriodSummary,
   resolveCaffeineSettings
 } from './drinkService';
@@ -28,6 +29,7 @@ import { getLocalDateString } from '../utils/date';
 
 export interface HealthSnapshotInput {
   drinkLogs: DrinkLog[];
+  drinkResistLogs?: DrinkResistLog[];
   sleepRecords: SleepRecord[];
   consumables: ConsumableItem[];
   prefs?: Partial<AppPreferences> | null;
@@ -61,9 +63,26 @@ export function buildHealthContextSummary(input: HealthSnapshotInput): HealthCon
   const todayStr = getLocalDateString(new Date(nowMs));
   const settings = resolveCaffeineSettings(input.prefs);
 
-  // 1. 咖啡因实时 & 30天统计
+  // 1. 咖啡因实时 & 30天统计 & 饮品健康分级与控糖统计
   const realtimeSnap = computeCaffeineRealtimeSnapshot(input.drinkLogs, nowMs, settings);
-  const drink30 = computeDrinkPeriodSummary(input.drinkLogs, 30, todayStr);
+  const drink14 = computeDrinkPeriodSummary(
+    input.drinkLogs,
+    14,
+    todayStr,
+    settings.countModerateAsUnhealthy
+  );
+  const drink30 = computeDrinkPeriodSummary(
+    input.drinkLogs,
+    30,
+    todayStr,
+    settings.countModerateAsUnhealthy
+  );
+  const drinkHealth = computeDrinkHealthStats(
+    input.drinkLogs,
+    input.drinkResistLogs ?? [],
+    input.prefs,
+    todayStr
+  );
   const recent30Drinks = input.drinkLogs.filter((d) => d.caffeineMg > 0).slice(0, 60);
   const lateAfter16Count = recent30Drinks.filter((d) => {
     const hh = Number(d.time.split(':')[0] ?? 0);
@@ -165,6 +184,7 @@ export function buildHealthContextSummary(input: HealthSnapshotInput): HealthCon
   const lines: string[] = [
     `【当前日期】${todayStr}（目标入睡 ${settings.bedtime}，咖啡因半衰期 t½ = ${settings.halfLifeHours}h，当前安睡警戒线 ${settings.sleepThresholdMg}mg）`,
     `【实时与近30天咖啡因代谢】当前体内残余 ${Math.round(realtimeSnap.currentMg)}mg，今日已摄入 ${Math.round(realtimeSnap.todayIntakeMg)}mg（${realtimeSnap.todayCount}杯），预计入睡(${realtimeSnap.bedtimeLabel})残余 ${Math.round(realtimeSnap.bedtimePredictedMg)}mg；近30天共 ${drink30.totalCount} 杯，日均 ${drink30.dailyAvgCaffeineMg}mg/天，其中 16:00 后饮用 ${lateAfter16Count} 次${topDrinksStr ? `；常喝：${topDrinksStr}` : ''}`,
+    `【饮品健康分级与控糖监测】本周红灯 ${drinkHealth.weekUnhealthyCount} 杯 / 黄灯(代糖/轻负担) ${drinkHealth.weekModerateCount} 杯 / 绿灯 ${drinkHealth.weekCleanCount} 杯（本周管控配额 ${drinkHealth.weekControlledCount}/${drinkHealth.weeklyLimit} 杯，控糖连胜 ${drinkHealth.cleanStreakDays} 天，今日游离糖 ${drinkHealth.todaySugarG}g/${drinkHealth.dailySugarLimitG}g）；近14天红灯 ${drink14.unhealthyCount} 杯/黄灯 ${drink14.moderateCount} 杯/游离糖 ${drink14.totalSugarG}g；近30天红灯 ${drink30.unhealthyCount} 杯/黄灯 ${drink30.moderateCount} 杯/游离糖 ${drink30.totalSugarG}g；累计冲动克制 ${drinkHealth.resistCount} 次（少摄入游离糖 ${drinkHealth.resistSavedSugarG}g）`,
     `【睡眠与夜间心率总览（共 ${sortedSleeps.length} 晚）】${
       recent14.length > 0
         ? `近${recent14.length}晚均时长 ${formatSleepDuration(avgSleepMinutes14d!)}，均深睡 ${avgDeepPct14d}%，均REM ${avgRemPct14d}%，均清醒 ${avgAwake14d} 次，个人夜间静息最低心率基线 ${hrBase.baselineMinHr ?? '--'} bpm；心率曲线分型：吊床型 ${curveDistribution.hammock ?? 0} 晚 / 缓降斜坡 ${curveDistribution.downward_slope ?? 0} 晚 / 早谷反弹 ${curveDistribution.early_dip ?? 0} 晚 / 高位平台 ${curveDistribution.elevated ?? 0} 晚 / 锯齿波动 ${curveDistribution.fragmented ?? 0} 晚`

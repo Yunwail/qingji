@@ -7,6 +7,8 @@ import type {
   Category,
   Debt,
   DrinkCategory,
+  DrinkHealthTier,
+  DrinkSugarLevel,
   ReimburseStage,
   WishlistTargetType
 } from '../types';
@@ -21,7 +23,12 @@ import { parseAmountToCents } from '../utils/money';
 import { generateId, normalizeTransactionTags } from './ledgerService';
 import { matchCategoryByText } from './importExportService';
 import { REIMBURSE_CATEGORY_ID } from './reimburseService';
-import { DRINK_PRESETS } from './drinkService';
+import {
+  applySugarLevelAdjustment,
+  DRINK_PRESETS,
+  resolveDrinkHealthInfo,
+  supportsSugarLevelToggle
+} from './drinkService';
 import { inferMerchantFromTransaction, normalizeMerchantName } from './merchantService';
 
 export interface AIPreset {
@@ -126,6 +133,8 @@ const VALID_STAGES = ['unbilled', 'waiting_invoice', 'submitted'] as const;
 const VALID_LINK_ACTIONS = ['none', 'drink', 'gear', 'consumable'] as const;
 const VALID_CONFIDENCE = ['high', 'medium', 'low'] as const;
 const VALID_DRINK_CATS = ['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free'] as const;
+const VALID_DRINK_TIERS = ['clean', 'moderate', 'unhealthy'] as const;
+const VALID_SUGAR_LEVELS = ['none', 'low', 'half', 'full'] as const;
 const VALID_WISH_TARGETS = ['gear', 'consumable', 'expense'] as const;
 
 const RawAIItemSchema = z
@@ -282,17 +291,33 @@ export function matchDrinkFromText(text: string): NonNullable<AIDraftItem['drink
     { re: /椰子水/, presetId: 'preset_coconut_water' }
   ];
 
+function detectSugarLevelFromText(text: string): DrinkSugarLevel | undefined {
+  if (/不另外加糖|无糖|0糖|零糖|去糖/.test(text)) return 'none';
+  if (/三分糖|3分糖|微糖|少少糖|少糖/.test(text)) return 'low';
+  if (/半糖|五分糖|5分糖/.test(text)) return 'half';
+  if (/全糖|标准糖|正常糖|多糖/.test(text)) return 'full';
+  return undefined;
+}
+
   for (const rule of customRules) {
     if (rule.re.test(s)) {
       if (rule.presetId) {
         const preset = DRINK_PRESETS.find((p) => p.id === rule.presetId);
         if (preset) {
+          const explicitLevel = detectSugarLevelFromText(s);
+          const adjusted =
+            explicitLevel && supportsSugarLevelToggle(preset.category)
+              ? applySugarLevelAdjustment(preset.sugarG, preset.healthTier, explicitLevel, preset.category)
+              : { healthTier: preset.healthTier, sugarG: preset.sugarG, sugarLevel: preset.sugarLevel };
           return {
             name: preset.name,
             brand: preset.brand,
             category: preset.category,
             caffeineMg: preset.caffeineMg,
-            volumeMl: preset.volumeMl
+            volumeMl: preset.volumeMl,
+            healthTier: adjusted.healthTier,
+            sugarG: adjusted.sugarG,
+            sugarLevel: adjusted.sugarLevel
           };
         }
       }
@@ -552,13 +577,30 @@ export function sanitizeAndValidateAIJson(
 
     // 解析扩展联动（咖啡因饮品 / 装备资产 / 消耗品），自动忽略空壳子对象
     let drinkInfo: AIDraftItem['drinkInfo'] = rawDrinkName
-      ? {
-          name: rawDrinkName,
-          brand: cleanOptString(item.drinkInfo?.brand),
-          category: (cleanEnum(item.drinkInfo?.category, VALID_DRINK_CATS) ?? 'coffee') as DrinkCategory,
-          caffeineMg: Math.max(0, Math.round(cleanOptNumber(item.drinkInfo?.caffeineMg) ?? 0)),
-          volumeMl: Math.max(0, Math.round(cleanOptNumber(item.drinkInfo?.volumeMl) ?? 450))
-        }
+      ? (() => {
+          const cat = (cleanEnum(item.drinkInfo?.category, VALID_DRINK_CATS) ?? 'coffee') as DrinkCategory;
+          const rawTier = cleanEnum(item.drinkInfo?.healthTier, VALID_DRINK_TIERS) as DrinkHealthTier | undefined;
+          const rawSugar = cleanOptNumber(item.drinkInfo?.sugarG);
+          const rawLevel = cleanEnum(item.drinkInfo?.sugarLevel, VALID_SUGAR_LEVELS) as DrinkSugarLevel | undefined;
+          const resolved = resolveDrinkHealthInfo({
+            name: rawDrinkName,
+            brand: cleanOptString(item.drinkInfo?.brand),
+            category: cat,
+            healthTier: rawTier,
+            sugarG: rawSugar,
+            sugarLevel: rawLevel
+          });
+          return {
+            name: rawDrinkName,
+            brand: cleanOptString(item.drinkInfo?.brand),
+            category: cat,
+            caffeineMg: Math.max(0, Math.round(cleanOptNumber(item.drinkInfo?.caffeineMg) ?? 0)),
+            volumeMl: Math.max(0, Math.round(cleanOptNumber(item.drinkInfo?.volumeMl) ?? 450)),
+            healthTier: resolved.healthTier,
+            sugarG: resolved.sugarG,
+            sugarLevel: resolved.sugarLevel
+          };
+        })()
       : undefined;
 
     const rawGearName = cleanOptString(item.gearInfo?.name);
@@ -1062,11 +1104,11 @@ function buildSystemPrompt(
     `可用收入二级分类(id:一级/二级): ${incCats}`,
     `进行中的借贷(id:方向:对方:未结金额): ${activeDebtsText || '无'}`,
     '请从用户输入（文本或账单/小票图片）中提取所有条目，并智能识别跨模块联动（账户/转账、借贷与还款、待报销及开票进度、装备资产、消耗品、冷静心愿单、饮料咖啡因摄入、#标签）。只输出严格 JSON：',
-    '{"items":[{"kind":"expense|income|transfer|refund|lend|borrow|repay_in|repay_out|drink|wishlist","amount":12.50,"date":"YYYY-MM-DD","time":"HH:mm","categoryId":"匹配id","accountId":"匹配id","toAccountId":"转账目标id","person":"对方姓名","debtId":"匹配借贷id","interest":0,"dueDate":"YYYY-MM-DD","reimburseStage":"unbilled|waiting_invoice|submitted","merchant":"商户/品牌/食堂/软件游戏名","tags":["标签"],"linkAction":"none|drink|gear|consumable","drinkInfo":{"name":"无糖可口可乐 (500ml)","category":"soda_bottled|coffee|milk_tea|tea|energy|caffeine_free","caffeineMg":50,"volumeMl":500},"gearInfo":{"name":"装备名","categoryLabel":"数码手机|电脑办公|自行车/骑行|摄影器材|影音游戏|家电家具|运动户外|其他装备"},"consumableInfo":{"name":"消耗品名","categoryLabel":"护肤洗护|日用替芯|生活日用|营养补剂|宠物消耗","trackingMode":"daily|usage"},"wishlistInfo":{"name":"心愿物品名","coolingDays":7,"targetType":"gear|consumable|expense"},"note":"简短备注","confidence":"high|medium|low"}]}',
+    '{"items":[{"kind":"expense|income|transfer|refund|lend|borrow|repay_in|repay_out|drink|wishlist","amount":12.50,"date":"YYYY-MM-DD","time":"HH:mm","categoryId":"匹配id","accountId":"匹配id","toAccountId":"转账目标id","person":"对方姓名","debtId":"匹配借贷id","interest":0,"dueDate":"YYYY-MM-DD","reimburseStage":"unbilled|waiting_invoice|submitted","merchant":"商户/品牌/食堂/软件游戏名","tags":["标签"],"linkAction":"none|drink|gear|consumable","drinkInfo":{"name":"无糖可口可乐 (500ml)","category":"soda_bottled|coffee|milk_tea|tea|energy|caffeine_free","caffeineMg":50,"volumeMl":500,"healthTier":"clean|moderate|unhealthy","sugarG":0,"sugarLevel":"none|low|half|full"},"gearInfo":{"name":"装备名","categoryLabel":"数码手机|电脑办公|自行车/骑行|摄影器材|影音游戏|家电家具|运动户外|其他装备"},"consumableInfo":{"name":"消耗品名","categoryLabel":"护肤洗护|日用替芯|生活日用|营养补剂|宠物消耗","trackingMode":"daily|usage"},"wishlistInfo":{"name":"心愿物品名","coolingDays":7,"targetType":"gear|consumable|expense"},"note":"简短备注","confidence":"high|medium|low"}]}',
     '核心规则：',
     '1) 涉及待报销/帮课题组或导师垫付，categoryId 填 cat_s_other_reimburse，并设置 reimburseStage（未开票 unbilled / 等待开票 waiting_invoice / 已提交报销 submitted）；',
     '2) 别人还我钱用 repay_in、我还别人钱用 repay_out，并尽可能匹配上述进行中的借贷 debtId；',
-    '3) 涉及咖啡、奶茶、可乐、瓶装饮料、茶饮、功能饮料：若有花费则 kind="expense" 且 linkAction="drink" 并填 drinkInfo（如无糖可乐500ml=50mg，瑞幸冰美式=180mg，生椰拿铁=120mg，霸王茶姬伯牙绝弦=115mg）；若免费/自冲无花费则 kind="drink"、amount=0、linkAction="drink"；',
+    '3) 涉及咖啡、奶茶、可乐、瓶装饮料、茶饮、功能饮料：若有花费则 kind="expense" 且 linkAction="drink" 并填 drinkInfo（同时识别糖度 sugarLevel=none/low/half/full、估算游离糖 sugarG 与红黄绿健康分级 healthTier：纯茶/黑咖=clean，无糖可乐/元气森林等代糖碳酸或轻乳茶/少糖拿铁=moderate，含糖可乐/冰红茶/维他柠檬茶/半全糖奶茶/功能饮料=unhealthy）；若免费/自冲无花费则 kind="drink"、amount=0、linkAction="drink"；',
     '4) 购买耐用数码/电脑/外设/自行车/相机/家电等可长期折旧的装备时，设置 linkAction="gear" 并填 gearInfo；',
     '5) 购买护肤洗护/日抛/刷头/纸巾/洗衣液/补剂等消耗品时，设置 linkAction="consumable" 并填 consumableInfo；',
     '6) 若输入或截图中出现明确商户/品牌/餐饮小店/食堂/软件或游戏名（如瑞幸、食堂、大牛牛肉面、Steam、DeepSeek），提取归一化后的简短名称填入 merchant 字段；',

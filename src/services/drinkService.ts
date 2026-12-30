@@ -1,13 +1,76 @@
-import { db, getCustomDrinkPresets, saveCustomDrinkPresets, type QingJiDB } from '../db/database';
-import type { AppPreferences, CustomDrinkPreset, DrinkCategory, DrinkLog } from '../types';
+import {
+  db,
+  getCustomDrinkPresets,
+  getDrinkResistLogs,
+  saveCustomDrinkPresets,
+  saveDrinkResistLogs,
+  type QingJiDB
+} from '../db/database';
+import type {
+  AppPreferences,
+  CustomDrinkPreset,
+  DrinkCategory,
+  DrinkHealthTier,
+  DrinkLog,
+  DrinkResistLog,
+  DrinkSugarLevel
+} from '../types';
 import {
   addDaysToDateString,
+  daysBetween,
   getLocalDateString,
   getLocalTimeString,
   parseLocalDateParts
 } from '../utils/date';
 import { createTransaction, generateId } from './ledgerService';
 import { normalizeMerchantName } from './merchantService';
+
+export const DRINK_HEALTH_TIER_ORDER: DrinkHealthTier[] = ['clean', 'moderate', 'unhealthy'];
+
+export const DRINK_HEALTH_TIER_META: Record<
+  DrinkHealthTier,
+  {
+    label: string;
+    shortLabel: string;
+    dotColor: string;
+    badgeClass: string;
+    desc: string;
+  }
+> = {
+  clean: {
+    label: '绿灯 · 清爽无负担',
+    shortLabel: '绿灯',
+    dotColor: '#00A087',
+    badgeClass: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+    desc: '纯茶、黑咖、无糖纯拿铁、苏打水/0糖电解质水，不占管控配额'
+  },
+  moderate: {
+    label: '黄灯 · 轻负担 / 代糖',
+    shortLabel: '黄灯',
+    dotColor: '#D97706',
+    badgeClass: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+    desc: '无糖可乐等代糖碳酸、轻乳茶、少糖拿铁，默认不扣红灯周配额，适合作为高糖替代'
+  },
+  unhealthy: {
+    label: '红灯 · 高糖高负担',
+    shortLabel: '红灯',
+    dotColor: '#E64B35',
+    badgeClass: 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300',
+    desc: '含糖可乐、瓶装甜茶、半糖/全糖奶茶果茶、功能饮料，消耗每周红灯配额'
+  }
+};
+
+export const DRINK_SUGAR_LEVEL_ORDER: DrinkSugarLevel[] = ['none', 'low', 'half', 'full'];
+
+export const DRINK_SUGAR_LEVEL_META: Record<
+  DrinkSugarLevel,
+  { label: string; shortLabel: string; ratio: number; zeroBaseG: number }
+> = {
+  none: { label: '无糖 / 不另外加糖', shortLabel: '无糖', ratio: 0, zeroBaseG: 0 },
+  low: { label: '三分糖 / 微糖', shortLabel: '三分糖', ratio: 0.35, zeroBaseG: 8 },
+  half: { label: '半糖 / 五分糖', shortLabel: '半糖', ratio: 0.65, zeroBaseG: 16 },
+  full: { label: '全糖 / 标准糖', shortLabel: '全糖', ratio: 1.0, zeroBaseG: 26 }
+};
 
 export const DRINK_CATEGORY_META: Record<
   DrinkCategory,
@@ -38,6 +101,12 @@ export interface DrinkPreset {
   caffeineMg: number;
   volumeMl: number;
   defaultPriceCents: number;
+  /** 饮品健康红/黄/绿分级 */
+  healthTier: DrinkHealthTier;
+  /** 估算游离糖（g，参考公开营养表） */
+  sugarG: number;
+  /** 默认糖度（仅现制饮品参考） */
+  sugarLevel?: DrinkSugarLevel;
   /** 是否默认出现在首页/顶部常用快点栏 */
   featured?: boolean;
   note?: string;
@@ -57,6 +126,8 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     caffeineMg: 50,
     volumeMl: 500,
     defaultPriceCents: 350,
+    healthTier: 'moderate',
+    sugarG: 0,
     featured: true
   },
   {
@@ -66,7 +137,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 55,
     volumeMl: 500,
-    defaultPriceCents: 350
+    defaultPriceCents: 350,
+    healthTier: 'moderate',
+    sugarG: 0
   },
   {
     id: 'preset_coke_zero_330',
@@ -75,7 +148,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 34,
     volumeMl: 330,
-    defaultPriceCents: 300
+    defaultPriceCents: 300,
+    healthTier: 'moderate',
+    sugarG: 0
   },
   {
     id: 'preset_coke_classic_500',
@@ -84,7 +159,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 48,
     volumeMl: 500,
-    defaultPriceCents: 350
+    defaultPriceCents: 350,
+    healthTier: 'unhealthy',
+    sugarG: 53
   },
   {
     id: 'preset_coke_classic_330',
@@ -93,7 +170,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 32,
     volumeMl: 330,
-    defaultPriceCents: 300
+    defaultPriceCents: 300,
+    healthTier: 'unhealthy',
+    sugarG: 35
   },
   {
     id: 'preset_sprite_zero_500',
@@ -102,7 +181,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 0,
     volumeMl: 500,
-    defaultPriceCents: 350
+    defaultPriceCents: 350,
+    healthTier: 'moderate',
+    sugarG: 0
   },
   {
     id: 'preset_genki_480',
@@ -111,7 +192,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 0,
     volumeMl: 480,
-    defaultPriceCents: 550
+    defaultPriceCents: 550,
+    healthTier: 'moderate',
+    sugarG: 0
   },
   {
     id: 'preset_iced_black_tea_500',
@@ -120,7 +203,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 40,
     volumeMl: 500,
-    defaultPriceCents: 350
+    defaultPriceCents: 350,
+    healthTier: 'unhealthy',
+    sugarG: 48
   },
   {
     id: 'preset_vita_lemon_500',
@@ -129,7 +214,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 85,
     volumeMl: 500,
-    defaultPriceCents: 500
+    defaultPriceCents: 500,
+    healthTier: 'unhealthy',
+    sugarG: 65
   },
   {
     id: 'preset_vita_lemon_250',
@@ -138,7 +225,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 45,
     volumeMl: 250,
-    defaultPriceCents: 300
+    defaultPriceCents: 300,
+    healthTier: 'unhealthy',
+    sugarG: 32
   },
   {
     id: 'preset_alien_electrolyte_500',
@@ -147,7 +236,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 0,
     volumeMl: 500,
-    defaultPriceCents: 600
+    defaultPriceCents: 600,
+    healthTier: 'clean',
+    sugarG: 0
   },
   {
     id: 'preset_mizone_500',
@@ -156,7 +247,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'soda_bottled',
     caffeineMg: 0,
     volumeMl: 500,
-    defaultPriceCents: 500
+    defaultPriceCents: 500,
+    healthTier: 'moderate',
+    sugarG: 22
   },
 
   // ==================== 连锁咖啡 / 自冲咖啡 ====================
@@ -168,6 +261,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     caffeineMg: 180,
     volumeMl: 480,
     defaultPriceCents: 990,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none',
     featured: true
   },
   {
@@ -178,6 +274,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     caffeineMg: 120,
     volumeMl: 480,
     defaultPriceCents: 990,
+    healthTier: 'moderate',
+    sugarG: 18,
+    sugarLevel: 'half',
     featured: true
   },
   {
@@ -187,7 +286,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 150,
     volumeMl: 480,
-    defaultPriceCents: 990
+    defaultPriceCents: 990,
+    healthTier: 'moderate',
+    sugarG: 24,
+    sugarLevel: 'half'
   },
   {
     id: 'preset_luckin_velvet_latte',
@@ -196,7 +298,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 120,
     volumeMl: 480,
-    defaultPriceCents: 1290
+    defaultPriceCents: 1290,
+    healthTier: 'moderate',
+    sugarG: 20,
+    sugarLevel: 'half'
   },
   {
     id: 'preset_cotti_americano',
@@ -205,7 +310,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 165,
     volumeMl: 480,
-    defaultPriceCents: 880
+    defaultPriceCents: 880,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none'
   },
   {
     id: 'preset_cotti_latte',
@@ -214,7 +322,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 120,
     volumeMl: 480,
-    defaultPriceCents: 990
+    defaultPriceCents: 990,
+    healthTier: 'moderate',
+    sugarG: 18,
+    sugarLevel: 'half'
   },
   {
     id: 'preset_sbux_americano_grande',
@@ -223,7 +334,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 225,
     volumeMl: 473,
-    defaultPriceCents: 3000
+    defaultPriceCents: 3000,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none'
   },
   {
     id: 'preset_sbux_latte_grande',
@@ -232,7 +346,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 150,
     volumeMl: 473,
-    defaultPriceCents: 3300
+    defaultPriceCents: 3300,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none'
   },
   {
     id: 'preset_sbux_coldbrew',
@@ -241,7 +358,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 205,
     volumeMl: 473,
-    defaultPriceCents: 3600
+    defaultPriceCents: 3600,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none'
   },
   {
     id: 'preset_manner_americano',
@@ -250,7 +370,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 170,
     volumeMl: 450,
-    defaultPriceCents: 1500
+    defaultPriceCents: 1500,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none'
   },
   {
     id: 'preset_manner_latte',
@@ -259,7 +382,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 130,
     volumeMl: 450,
-    defaultPriceCents: 2000
+    defaultPriceCents: 2000,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none'
   },
   {
     id: 'preset_luckycup_americano',
@@ -268,7 +394,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 140,
     volumeMl: 450,
-    defaultPriceCents: 600
+    defaultPriceCents: 600,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none'
   },
   {
     id: 'preset_pourover_drip',
@@ -277,7 +406,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 130,
     volumeMl: 250,
-    defaultPriceCents: 0
+    defaultPriceCents: 0,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none'
   },
   {
     id: 'preset_instant_coffee',
@@ -286,7 +418,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 80,
     volumeMl: 250,
-    defaultPriceCents: 0
+    defaultPriceCents: 0,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none'
   },
   {
     id: 'preset_espresso_double',
@@ -295,7 +430,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'coffee',
     caffeineMg: 130,
     volumeMl: 60,
-    defaultPriceCents: 1500
+    defaultPriceCents: 1500,
+    healthTier: 'clean',
+    sugarG: 0,
+    sugarLevel: 'none'
   },
 
   // ==================== 连锁奶茶 / 果茶 ====================
@@ -307,6 +445,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     caffeineMg: 115,
     volumeMl: 470,
     defaultPriceCents: 1600,
+    healthTier: 'moderate',
+    sugarG: 18,
+    sugarLevel: 'low',
     featured: true
   },
   {
@@ -316,7 +457,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 155,
     volumeMl: 620,
-    defaultPriceCents: 2000
+    defaultPriceCents: 2000,
+    healthTier: 'moderate',
+    sugarG: 24,
+    sugarLevel: 'low'
   },
   {
     id: 'preset_chagee_oolong',
@@ -325,7 +469,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 130,
     volumeMl: 500,
-    defaultPriceCents: 1800
+    defaultPriceCents: 1800,
+    healthTier: 'moderate',
+    sugarG: 18,
+    sugarLevel: 'low'
   },
   {
     id: 'preset_luckin_jasmine_tea',
@@ -334,7 +481,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 105,
     volumeMl: 480,
-    defaultPriceCents: 990
+    defaultPriceCents: 990,
+    healthTier: 'moderate',
+    sugarG: 16,
+    sugarLevel: 'low'
   },
   {
     id: 'preset_molly_tea',
@@ -343,7 +493,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 110,
     volumeMl: 500,
-    defaultPriceCents: 1600
+    defaultPriceCents: 1600,
+    healthTier: 'moderate',
+    sugarG: 18,
+    sugarLevel: 'low'
   },
   {
     id: 'preset_heytea_boba',
@@ -352,7 +505,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 95,
     volumeMl: 500,
-    defaultPriceCents: 1900
+    defaultPriceCents: 1900,
+    healthTier: 'unhealthy',
+    sugarG: 42,
+    sugarLevel: 'full'
   },
   {
     id: 'preset_heytea_grape',
@@ -361,7 +517,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 55,
     volumeMl: 500,
-    defaultPriceCents: 1900
+    defaultPriceCents: 1900,
+    healthTier: 'unhealthy',
+    sugarG: 36,
+    sugarLevel: 'full'
   },
   {
     id: 'preset_mixue_lemon',
@@ -370,7 +529,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 0,
     volumeMl: 660,
-    defaultPriceCents: 400
+    defaultPriceCents: 400,
+    healthTier: 'unhealthy',
+    sugarG: 34,
+    sugarLevel: 'full'
   },
   {
     id: 'preset_mixue_milktea',
@@ -379,7 +541,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 65,
     volumeMl: 660,
-    defaultPriceCents: 700
+    defaultPriceCents: 700,
+    healthTier: 'unhealthy',
+    sugarG: 45,
+    sugarLevel: 'full'
   },
   {
     id: 'preset_chapanda_taro',
@@ -388,7 +553,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 75,
     volumeMl: 500,
-    defaultPriceCents: 1500
+    defaultPriceCents: 1500,
+    healthTier: 'unhealthy',
+    sugarG: 40,
+    sugarLevel: 'full'
   },
   {
     id: 'preset_goodme_light',
@@ -397,7 +565,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 90,
     volumeMl: 500,
-    defaultPriceCents: 1500
+    defaultPriceCents: 1500,
+    healthTier: 'unhealthy',
+    sugarG: 32,
+    sugarLevel: 'full'
   },
   {
     id: 'preset_nayuki_lemon',
@@ -406,7 +577,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 85,
     volumeMl: 500,
-    defaultPriceCents: 1800
+    defaultPriceCents: 1800,
+    healthTier: 'unhealthy',
+    sugarG: 32,
+    sugarLevel: 'full'
   },
   {
     id: 'preset_linlee_lemon',
@@ -415,7 +589,10 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'milk_tea',
     caffeineMg: 110,
     volumeMl: 650,
-    defaultPriceCents: 1600
+    defaultPriceCents: 1600,
+    healthTier: 'unhealthy',
+    sugarG: 36,
+    sugarLevel: 'full'
   },
 
   // ==================== 纯茶 / 瓶装茶饮 ====================
@@ -426,7 +603,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'tea',
     caffeineMg: 85,
     volumeMl: 500,
-    defaultPriceCents: 500
+    defaultPriceCents: 500,
+    healthTier: 'clean',
+    sugarG: 0
   },
   {
     id: 'preset_oriental_leaf_900',
@@ -435,7 +614,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'tea',
     caffeineMg: 150,
     volumeMl: 900,
-    defaultPriceCents: 700
+    defaultPriceCents: 700,
+    healthTier: 'clean',
+    sugarG: 0
   },
   {
     id: 'preset_suntory_oolong_500',
@@ -444,7 +625,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'tea',
     caffeineMg: 75,
     volumeMl: 500,
-    defaultPriceCents: 500
+    defaultPriceCents: 500,
+    healthTier: 'clean',
+    sugarG: 0
   },
   {
     id: 'preset_tea_pi_500',
@@ -453,7 +636,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'tea',
     caffeineMg: 45,
     volumeMl: 500,
-    defaultPriceCents: 450
+    defaultPriceCents: 450,
+    healthTier: 'unhealthy',
+    sugarG: 26
   },
   {
     id: 'preset_brewed_tea',
@@ -462,7 +647,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'tea',
     caffeineMg: 60,
     volumeMl: 300,
-    defaultPriceCents: 0
+    defaultPriceCents: 0,
+    healthTier: 'clean',
+    sugarG: 0
   },
 
   // ==================== 功能饮料 ====================
@@ -473,7 +660,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'energy',
     caffeineMg: 50,
     volumeMl: 250,
-    defaultPriceCents: 600
+    defaultPriceCents: 600,
+    healthTier: 'unhealthy',
+    sugarG: 27
   },
   {
     id: 'preset_dongpeng_500',
@@ -482,7 +671,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'energy',
     caffeineMg: 100,
     volumeMl: 500,
-    defaultPriceCents: 500
+    defaultPriceCents: 500,
+    healthTier: 'unhealthy',
+    sugarG: 50
   },
   {
     id: 'preset_monster_330',
@@ -491,7 +682,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'energy',
     caffeineMg: 110,
     volumeMl: 330,
-    defaultPriceCents: 600
+    defaultPriceCents: 600,
+    healthTier: 'unhealthy',
+    sugarG: 36
   },
   {
     id: 'preset_warhorse_310',
@@ -500,7 +693,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'energy',
     caffeineMg: 75,
     volumeMl: 310,
-    defaultPriceCents: 550
+    defaultPriceCents: 550,
+    healthTier: 'unhealthy',
+    sugarG: 30
   },
 
   // ==================== 无咖啡因饮品 ====================
@@ -511,7 +706,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'caffeine_free',
     caffeineMg: 0,
     volumeMl: 350,
-    defaultPriceCents: 700
+    defaultPriceCents: 700,
+    healthTier: 'clean',
+    sugarG: 0
   },
   {
     id: 'preset_milk_250',
@@ -520,7 +717,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'caffeine_free',
     caffeineMg: 0,
     volumeMl: 250,
-    defaultPriceCents: 400
+    defaultPriceCents: 400,
+    healthTier: 'clean',
+    sugarG: 0
   },
   {
     id: 'preset_soymilk_300',
@@ -529,7 +728,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'caffeine_free',
     caffeineMg: 0,
     volumeMl: 300,
-    defaultPriceCents: 350
+    defaultPriceCents: 350,
+    healthTier: 'clean',
+    sugarG: 0
   },
   {
     id: 'preset_sparkling_water',
@@ -538,7 +739,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'caffeine_free',
     caffeineMg: 0,
     volumeMl: 500,
-    defaultPriceCents: 350
+    defaultPriceCents: 350,
+    healthTier: 'clean',
+    sugarG: 0
   },
   {
     id: 'preset_juice_350',
@@ -547,7 +750,9 @@ export const DRINK_PRESETS: DrinkPreset[] = [
     category: 'caffeine_free',
     caffeineMg: 0,
     volumeMl: 350,
-    defaultPriceCents: 1000
+    defaultPriceCents: 1000,
+    healthTier: 'moderate',
+    sugarG: 30
   }
 ];
 
@@ -565,6 +770,9 @@ export interface CaffeineSettings {
   dailyLimitMg: number;
   sleepThresholdMg: number;
   bedtime: string; // HH:mm，如 '01:00'
+  weeklyUnhealthyDrinkLimit: number;
+  dailySugarLimitG: number;
+  countModerateAsUnhealthy: boolean;
 }
 
 export function resolveCaffeineSettings(prefs?: Partial<AppPreferences> | null): CaffeineSettings {
@@ -577,7 +785,349 @@ export function resolveCaffeineSettings(prefs?: Partial<AppPreferences> | null):
       typeof prefs?.caffeineSleepThresholdMg === 'number' && prefs.caffeineSleepThresholdMg >= 0
         ? prefs.caffeineSleepThresholdMg
         : 50,
-    bedtime: prefs?.caffeineBedtime && /^\d{2}:\d{2}$/.test(prefs.caffeineBedtime) ? prefs.caffeineBedtime : '01:00'
+    bedtime: prefs?.caffeineBedtime && /^\d{2}:\d{2}$/.test(prefs.caffeineBedtime) ? prefs.caffeineBedtime : '01:00',
+    weeklyUnhealthyDrinkLimit:
+      typeof prefs?.weeklyUnhealthyDrinkLimit === 'number' && prefs.weeklyUnhealthyDrinkLimit >= 0
+        ? Math.round(prefs.weeklyUnhealthyDrinkLimit)
+        : 2,
+    dailySugarLimitG:
+      typeof prefs?.dailySugarLimitG === 'number' && prefs.dailySugarLimitG > 0
+        ? Math.round(prefs.dailySugarLimitG)
+        : 25,
+    countModerateAsUnhealthy: Boolean(prefs?.countModerateAsUnhealthy)
+  };
+}
+
+// ==================== 饮品健康分级与控糖引擎 ====================
+
+export interface ResolvedDrinkHealth {
+  healthTier: DrinkHealthTier;
+  sugarG: number;
+  sugarLevel?: DrinkSugarLevel;
+}
+
+/** 判断某品类是否属于现制饮品（适合展示无糖/三分糖/半糖/全糖快捷切换） */
+export function supportsSugarLevelToggle(category: DrinkCategory): boolean {
+  return category === 'coffee' || category === 'milk_tea';
+}
+
+/**
+ * 解析任意饮品记录或预设的健康分级与估算游离糖（g）：
+ * 优先采用显式保存的 healthTier / sugarG；对历史无字段旧记录按内置 54 款预设或关键词实时推断。
+ */
+export function resolveDrinkHealthInfo(
+  item: Pick<DrinkLog, 'name' | 'category'> & {
+    brand?: string;
+    healthTier?: DrinkHealthTier;
+    sugarG?: number;
+    sugarLevel?: DrinkSugarLevel;
+  }
+): ResolvedDrinkHealth {
+  const hasTier = item.healthTier === 'clean' || item.healthTier === 'moderate' || item.healthTier === 'unhealthy';
+  const hasSugar = typeof item.sugarG === 'number' && Number.isFinite(item.sugarG) && item.sugarG >= 0;
+
+  if (hasTier && hasSugar) {
+    return {
+      healthTier: item.healthTier!,
+      sugarG: Math.round(item.sugarG!),
+      sugarLevel: item.sugarLevel
+    };
+  }
+
+  const name = (item.name ?? '').trim();
+  const matchedPreset =
+    DRINK_PRESETS.find((p) => p.name === name) ??
+    DRINK_PRESETS.find((p) => {
+      const shortP = p.name.replace(/\s*\([^)]*\)/g, '').trim();
+      return shortP.length >= 2 && (name.includes(shortP) || shortP.includes(name));
+    });
+
+  let inferredTier: DrinkHealthTier;
+  let inferredSugarG: number;
+  let inferredLevel: DrinkSugarLevel | undefined = item.sugarLevel ?? matchedPreset?.sugarLevel;
+
+  if (matchedPreset) {
+    inferredTier = matchedPreset.healthTier;
+    inferredSugarG = matchedPreset.sugarG;
+  } else if (/无糖|0糖|零糖|零度|代糖|元气森林/.test(name)) {
+    // 明确口径：无糖可乐/无糖雪碧/元气森林等代糖碳酸归黄灯 moderate（0g 游离糖）
+    if (/可乐|雪碧|芬达|汽水|气泡水|元气森林|碳酸/.test(name) && !/苏打水|纯净气泡水/.test(name)) {
+      inferredTier = 'moderate';
+      inferredSugarG = 0;
+    } else {
+      inferredTier = 'clean';
+      inferredSugarG = 0;
+    }
+  } else if (item.category === 'energy' || /红牛|东鹏|魔爪|monster|战马|乐虎/i.test(name)) {
+    inferredTier = 'unhealthy';
+    inferredSugarG = 32;
+  } else if (/茶π|茉莉蜜茶|冰红茶|维他柠檬|经典可乐|可口可乐|百事可乐|雪碧|芬达|珍珠|波波|杨枝甘露|甘露/.test(name)) {
+    inferredTier = 'unhealthy';
+    inferredSugarG = 38;
+  } else if (/轻乳茶|伯牙绝弦|茉莉奶白|轻轻茉莉|生椰拿铁|厚乳|丝绒|橙c|脉动|宝矿力|果汁|橙汁/i.test(name)) {
+    inferredTier = 'moderate';
+    inferredSugarG = 20;
+  } else if (item.category === 'milk_tea') {
+    inferredTier = 'unhealthy';
+    inferredSugarG = 35;
+  } else if (item.category === 'soda_bottled') {
+    inferredTier = 'unhealthy';
+    inferredSugarG = 42;
+  } else {
+    // coffee / tea / caffeine_free 默认清爽无负担
+    inferredTier = 'clean';
+    inferredSugarG = 0;
+  }
+
+  return {
+    healthTier: hasTier ? item.healthTier! : inferredTier,
+    sugarG: hasSugar ? Math.round(item.sugarG!) : inferredSugarG,
+    sugarLevel: inferredLevel
+  };
+}
+
+/**
+ * 切换现制饮品糖度（无糖 / 三分糖 / 半糖 / 全糖）时，联动换算游离糖（g）与红/黄/绿健康分级。
+ * 对 0g 基准饮品（如黑咖啡）主动加糖时，使用标准糖浆参考克数（8g/16g/26g），避免算出「全糖 0g」。
+ */
+export function applySugarLevelAdjustment(
+  baseSugarG: number,
+  baseTier: DrinkHealthTier,
+  sugarLevel: DrinkSugarLevel,
+  category?: DrinkCategory
+): ResolvedDrinkHealth {
+  const meta = DRINK_SUGAR_LEVEL_META[sugarLevel];
+  const fullRefSugarG = baseSugarG > 0 ? baseSugarG : meta.zeroBaseG;
+  const sugarG =
+    sugarLevel === 'none'
+      ? 0
+      : baseSugarG > 0
+        ? Math.round(fullRefSugarG * meta.ratio)
+        : meta.zeroBaseG;
+
+  let healthTier: DrinkHealthTier;
+  if (sugarLevel === 'none') {
+    if (category === 'milk_tea' || category === 'soda_bottled') {
+      healthTier = 'moderate';
+    } else {
+      healthTier = 'clean';
+    }
+  } else if (sugarLevel === 'low') {
+    healthTier = sugarG >= 24 ? 'unhealthy' : 'moderate';
+  } else if (sugarLevel === 'half') {
+    healthTier = category === 'milk_tea' || sugarG >= 22 ? 'unhealthy' : 'moderate';
+  } else {
+    healthTier = category === 'milk_tea' || sugarG >= 24 || baseTier === 'unhealthy' ? 'unhealthy' : 'moderate';
+  }
+
+  return { healthTier, sugarG, sugarLevel };
+}
+
+export interface DrinkHealthDayCell {
+  date: string;
+  label: string;
+  /** 当日最高风险优先级：unhealthy > moderate > clean > none */
+  status: DrinkHealthTier | 'none';
+  count: number;
+  sugarG: number;
+  caffeineMg: number;
+  unhealthyCount: number;
+  moderateCount: number;
+  cleanCount: number;
+}
+
+export interface DrinkHealthStats {
+  weekStartDate: string;
+  weekEndDate: string;
+  weeklyLimit: number;
+  dailySugarLimitG: number;
+  countModerateAsUnhealthy: boolean;
+  /** 本周红灯（纯 unhealthy）杯数 */
+  weekUnhealthyCount: number;
+  /** 本周黄灯（moderate）杯数 */
+  weekModerateCount: number;
+  /** 本周绿灯（clean）杯数 */
+  weekCleanCount: number;
+  /** 本周实际消耗管控配额的杯数（默认 = 红灯；开启 countModerateAsUnhealthy 后 = 红灯 + 黄灯） */
+  weekControlledCount: number;
+  weekRemainingQuota: number;
+  weekQuotaRatio: number;
+  weekTotalSugarG: number;
+  todaySugarG: number;
+  todaySugarRatio: number;
+  todayControlledCount: number;
+  /** 控饮连胜天数（按严格三段锚点计算，绝不在无记录时虚报连胜） */
+  cleanStreakDays: number;
+  /** 近 30 天饮品健康矩阵（从 29 天前到今天） */
+  matrix30d: DrinkHealthDayCell[];
+  /** 近 30 天红灯（或管控）饮品消费统计 */
+  period30UnhealthySpendCents: number;
+  period30TotalSpendCents: number;
+  period30UnhealthySpendPercent: number;
+  /** 冲动克制累计战绩 */
+  resistCount: number;
+  resistSavedSugarG: number;
+  resistSavedPriceCents: number;
+}
+
+export function computeDrinkHealthStats(
+  logs: DrinkLog[],
+  resistLogs: DrinkResistLog[],
+  prefs?: Partial<AppPreferences> | null,
+  todayStr: string = getLocalDateString()
+): DrinkHealthStats {
+  const settings = resolveCaffeineSettings(prefs);
+  const { weeklyUnhealthyDrinkLimit: weeklyLimit, dailySugarLimitG, countModerateAsUnhealthy } = settings;
+
+  const isControlled = (tier: DrinkHealthTier) =>
+    tier === 'unhealthy' || (countModerateAsUnhealthy && tier === 'moderate');
+
+  // 计算本周周一 ~ 周日（本地日期，无时区偏移）
+  const { year, month, day } = parseLocalDateParts(todayStr);
+  const dow = new Date(year, month - 1, day).getDay(); // 0=周日, 1=周一...
+  const offsetFromMon = (dow + 6) % 7;
+  const weekStartDate = addDaysToDateString(todayStr, -offsetFromMon);
+  const weekEndDate = addDaysToDateString(weekStartDate, 6);
+
+  const matrixStart = addDaysToDateString(todayStr, -29);
+  const dayBuckets = new Map<string, DrinkHealthDayCell>();
+  for (let i = 0; i < 30; i += 1) {
+    const d = addDaysToDateString(matrixStart, i);
+    dayBuckets.set(d, {
+      date: d,
+      label: `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`,
+      status: 'none',
+      count: 0,
+      sugarG: 0,
+      caffeineMg: 0,
+      unhealthyCount: 0,
+      moderateCount: 0,
+      cleanCount: 0
+    });
+  }
+
+  let weekUnhealthyCount = 0;
+  let weekModerateCount = 0;
+  let weekCleanCount = 0;
+  let weekControlledCount = 0;
+  let weekTotalSugarG = 0;
+  let todaySugarG = 0;
+  let todayControlledCount = 0;
+  let period30UnhealthySpendCents = 0;
+  let period30TotalSpendCents = 0;
+
+  let latestControlledDate: string | null = null;
+  let earliestActivityDate: string | null = null;
+
+  const tierPriority = (s: DrinkHealthTier | 'none'): number => {
+    if (s === 'unhealthy') return 3;
+    if (s === 'moderate') return 2;
+    if (s === 'clean') return 1;
+    return 0;
+  };
+
+  for (const log of logs) {
+    const info = resolveDrinkHealthInfo(log);
+    const controlled = isControlled(info.healthTier);
+
+    if (log.date <= todayStr) {
+      if (!earliestActivityDate || log.date < earliestActivityDate) {
+        earliestActivityDate = log.date;
+      }
+      if (controlled && (!latestControlledDate || log.date > latestControlledDate)) {
+        latestControlledDate = log.date;
+      }
+    }
+
+    if (log.date >= weekStartDate && log.date <= weekEndDate) {
+      weekTotalSugarG += info.sugarG;
+      if (info.healthTier === 'unhealthy') weekUnhealthyCount += 1;
+      else if (info.healthTier === 'moderate') weekModerateCount += 1;
+      else weekCleanCount += 1;
+      if (controlled) weekControlledCount += 1;
+    }
+
+    if (log.date === todayStr) {
+      todaySugarG += info.sugarG;
+      if (controlled) todayControlledCount += 1;
+    }
+
+    if (log.date >= matrixStart && log.date <= todayStr) {
+      period30TotalSpendCents += log.priceCents;
+      if (controlled) period30UnhealthySpendCents += log.priceCents;
+
+      const cell = dayBuckets.get(log.date);
+      if (cell) {
+        cell.count += 1;
+        cell.sugarG += info.sugarG;
+        cell.caffeineMg += Math.round(log.caffeineMg);
+        if (info.healthTier === 'unhealthy') cell.unhealthyCount += 1;
+        else if (info.healthTier === 'moderate') cell.moderateCount += 1;
+        else cell.cleanCount += 1;
+
+        if (tierPriority(info.healthTier) > tierPriority(cell.status)) {
+          cell.status = info.healthTier;
+        }
+      }
+    }
+  }
+
+  let resistSavedSugarG = 0;
+  let resistSavedPriceCents = 0;
+  for (const r of resistLogs) {
+    resistSavedSugarG += Math.max(0, Math.round(r.savedSugarG));
+    resistSavedPriceCents += Math.max(0, Math.round(r.savedPriceCents));
+    if (r.date <= todayStr && (!earliestActivityDate || r.date < earliestActivityDate)) {
+      earliestActivityDate = r.date;
+    }
+  }
+
+  // 三段锚点控饮连胜计算：
+  // 1) 无任何饮品与克制记录 -> 0 天（待开启）
+  // 2) 喝过管控饮品 -> 最近一次管控日期距今天数（今天刚喝=0，昨天喝今天忍住=1）
+  // 3) 从未喝过管控饮品 -> 从最早活动日期起算至今天（含今天，>=1）
+  let cleanStreakDays = 0;
+  if (earliestActivityDate) {
+    if (latestControlledDate) {
+      cleanStreakDays = Math.max(0, daysBetween(latestControlledDate, todayStr));
+    } else {
+      cleanStreakDays = Math.max(1, daysBetween(earliestActivityDate, todayStr) + 1);
+    }
+  }
+
+  const matrix30d = Array.from(dayBuckets.values());
+  const weekRemainingQuota = Math.max(0, weeklyLimit - weekControlledCount);
+  const weekQuotaRatio = weeklyLimit > 0 ? weekControlledCount / weeklyLimit : weekControlledCount > 0 ? 1 : 0;
+  const todaySugarRatio = dailySugarLimitG > 0 ? todaySugarG / dailySugarLimitG : 0;
+  const period30UnhealthySpendPercent =
+    period30TotalSpendCents > 0
+      ? Number(((period30UnhealthySpendCents / period30TotalSpendCents) * 100).toFixed(1))
+      : 0;
+
+  return {
+    weekStartDate,
+    weekEndDate,
+    weeklyLimit,
+    dailySugarLimitG,
+    countModerateAsUnhealthy,
+    weekUnhealthyCount,
+    weekModerateCount,
+    weekCleanCount,
+    weekControlledCount,
+    weekRemainingQuota,
+    weekQuotaRatio,
+    weekTotalSugarG: Math.round(weekTotalSugarG),
+    todaySugarG: Math.round(todaySugarG),
+    todaySugarRatio,
+    todayControlledCount,
+    cleanStreakDays,
+    matrix30d,
+    period30UnhealthySpendCents,
+    period30TotalSpendCents,
+    period30UnhealthySpendPercent,
+    resistCount: resistLogs.length,
+    resistSavedSugarG,
+    resistSavedPriceCents
   };
 }
 
@@ -883,6 +1433,11 @@ export interface DrinkCategoryStatRow {
   shortLabel: string;
   count: number;
   caffeineMg: number;
+  sugarG: number;
+  unhealthyCount: number;
+  moderateCount: number;
+  cleanCount: number;
+  dominantTier: DrinkHealthTier;
   volumeMl: number;
   spendCents: number;
   sharePercent: number;
@@ -892,8 +1447,14 @@ export interface DrinkPeriodSummary {
   rangeDays: number;
   totalCount: number;
   totalCaffeineMg: number;
+  totalSugarG: number;
   totalVolumeMl: number;
   totalSpendCents: number;
+  unhealthyCount: number;
+  moderateCount: number;
+  cleanCount: number;
+  unhealthySpendCents: number;
+  unhealthySpendPercent: number;
   dailyAvgCaffeineMg: number;
   /** 提神性价比：每 100mg 咖啡因的平均花费（分），无咖啡因支出时为 null */
   centsPer100MgCaffeine: number | null;
@@ -903,50 +1464,96 @@ export interface DrinkPeriodSummary {
 export function computeDrinkPeriodSummary(
   logs: DrinkLog[],
   rangeDays: number,
-  todayStr: string = getLocalDateString()
+  todayStr: string = getLocalDateString(),
+  countModerateAsUnhealthy = false
 ): DrinkPeriodSummary {
   const startDate = addDaysToDateString(todayStr, -(rangeDays - 1));
   const matched = logs.filter((l) => l.date >= startDate && l.date <= todayStr);
 
   const byCat = new Map<
     DrinkCategory,
-    { count: number; caffeineMg: number; volumeMl: number; spendCents: number }
+    {
+      count: number;
+      caffeineMg: number;
+      sugarG: number;
+      unhealthyCount: number;
+      moderateCount: number;
+      cleanCount: number;
+      volumeMl: number;
+      spendCents: number;
+    }
   >();
 
   let totalCount = 0;
   let totalCaffeineMg = 0;
+  let totalSugarG = 0;
   let totalVolumeMl = 0;
   let totalSpendCents = 0;
   let caffeinatedSpendCents = 0;
+  let unhealthyCount = 0;
+  let moderateCount = 0;
+  let cleanCount = 0;
+  let unhealthySpendCents = 0;
 
   for (const log of matched) {
+    const health = resolveDrinkHealthInfo(log);
+    const isControlled =
+      health.healthTier === 'unhealthy' || (countModerateAsUnhealthy && health.healthTier === 'moderate');
+
     totalCount += 1;
     totalCaffeineMg += log.caffeineMg;
+    totalSugarG += health.sugarG;
     totalVolumeMl += log.volumeMl;
     totalSpendCents += log.priceCents;
     if (log.caffeineMg > 0) {
       caffeinatedSpendCents += log.priceCents;
     }
+    if (health.healthTier === 'unhealthy') unhealthyCount += 1;
+    else if (health.healthTier === 'moderate') moderateCount += 1;
+    else cleanCount += 1;
+    if (isControlled) unhealthySpendCents += log.priceCents;
 
-    const cur = byCat.get(log.category) ?? { count: 0, caffeineMg: 0, volumeMl: 0, spendCents: 0 };
+    const cur = byCat.get(log.category) ?? {
+      count: 0,
+      caffeineMg: 0,
+      sugarG: 0,
+      unhealthyCount: 0,
+      moderateCount: 0,
+      cleanCount: 0,
+      volumeMl: 0,
+      spendCents: 0
+    };
     cur.count += 1;
     cur.caffeineMg += log.caffeineMg;
+    cur.sugarG += health.sugarG;
+    if (health.healthTier === 'unhealthy') cur.unhealthyCount += 1;
+    else if (health.healthTier === 'moderate') cur.moderateCount += 1;
+    else cur.cleanCount += 1;
     cur.volumeMl += log.volumeMl;
     cur.spendCents += log.priceCents;
     byCat.set(log.category, cur);
   }
 
   const rows: DrinkCategoryStatRow[] = Array.from(byCat.entries())
-    .map(([category, v]) => ({
-      category,
-      label: DRINK_CATEGORY_META[category].label,
-      shortLabel: DRINK_CATEGORY_META[category].shortLabel,
-      count: v.count,
-      caffeineMg: Math.round(v.caffeineMg),
-      volumeMl: Math.round(v.volumeMl),
-      spendCents: v.spendCents,
-      sharePercent: totalCount > 0 ? Number(((v.count / totalCount) * 100).toFixed(1)) : 0
-    }))
+    .map(([category, v]) => {
+      const dominantTier: DrinkHealthTier =
+        v.unhealthyCount > 0 ? 'unhealthy' : v.moderateCount > 0 ? 'moderate' : 'clean';
+      return {
+        category,
+        label: DRINK_CATEGORY_META[category].label,
+        shortLabel: DRINK_CATEGORY_META[category].shortLabel,
+        count: v.count,
+        caffeineMg: Math.round(v.caffeineMg),
+        sugarG: Math.round(v.sugarG),
+        unhealthyCount: v.unhealthyCount,
+        moderateCount: v.moderateCount,
+        cleanCount: v.cleanCount,
+        dominantTier,
+        volumeMl: Math.round(v.volumeMl),
+        spendCents: v.spendCents,
+        sharePercent: totalCount > 0 ? Number(((v.count / totalCount) * 100).toFixed(1)) : 0
+      };
+    })
     .sort((a, b) => b.caffeineMg - a.caffeineMg || b.count - a.count);
 
   const centsPer100MgCaffeine =
@@ -954,12 +1561,21 @@ export function computeDrinkPeriodSummary(
       ? Math.round((caffeinatedSpendCents / totalCaffeineMg) * 100)
       : null;
 
+  const unhealthySpendPercent =
+    totalSpendCents > 0 ? Number(((unhealthySpendCents / totalSpendCents) * 100).toFixed(1)) : 0;
+
   return {
     rangeDays,
     totalCount,
     totalCaffeineMg: Math.round(totalCaffeineMg),
+    totalSugarG: Math.round(totalSugarG),
     totalVolumeMl: Math.round(totalVolumeMl),
     totalSpendCents,
+    unhealthyCount,
+    moderateCount,
+    cleanCount,
+    unhealthySpendCents,
+    unhealthySpendPercent,
     dailyAvgCaffeineMg: rangeDays > 0 ? Math.round(totalCaffeineMg / rangeDays) : 0,
     centsPer100MgCaffeine,
     rows
@@ -1037,15 +1653,21 @@ export function getFrequentQuickPresets(logs: DrinkLog[], limit = 4): DrinkPrese
   const fromHistory: DrinkPreset[] = Array.from(freq.values())
     .sort((a, b) => b.count - a.count || b.latest - a.latest)
     .slice(0, limit)
-    .map(({ sample }, idx) => ({
-      id: `freq_${idx}_${sample.name}`,
-      name: sample.name,
-      brand: sample.brand,
-      category: sample.category,
-      caffeineMg: sample.caffeineMg,
-      volumeMl: sample.volumeMl,
-      defaultPriceCents: sample.priceCents
-    }));
+    .map(({ sample }, idx) => {
+      const health = resolveDrinkHealthInfo(sample);
+      return {
+        id: `freq_${idx}_${sample.name}`,
+        name: sample.name,
+        brand: sample.brand,
+        category: sample.category,
+        caffeineMg: sample.caffeineMg,
+        volumeMl: sample.volumeMl,
+        defaultPriceCents: sample.priceCents,
+        healthTier: health.healthTier,
+        sugarG: health.sugarG,
+        sugarLevel: health.sugarLevel
+      };
+    });
 
   const usedNames = new Set(fromHistory.map((p) => p.name));
   const defaults = DRINK_PRESETS.filter((p) => p.featured && !usedNames.has(p.name));
@@ -1063,6 +1685,9 @@ export interface CreateDrinkLogInput {
   caffeineMg: number;
   volumeMl: number;
   priceCents?: number;
+  healthTier?: DrinkHealthTier;
+  sugarG?: number;
+  sugarLevel?: DrinkSugarLevel;
   note?: string;
   /** 若为 true 且 priceCents > 0，自动在「吃喝玩乐 · 奶茶咖啡」下生成联动支出账单 */
   syncToLedger?: boolean;
@@ -1108,6 +1733,15 @@ export async function createDrinkLog(
     linkedTransactionId = tx.id;
   }
 
+  const resolvedHealth = resolveDrinkHealthInfo({
+    name,
+    brand: input.brand,
+    category: input.category,
+    healthTier: input.healthTier,
+    sugarG: input.sugarG,
+    sugarLevel: input.sugarLevel
+  });
+
   const record: DrinkLog = {
     id: generateId('drk'),
     name,
@@ -1119,6 +1753,9 @@ export async function createDrinkLog(
     caffeineMg: Math.max(0, Math.round(input.caffeineMg)),
     volumeMl: Math.max(0, Math.round(input.volumeMl)),
     priceCents,
+    healthTier: resolvedHealth.healthTier,
+    sugarG: resolvedHealth.sugarG,
+    sugarLevel: resolvedHealth.sugarLevel,
     linkedTransactionId,
     linkedConsumableId: input.linkedConsumableId,
     note: input.note?.trim() ?? '',
@@ -1139,6 +1776,9 @@ export interface UpdateDrinkLogInput {
   caffeineMg?: number;
   volumeMl?: number;
   priceCents?: number;
+  healthTier?: DrinkHealthTier;
+  sugarG?: number;
+  sugarLevel?: DrinkSugarLevel;
   note?: string;
 }
 
@@ -1164,6 +1804,9 @@ export async function updateDrinkLog(
     caffeineMg: patch.caffeineMg !== undefined ? Math.max(0, Math.round(patch.caffeineMg)) : existing.caffeineMg,
     volumeMl: patch.volumeMl !== undefined ? Math.max(0, Math.round(patch.volumeMl)) : existing.volumeMl,
     priceCents: patch.priceCents !== undefined ? Math.max(0, Math.round(patch.priceCents)) : existing.priceCents,
+    healthTier: patch.healthTier !== undefined ? patch.healthTier : existing.healthTier,
+    sugarG: patch.sugarG !== undefined ? Math.max(0, Math.round(patch.sugarG)) : existing.sugarG,
+    sugarLevel: patch.sugarLevel !== undefined ? patch.sugarLevel : existing.sugarLevel,
     note: patch.note !== undefined ? patch.note.trim() : existing.note,
     updatedAt: Date.now()
   };
@@ -1185,6 +1828,9 @@ export interface SaveCustomDrinkPresetInput {
   caffeineMg: number;
   volumeMl: number;
   defaultPriceCents?: number;
+  healthTier?: DrinkHealthTier;
+  sugarG?: number;
+  sugarLevel?: DrinkSugarLevel;
   note?: string;
 }
 
@@ -1197,6 +1843,14 @@ export async function saveCustomDrinkPreset(
 
   const existingList = await getCustomDrinkPresets(targetDb);
   const now = Date.now();
+  const resolved = resolveDrinkHealthInfo({
+    name,
+    brand: input.brand,
+    category: input.category,
+    healthTier: input.healthTier,
+    sugarG: input.sugarG,
+    sugarLevel: input.sugarLevel
+  });
   const normalized: CustomDrinkPreset = {
     id: input.id || generateId('cdrk'),
     name,
@@ -1205,6 +1859,9 @@ export async function saveCustomDrinkPreset(
     caffeineMg: Math.max(0, Math.round(input.caffeineMg)),
     volumeMl: Math.max(0, Math.round(input.volumeMl)),
     defaultPriceCents: Math.max(0, Math.round(input.defaultPriceCents ?? 0)),
+    healthTier: resolved.healthTier,
+    sugarG: resolved.sugarG,
+    sugarLevel: resolved.sugarLevel,
     note: input.note?.trim() || undefined,
     createdAt: now
   };
@@ -1231,6 +1888,49 @@ export async function deleteCustomDrinkPreset(
   const existingList = await getCustomDrinkPresets(targetDb);
   await saveCustomDrinkPresets(
     existingList.filter((p) => p.id !== id),
+    targetDb
+  );
+}
+
+// ==================== 冲动克制 / 降级替代记录 CRUD ====================
+
+export interface AddDrinkResistLogInput {
+  drinkName: string;
+  savedSugarG: number;
+  savedPriceCents: number;
+  replacedWith?: string;
+  date?: string;
+}
+
+export async function addDrinkResistLog(
+  input: AddDrinkResistLogInput,
+  targetDb: QingJiDB = db
+): Promise<DrinkResistLog> {
+  const drinkName = input.drinkName.trim();
+  if (!drinkName) throw new Error('请输入饮品名称');
+
+  const existing = await getDrinkResistLogs(targetDb);
+  const now = Date.now();
+  const entry: DrinkResistLog = {
+    id: generateId('drst'),
+    date: input.date || getLocalDateString(new Date(now)),
+    drinkName,
+    savedSugarG: Math.max(0, Math.round(input.savedSugarG)),
+    savedPriceCents: Math.max(0, Math.round(input.savedPriceCents)),
+    replacedWith: input.replacedWith?.trim() || undefined,
+    createdAt: now
+  };
+  await saveDrinkResistLogs([entry, ...existing], targetDb);
+  return entry;
+}
+
+export async function deleteDrinkResistLog(
+  id: string,
+  targetDb: QingJiDB = db
+): Promise<void> {
+  const existing = await getDrinkResistLogs(targetDb);
+  await saveDrinkResistLogs(
+    existing.filter((r) => r.id !== id),
     targetDb
   );
 }

@@ -183,6 +183,12 @@ export interface AppPreferences {
   caffeineSleepThresholdMg?: number;
   /** 目标入睡时间 HH:mm（默认 01:00） */
   caffeineBedtime?: string;
+  /** 每周红灯高糖/不健康饮品配额上限（杯/周，默认 2） */
+  weeklyUnhealthyDrinkLimit?: number;
+  /** 每日游离糖参考上限（g/天，默认 25，WHO 参考线） */
+  dailySugarLimitG?: number;
+  /** 是否将黄灯（代糖/轻负担）饮品一并计入红灯管控配额与连胜判定（默认 false） */
+  countModerateAsUnhealthy?: boolean;
   lastBackupAt: number | null;
   lastBackupTxCount: number;
 }
@@ -422,6 +428,24 @@ export type DrinkCategory =
   | 'energy'       // 功能饮料
   | 'caffeine_free'; // 无咖啡因饮品
 
+export type DrinkHealthTier = 'clean' | 'moderate' | 'unhealthy';
+export type DrinkSugarLevel = 'none' | 'low' | 'half' | 'full';
+
+export interface DrinkResistLog {
+  id: string;
+  /** 日期 YYYY-MM-DD */
+  date: string;
+  /** 忍住没喝的原饮品名称 */
+  drinkName: string;
+  /** 少摄入估算游离糖（g） */
+  savedSugarG: number;
+  /** 省下估算金额（整数分） */
+  savedPriceCents: number;
+  /** 可选：降级替代方案（如 "无糖可乐" 或 "白水/纯茶"） */
+  replacedWith?: string;
+  createdAt: number;
+}
+
 export interface DrinkLog {
   id: string;
   name: string;
@@ -439,6 +463,12 @@ export interface DrinkLog {
   volumeMl: number;
   /** 本杯金额（整数分，0 表示免费/未计费） */
   priceCents: number;
+  /** 可选：饮品健康红/黄/绿分级（旧记录为空时由服务层按名称/品类实时推断） */
+  healthTier?: DrinkHealthTier;
+  /** 可选：估算游离糖含量（g） */
+  sugarG?: number;
+  /** 可选：现制饮品糖度档位 */
+  sugarLevel?: DrinkSugarLevel;
   /** 可选：同步生成的消费交易 ID */
   linkedTransactionId?: string;
   /** 可选：来自速溶/浓缩液等消耗品打卡联动时对应的消耗品 ID */
@@ -456,6 +486,9 @@ export interface CustomDrinkPreset {
   caffeineMg: number;
   volumeMl: number;
   defaultPriceCents: number;
+  healthTier?: DrinkHealthTier;
+  sugarG?: number;
+  sugarLevel?: DrinkSugarLevel;
   note?: string;
   createdAt: number;
 }
@@ -642,6 +675,9 @@ export interface AIDraftItem {
     category: DrinkCategory;
     caffeineMg: number;
     volumeMl: number;
+    healthTier?: DrinkHealthTier;
+    sugarG?: number;
+    sugarLevel?: DrinkSugarLevel;
   };
   gearInfo?: {
     name: string;

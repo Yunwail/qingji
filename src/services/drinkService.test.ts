@@ -1,17 +1,27 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ensureDatabaseInitialized, getCustomDrinkPresets, QingJiDB } from '../db/database';
 import {
+  ensureDatabaseInitialized,
+  getCustomDrinkPresets,
+  getDrinkResistLogs,
+  QingJiDB
+} from '../db/database';
+import {
+  addDrinkResistLog,
+  applySugarLevelAdjustment,
   buildConsumedTimestamp,
   computeCaffeineRealtimeSnapshot,
   computeDailyCaffeineTrend,
+  computeDrinkHealthStats,
   computeDrinkPeriodSummary,
   computeSingleDoseCaffeineMg,
   createDrinkLog,
   deleteCustomDrinkPreset,
   deleteDrinkLog,
+  deleteDrinkResistLog,
   DRINK_PRESETS,
   getNextBedtimeTimestamp,
   resolveCaffeineSettings,
+  resolveDrinkHealthInfo,
   saveCustomDrinkPreset,
   simulateAdditionalDrink
 } from './drinkService';
@@ -195,5 +205,160 @@ describe('drinkService 饮料摄入与咖啡因药代动力学引擎', () => {
     await undoLastConsumableUsage(cons.id, testDb);
     expect(await testDb.drinkLogs.count()).toBe(0);
     expect((await testDb.consumables.get(cons.id))?.usedCount).toBe(0);
+  });
+
+  it('饮品健康红/黄/绿分级：代糖碳酸归黄灯且默认不扣红灯配额，支持开关管控、糖度换算、连胜锚点与备份恢复', async () => {
+    // 1. 核验内置 54 款预设全部具备合法 healthTier 与 sugarG，且特殊饮品未一刀切误标
+    expect(DRINK_PRESETS.length).toBe(54);
+    for (const p of DRINK_PRESETS) {
+      expect(['clean', 'moderate', 'unhealthy']).toContain(p.healthTier);
+      expect(p.sugarG).toBeGreaterThanOrEqual(0);
+    }
+    const zeroCoke = DRINK_PRESETS.find((p) => p.id === 'preset_coke_zero_500')!;
+    const genki = DRINK_PRESETS.find((p) => p.id === 'preset_genki_480')!;
+    const teaPi = DRINK_PRESETS.find((p) => p.id === 'preset_tea_pi_500')!;
+    const orientalLeaf = DRINK_PRESETS.find((p) => p.id === 'preset_oriental_leaf_500')!;
+    expect(zeroCoke.healthTier).toBe('moderate');
+    expect(zeroCoke.sugarG).toBe(0);
+    expect(genki.healthTier).toBe('moderate');
+    expect(teaPi.healthTier).toBe('unhealthy'); // 高糖瓶装果茶绝不误判为绿灯
+    expect(orientalLeaf.healthTier).toBe('clean');
+
+    // 2. 糖度切换换算：奶茶切三分糖降为黄灯，0g 黑咖切全糖不算出 0g
+    const lowBoba = applySugarLevelAdjustment(42, 'unhealthy', 'low', 'milk_tea');
+    expect(lowBoba.healthTier).toBe('moderate');
+    expect(lowBoba.sugarG).toBe(Math.round(42 * 0.35));
+
+    const sweetCoffee = applySugarLevelAdjustment(0, 'clean', 'full', 'coffee');
+    expect(sweetCoffee.sugarG).toBeGreaterThan(0);
+
+    // 3. 历史无字段旧记录自动推断
+    const legacyCoke = resolveDrinkHealthInfo({ name: '无糖可乐', category: 'soda_bottled' });
+    expect(legacyCoke.healthTier).toBe('moderate');
+    expect(legacyCoke.sugarG).toBe(0);
+
+    const legacyVita = resolveDrinkHealthInfo({ name: '维他柠檬茶', category: 'soda_bottled' });
+    expect(legacyVita.healthTier).toBe('unhealthy');
+    expect(legacyVita.sugarG).toBeGreaterThan(25);
+
+    // 4. 冷启动空库：连胜必须为 0（绝不虚报连胜）
+    const emptyStats = computeDrinkHealthStats([], [], undefined, '2026-12-30');
+    expect(emptyStats.cleanStreakDays).toBe(0);
+
+    // 5. 录入多天饮品：2026-12-28(周一) 喝红灯冰红茶，2026-12-29(周二) 喝黄灯无糖可乐 + 绿灯美式，2026-12-30(周三) 喝绿灯东方树叶
+    await createDrinkLog(
+      {
+        name: '康师傅冰红茶 (500ml 瓶装)',
+        category: 'soda_bottled',
+        date: '2026-12-28',
+        time: '15:00',
+        caffeineMg: 40,
+        volumeMl: 500,
+        priceCents: 350
+      },
+      testDb
+    );
+    await createDrinkLog(
+      {
+        name: '无糖可口可乐 (500ml 瓶装)',
+        category: 'soda_bottled',
+        date: '2026-12-29',
+        time: '12:00',
+        caffeineMg: 50,
+        volumeMl: 500,
+        priceCents: 350
+      },
+      testDb
+    );
+    await createDrinkLog(
+      {
+        name: '瑞幸 冰美式 (大杯)',
+        category: 'coffee',
+        date: '2026-12-29',
+        time: '14:00',
+        caffeineMg: 180,
+        volumeMl: 480,
+        priceCents: 990
+      },
+      testDb
+    );
+    await createDrinkLog(
+      {
+        name: '东方树叶 茉莉/乌龙/青柑普洱 (500ml)',
+        category: 'tea',
+        date: '2026-12-30',
+        time: '10:00',
+        caffeineMg: 85,
+        volumeMl: 500,
+        priceCents: 500
+      },
+      testDb
+    );
+
+    const resist = await addDrinkResistLog(
+      {
+        drinkName: '喜茶 烤黑糖波波',
+        savedSugarG: 42,
+        savedPriceCents: 1900,
+        replacedWith: '无糖可口可乐 (500ml 瓶装)',
+        date: '2026-12-30'
+      },
+      testDb
+    );
+
+    const logs = await testDb.drinkLogs.toArray();
+    const resists = await getDrinkResistLogs(testDb);
+
+    // 默认口径：黄灯无糖可乐不消耗红灯周配额；周配额 1/2；最近红灯在 12-28，截至 12-30 控糖连胜 = 2 天
+    const defaultStats = computeDrinkHealthStats(
+      logs,
+      resists,
+      { weeklyUnhealthyDrinkLimit: 2, dailySugarLimitG: 25, countModerateAsUnhealthy: false },
+      '2026-12-30'
+    );
+    expect(defaultStats.weekUnhealthyCount).toBe(1);
+    expect(defaultStats.weekModerateCount).toBe(1);
+    expect(defaultStats.weekCleanCount).toBe(2);
+    expect(defaultStats.weekControlledCount).toBe(1);
+    expect(defaultStats.weekRemainingQuota).toBe(1);
+    expect(defaultStats.cleanStreakDays).toBe(2);
+    expect(defaultStats.resistCount).toBe(1);
+    expect(defaultStats.resistSavedSugarG).toBe(42);
+    expect(defaultStats.resistSavedPriceCents).toBe(1900);
+
+    // 30 天矩阵优先级验证：12-28=unhealthy, 12-29=moderate (黄>绿), 12-30=clean
+    const m28 = defaultStats.matrix30d.find((c) => c.date === '2026-12-28')!;
+    const m29 = defaultStats.matrix30d.find((c) => c.date === '2026-12-29')!;
+    const m30 = defaultStats.matrix30d.find((c) => c.date === '2026-12-30')!;
+    expect(m28.status).toBe('unhealthy');
+    expect(m29.status).toBe('moderate');
+    expect(m30.status).toBe('clean');
+
+    // 开启 countModerateAsUnhealthy 后：黄灯也计入周管控（2/2），最近管控日在 12-29，连胜降为 1 天
+    const strictStats = computeDrinkHealthStats(
+      logs,
+      resists,
+      { weeklyUnhealthyDrinkLimit: 2, dailySugarLimitG: 25, countModerateAsUnhealthy: true },
+      '2026-12-30'
+    );
+    expect(strictStats.weekControlledCount).toBe(2);
+    expect(strictStats.weekRemainingQuota).toBe(0);
+    expect(strictStats.cleanStreakDays).toBe(1);
+
+    // 6. 备份导出与恢复完整保留 drinkResistLogs 与健康分级字段
+    const backupJson = await exportBackupJson(testDb);
+    const freshDb = new QingJiDB(`test_drink_health_restore_${Date.now()}`);
+    await ensureDatabaseInitialized(freshDb);
+    await restoreBackupJson(backupJson, freshDb);
+
+    const restoredResists = await getDrinkResistLogs(freshDb);
+    expect(restoredResists).toHaveLength(1);
+    expect(restoredResists[0].savedSugarG).toBe(42);
+    const restoredLogs = await freshDb.drinkLogs.toArray();
+    expect(restoredLogs.some((l) => l.healthTier === 'unhealthy' && (l.sugarG ?? 0) >= 40)).toBe(true);
+
+    // 7. 删除克制记录可正常撤销
+    await deleteDrinkResistLog(resist.id, freshDb);
+    expect(await getDrinkResistLogs(freshDb)).toHaveLength(0);
   });
 });

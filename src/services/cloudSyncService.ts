@@ -1,4 +1,10 @@
-import { db, getCloudSyncConfig, saveCloudSyncConfig, type QingJiDB } from '../db/database';
+import {
+  db,
+  getCloudSyncConfig,
+  getDrinkResistLogs,
+  saveCloudSyncConfig,
+  type QingJiDB
+} from '../db/database';
 import type { CloudSyncConfig } from '../types';
 
 export const CLOUD_GIST_FILENAME = 'qingji-ledger-backup.json';
@@ -208,7 +214,8 @@ export async function pushBackupToGitHubGist(
       sleepCount,
       fixedPlanCount,
       budgetCount,
-      careItems
+      careItems,
+      resistLogs
     ] = await Promise.all([
       targetDb.transactions.count(),
       targetDb.debts.count(),
@@ -220,7 +227,8 @@ export async function pushBackupToGitHubGist(
       targetDb.sleepRecords.count(),
       targetDb.fixedPlans.count(),
       targetDb.budgets.count(),
-      targetDb.careRoutines.toArray()
+      targetDb.careRoutines.toArray(),
+      getDrinkResistLogs(targetDb)
     ]);
     const hasCareData = careItems.some(
       (item) => item.logs.length > 0 || !DEFAULT_SEEDED_CARE_IDS.has(item.id)
@@ -236,6 +244,7 @@ export async function pushBackupToGitHubGist(
       sleepCount === 0 &&
       fixedPlanCount === 0 &&
       budgetCount === 0 &&
+      resistLogs.length === 0 &&
       !hasCareData
     ) {
       return {

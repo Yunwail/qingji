@@ -432,6 +432,9 @@ export function RecordModal({
               caffeineMg: preset.caffeineMg,
               volumeMl: preset.volumeMl,
               priceCents: evalRes.cents,
+              healthTier: preset.healthTier,
+              sugarG: preset.sugarG,
+              sugarLevel: preset.sugarLevel,
               linkedTransactionId: createdTx.id,
               syncToLedger: false
             });

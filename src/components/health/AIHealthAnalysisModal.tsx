@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, HeartPulse, Loader2, Send, Sparkles, Trash2, User, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, getAIConfig, getPreferences } from '../../db/database';
+import { db, getAIConfig, getDrinkResistLogs, getPreferences } from '../../db/database';
 import type { AIConfig } from '../../types';
 import type { AnalysisChatMessage } from '../../services/aiAnalysisService';
 import {
@@ -51,6 +51,7 @@ export function AIHealthAnalysisModal({
   useModalBackHandler(isOpen, onClose, 'ai_health_analysis');
 
   const drinkLogs = useLiveQuery(() => db.drinkLogs.toArray(), []) ?? [];
+  const drinkResistLogs = useLiveQuery(() => getDrinkResistLogs(), []) ?? [];
   const sleepRecords = useLiveQuery(() => db.sleepRecords.toArray(), []) ?? [];
   const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
   const prefs = useLiveQuery(() => getPreferences(), []);
@@ -74,11 +75,12 @@ export function AIHealthAnalysisModal({
   const snapshotInput = useMemo(
     () => ({
       drinkLogs,
+      drinkResistLogs,
       sleepRecords,
       consumables,
       prefs
     }),
-    [drinkLogs, sleepRecords, consumables, prefs]
+    [drinkLogs, drinkResistLogs, sleepRecords, consumables, prefs]
   );
 
   const snapshot = useMemo(() => buildHealthContextSummary(snapshotInput), [snapshotInput]);

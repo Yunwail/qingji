@@ -13,6 +13,7 @@ import {
   type Debt,
   type DebtRepayment,
   type DrinkLog,
+  type DrinkResistLog,
   type FixedExpensePlan,
   type GearItem,
   type ImportBatch,
@@ -214,6 +215,9 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   caffeineDailyLimitMg: 400,
   caffeineSleepThresholdMg: 50,
   caffeineBedtime: '01:00',
+  weeklyUnhealthyDrinkLimit: 2,
+  dailySugarLimitG: 25,
+  countModerateAsUnhealthy: false,
   lastBackupAt: null,
   lastBackupTxCount: 0
 };
@@ -782,6 +786,20 @@ export async function saveMerchantAliasRules(
 ): Promise<MerchantAliasRule[]> {
   await targetDb.settings.put({ key: 'merchantAliasRules', value: rules });
   return rules;
+}
+
+export async function getDrinkResistLogs(targetDb: QingJiDB = db): Promise<DrinkResistLog[]> {
+  const rec = await targetDb.settings.get('drinkResistLogs');
+  if (!rec || !Array.isArray(rec.value)) return [];
+  return rec.value as DrinkResistLog[];
+}
+
+export async function saveDrinkResistLogs(
+  logs: DrinkResistLog[],
+  targetDb: QingJiDB = db
+): Promise<DrinkResistLog[]> {
+  await targetDb.settings.put({ key: 'drinkResistLogs', value: logs });
+  return logs;
 }
 
 export interface StorageHealth {

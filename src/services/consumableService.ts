@@ -402,6 +402,8 @@ export async function logConsumableUsage(
         caffeineMg: syncedCaffeineMg,
         volumeMl: syncedVolumeMl,
         priceCents: 0, // 整盒购买价已在消耗品/账单记录，此处不重复记支出
+        healthTier: 'clean',
+        sugarG: 0,
         syncToLedger: false,
         linkedConsumableId: existing.id,
         note: options.note?.trim() ? `${options.note.trim()} · 来自消耗品` : '来自消耗品打卡'

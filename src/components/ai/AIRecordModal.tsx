@@ -240,6 +240,9 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
             caffeineMg: info.caffeineMg,
             volumeMl: info.volumeMl,
             priceCents: d.amountCents,
+            healthTier: info.healthTier,
+            sugarG: info.sugarG,
+            sugarLevel: info.sugarLevel,
             note: d.note,
             syncToLedger: false
           });
@@ -304,6 +307,9 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
             caffeineMg: d.drinkInfo.caffeineMg,
             volumeMl: d.drinkInfo.volumeMl,
             priceCents: d.amountCents,
+            healthTier: d.drinkInfo.healthTier,
+            sugarG: d.drinkInfo.sugarG,
+            sugarLevel: d.drinkInfo.sugarLevel,
             linkedTransactionId: createdTx.id,
             note: d.note,
             syncToLedger: false

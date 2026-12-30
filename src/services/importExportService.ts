@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   db,
   getCustomDrinkPresets,
+  getDrinkResistLogs,
   getMerchantAliasRules,
   getPreferences,
   savePreferences,
@@ -1093,6 +1094,9 @@ const BackupDataSchema = z.object({
         caffeineMg: z.number().nonnegative(),
         volumeMl: z.number().int().nonnegative(),
         priceCents: z.number().int().nonnegative(),
+        healthTier: z.enum(['clean', 'moderate', 'unhealthy']).optional(),
+        sugarG: z.number().nonnegative().optional(),
+        sugarLevel: z.enum(['none', 'low', 'half', 'full']).optional(),
         linkedTransactionId: z.string().optional(),
         linkedConsumableId: z.string().optional(),
         note: z.string(),
@@ -1220,7 +1224,23 @@ const BackupDataSchema = z.object({
         caffeineMg: z.number().nonnegative(),
         volumeMl: z.number().int().nonnegative(),
         defaultPriceCents: z.number().int().nonnegative(),
+        healthTier: z.enum(['clean', 'moderate', 'unhealthy']).optional(),
+        sugarG: z.number().nonnegative().optional(),
+        sugarLevel: z.enum(['none', 'low', 'half', 'full']).optional(),
         note: z.string().optional(),
+        createdAt: z.number()
+      })
+    )
+    .optional(),
+  drinkResistLogs: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        date: z.string().refine(isValidDateString, '无效日期'),
+        drinkName: z.string().min(1),
+        savedSugarG: z.number().nonnegative(),
+        savedPriceCents: z.number().int().nonnegative(),
+        replacedWith: z.string().optional(),
         createdAt: z.number()
       })
     )
@@ -1244,6 +1264,9 @@ const BackupDataSchema = z.object({
       caffeineDailyLimitMg: z.number().positive().optional(),
       caffeineSleepThresholdMg: z.number().nonnegative().optional(),
       caffeineBedtime: z.string().optional(),
+      weeklyUnhealthyDrinkLimit: z.number().int().nonnegative().optional(),
+      dailySugarLimitG: z.number().positive().optional(),
+      countModerateAsUnhealthy: z.boolean().optional(),
       lastBackupAt: z.number().nullable(),
       lastBackupTxCount: z.number().int().nonnegative()
     })
@@ -1288,6 +1311,7 @@ export async function exportBackupJson(
     sleepRecords,
     careRoutines,
     customDrinkPresets,
+    drinkResistLogs,
     merchantAliasRules,
     preferences
   ] = await Promise.all([
@@ -1309,6 +1333,7 @@ export async function exportBackupJson(
     targetDb.sleepRecords.toArray(),
     targetDb.careRoutines.toArray(),
     getCustomDrinkPresets(targetDb),
+    getDrinkResistLogs(targetDb),
     getMerchantAliasRules(targetDb),
     getPreferences(targetDb)
   ]);
@@ -1350,6 +1375,7 @@ export async function exportBackupJson(
     sleepRecords,
     careRoutines,
     customDrinkPresets,
+    drinkResistLogs,
     merchantAliasRules,
     preferences: nextPrefs
   };
@@ -1566,6 +1592,9 @@ export async function restoreBackupJson(
         }
         if (data.customDrinkPresets) {
           await targetDb.settings.put({ key: 'customDrinkPresets', value: data.customDrinkPresets });
+        }
+        if (data.drinkResistLogs) {
+          await targetDb.settings.put({ key: 'drinkResistLogs', value: data.drinkResistLogs });
         }
         if (data.merchantAliasRules) {
           await targetDb.settings.put({ key: 'merchantAliasRules', value: data.merchantAliasRules });

@@ -19,6 +19,7 @@ import {
   type Invoice,
   type InvoiceHeader,
   type LedgerEntry,
+  type MerchantAliasRule,
   type SettingRecord,
   type SleepRecord,
   type Transaction,
@@ -767,6 +768,20 @@ export async function saveCustomDrinkPresets(
 ): Promise<CustomDrinkPreset[]> {
   await targetDb.settings.put({ key: 'customDrinkPresets', value: presets });
   return presets;
+}
+
+export async function getMerchantAliasRules(targetDb: QingJiDB = db): Promise<MerchantAliasRule[]> {
+  const rec = await targetDb.settings.get('merchantAliasRules');
+  if (!rec || !Array.isArray(rec.value)) return [];
+  return rec.value as MerchantAliasRule[];
+}
+
+export async function saveMerchantAliasRules(
+  rules: MerchantAliasRule[],
+  targetDb: QingJiDB = db
+): Promise<MerchantAliasRule[]> {
+  await targetDb.settings.put({ key: 'merchantAliasRules', value: rules });
+  return rules;
 }
 
 export interface StorageHealth {

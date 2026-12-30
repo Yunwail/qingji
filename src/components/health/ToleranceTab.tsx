@@ -485,7 +485,7 @@ export function ToleranceTab({
               }}
             />
             <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] text-slate-400">
-              {(['hammock', 'downward_slope', 'elevated', 'fragmented'] as const).map((k) => (
+              {(['hammock', 'downward_slope', 'early_dip', 'elevated', 'fragmented'] as const).map((k) => (
                 <span key={k} className="inline-flex items-center gap-1">
                   <i className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: HR_CURVE_META[k].color }} />
                   {HR_CURVE_META[k].label.split(' · ')[0]}

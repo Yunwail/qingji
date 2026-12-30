@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Download, Eye, EyeOff, FileText, X } from 'lucide-react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db, getMerchantAliasRules } from '../../db/database';
 import type { Category, DrinkLog, GearItem, SleepRecord, Transaction, WishlistItem } from '../../types';
 import {
+  computeMerchantSummaries,
   computePeriodSummary,
   computeTagSummaries,
   computeYearlyMonthlyTrend,
@@ -48,6 +51,8 @@ export function PaperReportModal({
   sleepRecords = []
 }: PaperReportModalProps) {
   useModalBackHandler(isOpen, onClose, 'paper_report');
+  const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
+  const merchantAliasRules = useLiveQuery(() => getMerchantAliasRules(), []) ?? [];
   const [maskForShare, setMaskForShare] = useState(initialHideAmounts);
   const [reportMode, setReportMode] = useState<'monthly' | 'annual'>(scope === 'year' ? 'annual' : 'monthly');
 
@@ -66,6 +71,7 @@ export function PaperReportModal({
       : periodTransactions;
 
     const summary = computePeriodSummary(targetTxs, categories);
+    const merchantStats = computeMerchantSummaries(targetTxs, categories, accounts, merchantAliasRules);
     const gearOverview = computeGearOverview(gearItems);
     const tagStats = computeTagSummaries(targetTxs);
     const wishOverview = computeWishlistOverview(wishlistItems);
@@ -202,6 +208,7 @@ export function PaperReportModal({
     return {
       isAnnual,
       summary,
+      merchantStats,
       gearOverview,
       wishOverview,
       tagStats,
@@ -234,7 +241,7 @@ export function PaperReportModal({
       verdictDesc,
       keywords
     };
-  }, [reportMode, periodTransactions, allTransactions, yearStr, month, categories, gearItems, drinkLogs, wishlistItems, sleepRecords]);
+  }, [reportMode, periodTransactions, allTransactions, yearStr, month, categories, accounts, merchantAliasRules, gearItems, drinkLogs, wishlistItems, sleepRecords]);
 
   if (!isOpen) return null;
 
@@ -333,6 +340,13 @@ export function PaperReportModal({
     ];
     if (report.topParent) {
       abstractParts.push(`主要开销集中在「${report.topParent.name}」（占比 ${report.topParent.piePercent}%）。`);
+    }
+    if (report.merchantStats.length > 0) {
+      const topM = report.merchantStats
+        .slice(0, 3)
+        .map((m) => `${m.merchant}(${fmt(m.netExpenseCents)})`)
+        .join('、');
+      abstractParts.push(`高频消费商户 Top 3 为：${topM}。`);
     }
     if (report.drinkCat && report.drinkCat.count > 0) {
       abstractParts.push(`本周期累计补充续命饮品 ${report.drinkCat.count} 次（${fmt(report.drinkCat.netCents)}）。`);
@@ -510,6 +524,16 @@ export function PaperReportModal({
               {report.topParent && (
                 <>
                   主要开销集中在「{report.topParent.name}」（占比 {report.topParent.piePercent}%）。
+                </>
+              )}
+              {report.merchantStats.length > 0 && (
+                <>
+                  高频消费商户 Top 3 为{' '}
+                  {report.merchantStats
+                    .slice(0, 3)
+                    .map((m) => `${m.merchant}（${fmt(m.netExpenseCents)}）`)
+                    .join('、')}
+                  。
                 </>
               )}
               {report.drinkCat && report.drinkCat.count > 0 && (

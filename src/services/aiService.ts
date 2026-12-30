@@ -22,6 +22,7 @@ import { generateId, normalizeTransactionTags } from './ledgerService';
 import { matchCategoryByText } from './importExportService';
 import { REIMBURSE_CATEGORY_ID } from './reimburseService';
 import { DRINK_PRESETS } from './drinkService';
+import { inferMerchantFromTransaction, normalizeMerchantName } from './merchantService';
 
 export interface AIPreset {
   id: string;
@@ -144,6 +145,7 @@ const RawAIItemSchema = z
     interest: z.unknown().optional(),
     dueDate: z.unknown().optional(),
     reimburseStage: z.unknown().optional(),
+    merchant: z.unknown().optional(),
     tags: z.unknown().optional(),
     linkAction: z.unknown().optional(),
     drinkInfo: z.record(z.string(), z.unknown()).optional().nullable(),
@@ -615,6 +617,27 @@ export function sanitizeAndValidateAIJson(
         : undefined;
 
     const rawConf = cleanEnum(item.confidence, VALID_CONFIDENCE);
+    const rawMerchant = cleanOptString(item.merchant) ?? drinkInfo?.brand;
+    const resolvedMerchant =
+      kind === 'expense' || kind === 'refund'
+        ? (normalizeMerchantName(rawMerchant) ??
+          inferMerchantFromTransaction(
+            {
+              id: '',
+              type: kind,
+              amountCents,
+              categoryId,
+              accountId,
+              date,
+              note,
+              source: 'ai',
+              createdAt: 0,
+              updatedAt: 0
+            },
+            categories,
+            accounts
+          ))
+        : undefined;
 
     drafts.push({
       id: generateId('draft'),
@@ -630,6 +653,7 @@ export function sanitizeAndValidateAIJson(
       interestCents,
       dueDate,
       reimburseStage,
+      merchant: resolvedMerchant,
       tags,
       linkAction,
       drinkInfo,
@@ -892,6 +916,26 @@ export function parseChineseTextLocally(
     }
 
     const cleanNote = seg.replace(/#[^\s#，。,；;]+/g, '').trim().slice(0, 80) || seg.slice(0, 80);
+    const inferredMerchant =
+      kind === 'expense' || kind === 'refund'
+        ? (normalizeMerchantName(drinkInfo?.brand) ??
+          inferMerchantFromTransaction(
+            {
+              id: '',
+              type: kind,
+              amountCents,
+              categoryId,
+              accountId,
+              date,
+              note: cleanNote,
+              source: 'ai',
+              createdAt: 0,
+              updatedAt: 0
+            },
+            categories,
+            accounts
+          ))
+        : undefined;
 
     drafts.push({
       id: generateId('draft'),
@@ -905,6 +949,7 @@ export function parseChineseTextLocally(
       person,
       debtId,
       reimburseStage,
+      merchant: inferredMerchant,
       tags,
       linkAction,
       drinkInfo,
@@ -1017,14 +1062,15 @@ function buildSystemPrompt(
     `可用收入二级分类(id:一级/二级): ${incCats}`,
     `进行中的借贷(id:方向:对方:未结金额): ${activeDebtsText || '无'}`,
     '请从用户输入（文本或账单/小票图片）中提取所有条目，并智能识别跨模块联动（账户/转账、借贷与还款、待报销及开票进度、装备资产、消耗品、冷静心愿单、饮料咖啡因摄入、#标签）。只输出严格 JSON：',
-    '{"items":[{"kind":"expense|income|transfer|refund|lend|borrow|repay_in|repay_out|drink|wishlist","amount":12.50,"date":"YYYY-MM-DD","time":"HH:mm","categoryId":"匹配id","accountId":"匹配id","toAccountId":"转账目标id","person":"对方姓名","debtId":"匹配借贷id","interest":0,"dueDate":"YYYY-MM-DD","reimburseStage":"unbilled|waiting_invoice|submitted","tags":["标签"],"linkAction":"none|drink|gear|consumable","drinkInfo":{"name":"无糖可口可乐 (500ml)","category":"soda_bottled|coffee|milk_tea|tea|energy|caffeine_free","caffeineMg":50,"volumeMl":500},"gearInfo":{"name":"装备名","categoryLabel":"数码手机|电脑办公|自行车/骑行|摄影器材|影音游戏|家电家具|运动户外|其他装备"},"consumableInfo":{"name":"消耗品名","categoryLabel":"护肤洗护|日用替芯|生活日用|营养补剂|宠物消耗","trackingMode":"daily|usage"},"wishlistInfo":{"name":"心愿物品名","coolingDays":7,"targetType":"gear|consumable|expense"},"note":"简短备注","confidence":"high|medium|low"}]}',
+    '{"items":[{"kind":"expense|income|transfer|refund|lend|borrow|repay_in|repay_out|drink|wishlist","amount":12.50,"date":"YYYY-MM-DD","time":"HH:mm","categoryId":"匹配id","accountId":"匹配id","toAccountId":"转账目标id","person":"对方姓名","debtId":"匹配借贷id","interest":0,"dueDate":"YYYY-MM-DD","reimburseStage":"unbilled|waiting_invoice|submitted","merchant":"商户/品牌/食堂/软件游戏名","tags":["标签"],"linkAction":"none|drink|gear|consumable","drinkInfo":{"name":"无糖可口可乐 (500ml)","category":"soda_bottled|coffee|milk_tea|tea|energy|caffeine_free","caffeineMg":50,"volumeMl":500},"gearInfo":{"name":"装备名","categoryLabel":"数码手机|电脑办公|自行车/骑行|摄影器材|影音游戏|家电家具|运动户外|其他装备"},"consumableInfo":{"name":"消耗品名","categoryLabel":"护肤洗护|日用替芯|生活日用|营养补剂|宠物消耗","trackingMode":"daily|usage"},"wishlistInfo":{"name":"心愿物品名","coolingDays":7,"targetType":"gear|consumable|expense"},"note":"简短备注","confidence":"high|medium|low"}]}',
     '核心规则：',
     '1) 涉及待报销/帮课题组或导师垫付，categoryId 填 cat_s_other_reimburse，并设置 reimburseStage（未开票 unbilled / 等待开票 waiting_invoice / 已提交报销 submitted）；',
     '2) 别人还我钱用 repay_in、我还别人钱用 repay_out，并尽可能匹配上述进行中的借贷 debtId；',
     '3) 涉及咖啡、奶茶、可乐、瓶装饮料、茶饮、功能饮料：若有花费则 kind="expense" 且 linkAction="drink" 并填 drinkInfo（如无糖可乐500ml=50mg，瑞幸冰美式=180mg，生椰拿铁=120mg，霸王茶姬伯牙绝弦=115mg）；若免费/自冲无花费则 kind="drink"、amount=0、linkAction="drink"；',
     '4) 购买耐用数码/电脑/外设/自行车/相机/家电等可长期折旧的装备时，设置 linkAction="gear" 并填 gearInfo；',
     '5) 购买护肤洗护/日抛/刷头/纸巾/洗衣液/补剂等消耗品时，设置 linkAction="consumable" 并填 consumableInfo；',
-    '6) 文本中的 #标签 去掉#号放入 tags 数组；未提及日期填今天；未涉及的字段直接省略（不要填 null 或空字符串）；不要输出任何多余解释。'
+    '6) 若输入或截图中出现明确商户/品牌/餐饮小店/食堂/软件或游戏名（如瑞幸、食堂、大牛牛肉面、Steam、DeepSeek），提取归一化后的简短名称填入 merchant 字段；',
+    '7) 文本中的 #标签 去掉#号放入 tags 数组；未提及日期填今天；未涉及的字段直接省略（不要填 null 或空字符串）；不要输出任何多余解释。'
   ].join('\n');
 }
 

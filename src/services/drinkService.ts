@@ -7,6 +7,7 @@ import {
   parseLocalDateParts
 } from '../utils/date';
 import { createTransaction, generateId } from './ledgerService';
+import { normalizeMerchantName } from './merchantService';
 
 export const DRINK_CATEGORY_META: Record<
   DrinkCategory,
@@ -1099,6 +1100,7 @@ export async function createDrinkLog(
         accountId: targetAccId,
         date,
         time,
+        merchant: normalizeMerchantName(input.brand || name),
         note: input.note?.trim() ? `${name} · ${input.note.trim()}` : name
       },
       targetDb

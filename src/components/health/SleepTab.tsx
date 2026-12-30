@@ -12,13 +12,14 @@ import {
   Loader2,
   Moon,
   Plus,
+  RefreshCw,
   Sparkles,
   Trash2,
   X
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getAIConfig, getPreferences } from '../../db/database';
-import type { HRCurveType, SleepConfounder, SleepRecord } from '../../types';
+import type { SleepConfounder, SleepRecord } from '../../types';
 import {
   computeBedtimeCaffeineForSleep,
   computeObjectiveSleepScore,
@@ -26,7 +27,9 @@ import {
   deleteSleepRecord,
   formatSleepDuration,
   HR_CURVE_META,
+  HR_CURVE_ORDER,
   parseHuaweiImage2DualEngine,
+  reclassifyAllStoredSleepRecords,
   SLEEP_CONFOUNDER_META,
   SLEEP_CONFOUNDER_ORDER,
   upsertSleepRecord,
@@ -477,6 +480,7 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
         hrNadirTime: rec.hrNadirTime,
         hrDipLatencyMin: rec.hrDipLatencyMin,
         hrCurveType: rec.hrCurveType,
+        hrCurveReason: rec.hrCurveReason,
         minSpo2: rec.minSpo2,
         maxSpo2: rec.maxSpo2,
         breathingQuality: rec.breathingQuality,
@@ -555,6 +559,7 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
       hrNadirTime: draft.hrNadirTime,
       hrDipLatencyMin: draft.hrDipLatencyMin,
       hrCurveType: draft.hrCurveType,
+      hrCurveReason: draft.hrCurveReason,
       minSpo2: draft.minSpo2,
       maxSpo2: draft.maxSpo2,
       breathingQuality: draft.breathingQuality,
@@ -882,11 +887,31 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
       {/* SCI Booktabs 三线表：历史睡眠档案 */}
       {sleepRecords.length > 0 && (
         <div className="surface-card rounded-[22px] p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-extrabold text-slate-900 dark:text-white">
               Table S1 · 睡眠与夜间心率档案（共 {sleepRecords.length} 晚）
             </div>
-            <span className="text-[10px] text-slate-400">点击任意行看重建曲线</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {sleepRecords.some((r) => (r.hrSeries?.length ?? 0) >= 8) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await reclassifyAllStoredSleepRecords();
+                    onToast(
+                      res.updated > 0
+                        ? `已重算 ${res.checked} 晚心率曲线，更新 ${res.updated} 晚分型`
+                        : `已核验 ${res.checked} 晚心率曲线，分型均为最新`,
+                      'success'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300 active:scale-95 transition"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  重算分型
+                </button>
+              )}
+              <span className="text-[10px] text-slate-400">点行看曲线</span>
+            </div>
           </div>
           <div className="overflow-x-auto -mx-1 px-1">
             <table className="sci-table w-full text-[11px] font-mono tabular-nums">
@@ -903,16 +928,7 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {sleepRecords.slice(0, 30).map((rec) => {
                   const curveInfo = rec.hrCurveType ? HR_CURVE_META[rec.hrCurveType] : null;
-                  const shortCurve =
-                    rec.hrCurveType === 'hammock'
-                      ? '吊床'
-                      : rec.hrCurveType === 'downward_slope'
-                        ? '缓降'
-                        : rec.hrCurveType === 'elevated'
-                          ? '高位'
-                          : rec.hrCurveType === 'fragmented'
-                            ? '锯齿'
-                            : '--';
+                  const shortCurve = curveInfo?.shortLabel ?? '--';
                   return (
                     <tr
                       key={rec.id}
@@ -1217,7 +1233,7 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
                 </label>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 text-xs">
+              <div className="grid grid-cols-2 gap-2 text-xs">
                 <label className="space-y-1">
                   <span className="text-[10px] text-slate-400">深睡连续性</span>
                   <input
@@ -1244,19 +1260,54 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
                     className="w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 font-bold text-slate-900 dark:text-white"
                   />
                 </label>
-                <label className="space-y-1">
-                  <span className="text-[10px] text-slate-400">心率恢复型</span>
-                  <select
-                    value={activeDraft.hrCurveType ?? 'hammock'}
-                    onChange={(e) => updateActiveDraft({ hrCurveType: e.target.value as HRCurveType })}
-                    className="w-full px-2 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 font-bold text-slate-900 dark:text-white"
-                  >
-                    <option value="hammock">吊床型</option>
-                    <option value="downward_slope">缓降斜坡</option>
-                    <option value="elevated">高位平台</option>
-                    <option value="fragmented">锯齿波动</option>
-                  </select>
-                </label>
+              </div>
+
+              {/* 夜间心率恢复曲线 5 型判定依据 + 快捷切换胶囊 */}
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    夜间心率恢复曲线（5 型）
+                  </span>
+                  {activeDraft.hrCurveType && (
+                    <span
+                      className="text-[10px] font-extrabold"
+                      style={{ color: HR_CURVE_META[activeDraft.hrCurveType].color }}
+                    >
+                      {HR_CURVE_META[activeDraft.hrCurveType].label}
+                    </span>
+                  )}
+                </div>
+                {activeDraft.hrCurveReason && (
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    判定依据：{activeDraft.hrCurveReason}
+                  </div>
+                )}
+                {activeDraft.hrCurveMismatchHint && (
+                  <div className="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800/60 px-2.5 py-1.5 rounded-xl leading-relaxed">
+                    {activeDraft.hrCurveMismatchHint}
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-1.5">
+                  {HR_CURVE_ORDER.map((curveKey) => {
+                    const meta = HR_CURVE_META[curveKey];
+                    const active = (activeDraft.hrCurveType ?? 'hammock') === curveKey;
+                    return (
+                      <button
+                        key={curveKey}
+                        type="button"
+                        onClick={() => updateActiveDraft({ hrCurveType: curveKey })}
+                        className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition ${
+                          active
+                            ? 'text-white border-transparent shadow-sm'
+                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                        style={active ? { backgroundColor: meta.color } : undefined}
+                      >
+                        {meta.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* 干扰因子勾选（供二期咖啡因耐受实验剔除混杂样本） */}
@@ -1439,6 +1490,11 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
                   <div className="font-extrabold" style={{ color: HR_CURVE_META[detailRecord.hrCurveType].color }}>
                     {HR_CURVE_META[detailRecord.hrCurveType].label}
                   </div>
+                  {detailRecord.hrCurveReason && (
+                    <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                      形态依据：{detailRecord.hrCurveReason}
+                    </div>
+                  )}
                   <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
                     {HR_CURVE_META[detailRecord.hrCurveType].summary}
                   </p>

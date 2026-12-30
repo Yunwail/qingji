@@ -31,6 +31,7 @@ export interface CreateTransactionInput {
   toAccountId?: string | null;
   date: string;
   time?: string;
+  merchant?: string;
   note?: string;
   tags?: string[];
   reimburseStage?: ReimburseStage;
@@ -48,8 +49,15 @@ export interface UpdateTransactionPatch {
   toAccountId?: string | null;
   date?: string;
   time?: string;
+  merchant?: string;
   note?: string;
   tags?: string[];
+}
+
+export function normalizeTransactionMerchant(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, 32);
+  return cleaned.length > 0 ? cleaned : undefined;
 }
 
 export function normalizeTransactionTags(raw?: string[]): string[] | undefined {
@@ -256,6 +264,7 @@ export async function createTransaction(
         toAccountId: input.type === 'transfer' ? (input.toAccountId ?? null) : null,
         date: input.date,
         time: input.time,
+        merchant: normalizeTransactionMerchant(input.merchant),
         note: (input.note ?? '').trim(),
         tags: normalizeTransactionTags(input.tags),
         reimburseStage: input.reimburseStage,
@@ -334,6 +343,7 @@ export async function updateTransaction(
         toAccountId: nextToAccountId,
         date: nextDate,
         time: patch.time !== undefined ? patch.time : existing.time,
+        merchant: patch.merchant !== undefined ? normalizeTransactionMerchant(patch.merchant) : existing.merchant,
         note: patch.note !== undefined ? patch.note.trim() : existing.note,
         tags: patch.tags !== undefined ? normalizeTransactionTags(patch.tags) : existing.tags,
         updatedAt: now

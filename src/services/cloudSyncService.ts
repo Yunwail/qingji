@@ -36,6 +36,43 @@ function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function extractBackupChecksum(rawJson: string | undefined): string | undefined {
+  if (!rawJson || !rawJson.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(rawJson) as { checksum?: unknown };
+    return typeof parsed?.checksum === 'string' && parsed.checksum.trim() ? parsed.checksum.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveRemoteBackupChecksum(remote: GitHubGistResponse): Promise<string | undefined> {
+  const fileObj = remote.files?.[CLOUD_GIST_FILENAME];
+  if (!fileObj) return undefined;
+
+  if (!fileObj.truncated && fileObj.content) {
+    return extractBackupChecksum(fileObj.content);
+  }
+
+  // 超大备份（>1MB）时 GitHub 返回 truncated: true，从 raw_url 拉取完整文件再核验 checksum
+  if (fileObj.truncated && fileObj.raw_url) {
+    try {
+      const rawRes = await fetchWithTimeout(fileObj.raw_url, {
+        method: 'GET',
+        cache: 'no-store'
+      });
+      if (rawRes.ok) {
+        const fullText = await rawRes.text();
+        return extractBackupChecksum(fullText);
+      }
+    } catch {
+      return undefined;
+    }
+  }
+
+  return extractBackupChecksum(fileObj.content);
+}
+
 interface GitHubGistFile {
   filename?: string;
   content?: string;
@@ -213,6 +250,7 @@ export async function pushBackupToGitHubGist(
   try {
     const { exportBackupJson } = await import('./importExportService');
     const jsonContent = await exportBackupJson(targetDb);
+    const payloadChecksum = extractBackupChecksum(jsonContent);
     const payloadBytes = getUtf8ByteLength(jsonContent);
     const sizeWarning: 'none' | 'soft' | 'hard' =
       payloadBytes >= CLOUD_BACKUP_HARD_WARN_BYTES
@@ -230,15 +268,27 @@ export async function pushBackupToGitHubGist(
       }
     }
 
-    // 乐观锁冲突预检：If-None-Match (304 零响应体放行) + updated_at 二次校验（防 GitHub 弱 ETag 轮换误报）
-    if (gistId && !options.force && (config.lastRemoteEtag || config.lastRemoteUpdatedAt)) {
+    // 乐观锁冲突预检：If-None-Match (304 零响应体放行) + updated_at 二次校验 + 内容 checksum 防误报自愈
+    const shouldPreflight =
+      Boolean(gistId) &&
+      !options.force &&
+      Boolean(
+        config.lastRemoteEtag ||
+          config.lastRemoteUpdatedAt ||
+          config.lastPushedChecksum ||
+          config.inFlightPushChecksum ||
+          config.lastSyncStatus === 'conflict'
+      );
+
+    if (shouldPreflight) {
       const checkHeaders = buildHeaders(token);
-      if (config.lastRemoteEtag) {
+      if (config.lastRemoteEtag && config.lastSyncStatus !== 'conflict') {
         checkHeaders['If-None-Match'] = config.lastRemoteEtag;
       }
       const checkRes = await fetchWithTimeout(`${GITHUB_API_BASE}/gists/${encodeURIComponent(gistId)}`, {
         method: 'GET',
-        headers: checkHeaders
+        headers: checkHeaders,
+        cache: 'no-store'
       });
 
       // Fetch API 中 304 的 res.ok 为 false，必须先判 304 放行！
@@ -253,22 +303,54 @@ export async function pushBackupToGitHubGist(
         const remoteEtag = checkRes.headers.get('etag') ?? undefined;
         const remoteChanged = config.lastRemoteUpdatedAt
           ? Boolean(remote.updated_at && remote.updated_at !== config.lastRemoteUpdatedAt)
-          : Boolean(config.lastRemoteEtag && remoteEtag && remoteEtag !== config.lastRemoteEtag);
+          : config.lastRemoteEtag
+            ? Boolean(remoteEtag && remoteEtag !== config.lastRemoteEtag)
+            : config.lastSyncStatus === 'conflict';
 
         if (remoteChanged) {
-          const msg = '检测到云端备份已被其他设备更新，已中止覆盖。请在「设置 → 云同步」选择拉取恢复或强制覆盖。';
-          await saveCloudSyncConfig(
-            {
-              lastSyncStatus: 'conflict',
-              lastSyncMessage: msg,
-              conflictRemoteUpdatedAt: remote.updated_at,
-              lastBackupBytes: payloadBytes
-            },
-            targetDb
+          // 内容级防误报核验：比对远端备份 checksum 与本机上次成功推送 / 弱网在途推送的 checksum
+          const remoteChecksum = await resolveRemoteBackupChecksum(remote);
+          const knownSelfChecksums = new Set(
+            [config.lastPushedChecksum, config.inFlightPushChecksum].filter(
+              (v): v is string => typeof v === 'string' && v.length > 0
+            )
           );
-          throw new CloudSyncConflictError(msg, remote.updated_at, remoteEtag);
+          const isSelfWritten = Boolean(remoteChecksum && knownSelfChecksums.has(remoteChecksum));
+
+          if (isSelfWritten) {
+            // 确认为本机已落盘的同一份备份：静默对齐远端元数据并放行本次 PATCH，不报冲突
+            await saveCloudSyncConfig(
+              {
+                lastRemoteEtag: remoteEtag,
+                lastRemoteUpdatedAt: remote.updated_at,
+                lastPushedChecksum: remoteChecksum,
+                inFlightPushChecksum: undefined,
+                conflictRemoteUpdatedAt: undefined,
+                conflictVerified: undefined
+              },
+              targetDb
+            );
+          } else {
+            const msg = '检测到云端备份已被其他设备更新，已中止覆盖。请在「设置 → 云同步」选择拉取恢复或强制覆盖。';
+            await saveCloudSyncConfig(
+              {
+                lastSyncStatus: 'conflict',
+                lastSyncMessage: msg,
+                conflictRemoteUpdatedAt: remote.updated_at,
+                conflictVerified: true,
+                lastBackupBytes: payloadBytes
+              },
+              targetDb
+            );
+            throw new CloudSyncConflictError(msg, remote.updated_at, remoteEtag);
+          }
         }
       }
+    }
+
+    // 在发送 PATCH / POST 之前记录在途校验和，防止弱网/切后台导致远端已落盘但响应丢失后的自冲突
+    if (payloadChecksum) {
+      await saveCloudSyncConfig({ inFlightPushChecksum: payloadChecksum }, targetDb);
     }
 
     let createdNew = false;
@@ -340,6 +422,7 @@ export async function pushBackupToGitHubGist(
           : '';
 
     const now = Date.now();
+    // 严禁在 PATCH 未解析出 updated_at 时回退保留旧时间戳，改为 undefined 并依赖 lastPushedChecksum 兜底
     await saveCloudSyncConfig(
       {
         enabled: true,
@@ -348,10 +431,13 @@ export async function pushBackupToGitHubGist(
         lastSyncAt: now,
         lastSyncStatus: 'success',
         lastSyncMessage: `${baseMsg}${sizeNote}`,
-        lastRemoteEtag: nextRemoteEtag ?? config.lastRemoteEtag,
-        lastRemoteUpdatedAt: nextRemoteUpdatedAt ?? config.lastRemoteUpdatedAt,
+        lastRemoteEtag: nextRemoteEtag,
+        lastRemoteUpdatedAt: nextRemoteUpdatedAt,
+        lastPushedChecksum: payloadChecksum,
+        inFlightPushChecksum: undefined,
         lastBackupBytes: payloadBytes,
-        conflictRemoteUpdatedAt: undefined
+        conflictRemoteUpdatedAt: undefined,
+        conflictVerified: undefined
       },
       targetDb
     );
@@ -400,7 +486,8 @@ export async function pullBackupFromGitHubGist(
 
   const res = await fetchWithTimeout(`${GITHUB_API_BASE}/gists/${encodeURIComponent(gistId)}`, {
     method: 'GET',
-    headers: buildHeaders(token)
+    headers: buildHeaders(token),
+    cache: 'no-store'
   });
   if (!res.ok) {
     throw new Error(await parseGitHubError(res));
@@ -416,7 +503,10 @@ export async function pullBackupFromGitHubGist(
   let rawJson = fileObj.content ?? '';
   // 超大备份（>1MB）时 GitHub 会标记 truncated: true，需要从 raw_url 拉完整文件
   if (fileObj.truncated && fileObj.raw_url) {
-    const rawRes = await fetchWithTimeout(fileObj.raw_url, { method: 'GET' });
+    const rawRes = await fetchWithTimeout(fileObj.raw_url, {
+      method: 'GET',
+      cache: 'no-store'
+    });
     if (!rawRes.ok) {
       throw new Error('下载完整云端备份文件失败');
     }
@@ -426,6 +516,8 @@ export async function pullBackupFromGitHubGist(
   if (!rawJson.trim()) {
     throw new Error('云端备份文件内容为空');
   }
+
+  const pulledChecksum = extractBackupChecksum(rawJson);
 
   // 两阶段安全校验与原子恢复（自动保留 settings 中的 aiConfig 与 cloudSyncConfig）
   const { restoreBackupJson } = await import('./importExportService');
@@ -441,8 +533,11 @@ export async function pullBackupFromGitHubGist(
       lastSyncMessage: `已从云端恢复 ${stats.transactions} 条流水`,
       lastRemoteEtag: remoteEtag,
       lastRemoteUpdatedAt: gist.updated_at,
+      lastPushedChecksum: pulledChecksum,
+      inFlightPushChecksum: undefined,
       lastBackupBytes: getUtf8ByteLength(rawJson),
-      conflictRemoteUpdatedAt: undefined
+      conflictRemoteUpdatedAt: undefined,
+      conflictVerified: undefined
     },
     targetDb
   );

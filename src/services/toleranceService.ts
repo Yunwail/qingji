@@ -624,6 +624,7 @@ export function estimatePersonalToleranceLine(params: {
     if (p.awakeCount >= 2) strain += 0.8;
     if (baseMinHr !== null && typeof p.minHr === 'number' && p.minHr >= baseMinHr + 2.5) strain += 1.2;
     if (p.hrCurveType === 'downward_slope' || p.hrCurveType === 'elevated') strain += 0.9;
+    else if (p.hrCurveType === 'early_dip' || p.hrCurveType === 'fragmented') strain += 0.65;
     if (typeof p.sleepScore === 'number' && p.sleepScore < baseScore - 6) strain += 0.8;
     return {
       mg: p.bedtimeCaffeineMg,

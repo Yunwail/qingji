@@ -367,5 +367,118 @@ describe('GitHub private Gist cloud backup & restore', () => {
     const confResolved = await getCloudSyncConfig(testDb);
     expect(confResolved.lastSyncStatus).toBe('success');
     expect(confResolved.conflictRemoteUpdatedAt).toBeUndefined();
+    expect(confResolved.conflictVerified).toBeUndefined();
+  });
+
+  it('self-heals false conflicts when remote updated_at drifts or weak-network PATCH dropped response, via checksum & inFlightPushChecksum', async () => {
+    await saveCloudSyncConfig({ enabled: true, autoBackup: true, token: 'ghp_test_token', gistId: '' }, testDb);
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 3200,
+        categoryId: 'cat_s_daily_meals',
+        accountId: 'acc_wechat',
+        date: '2026-12-30',
+        note: 'checksum 自愈测试'
+      },
+      testDb
+    );
+
+    let remoteContent = '';
+    let remoteEtag = 'W/"etag-c1"';
+    let remoteUpdatedAt = '2026-12-30T08:00:00Z';
+    let patchCount = 0;
+    let simulateDropAfterServerSave = false;
+    let simulateMissingUpdatedAtOnPatch = false;
+    let lastGetCache: RequestCache | undefined;
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (url.includes('/gists?per_page=100') && method === 'GET') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith('/gists') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { files: Record<string, { content: string }> };
+        remoteContent = body.files[CLOUD_GIST_FILENAME].content;
+        return new Response(
+          JSON.stringify({ id: 'gist_chk', public: false, updated_at: remoteUpdatedAt }),
+          { status: 201, headers: { etag: remoteEtag } }
+        );
+      }
+      if (url.endsWith('/gists/gist_chk') && method === 'GET') {
+        lastGetCache = init?.cache;
+        return new Response(
+          JSON.stringify({
+            id: 'gist_chk',
+            public: false,
+            updated_at: remoteUpdatedAt,
+            files: {
+              [CLOUD_GIST_FILENAME]: {
+                filename: CLOUD_GIST_FILENAME,
+                content: remoteContent,
+                truncated: false
+              }
+            }
+          }),
+          { status: 200, headers: { etag: remoteEtag } }
+        );
+      }
+      if (url.endsWith('/gists/gist_chk') && method === 'PATCH') {
+        patchCount += 1;
+        const body = JSON.parse(String(init?.body)) as { files: Record<string, { content: string }> };
+        remoteContent = body.files[CLOUD_GIST_FILENAME].content;
+        remoteEtag = `W/"etag-c${patchCount + 1}"`;
+        remoteUpdatedAt = `2026-12-30T08:0${patchCount}:00Z`;
+        if (simulateDropAfterServerSave) {
+          throw new TypeError('network connection lost after server commit');
+        }
+        return new Response(
+          JSON.stringify(
+            simulateMissingUpdatedAtOnPatch
+              ? { id: 'gist_chk', public: false }
+              : { id: 'gist_chk', public: false, updated_at: remoteUpdatedAt }
+          ),
+          { status: 200, headers: { etag: remoteEtag } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. 首次创建并写入 lastPushedChecksum
+    await pushBackupToGitHubGist({}, testDb);
+    const conf1 = await getCloudSyncConfig(testDb);
+    expect(conf1.lastPushedChecksum).toBeTruthy();
+    expect(conf1.inFlightPushChecksum).toBeUndefined();
+
+    // 2. 模拟远端 updated_at 变化，但内容 checksum 与 lastPushedChecksum 相同 → 静默放行，不报冲突
+    remoteEtag = 'W/"etag-drifted"';
+    remoteUpdatedAt = '2026-12-30T08:00:05Z';
+    await pushBackupToGitHubGist({ isAuto: true }, testDb);
+    expect(lastGetCache).toBe('no-store');
+    expect(patchCount).toBe(1);
+
+    // 3. 模拟弱网断连：PATCH 已到达服务端改写了远端，但客户端抛出网络错误，留下 inFlightPushChecksum
+    simulateDropAfterServerSave = true;
+    await expect(pushBackupToGitHubGist({ isAuto: true }, testDb)).rejects.toThrow();
+    const confMid = await getCloudSyncConfig(testDb);
+    expect(confMid.inFlightPushChecksum).toBeTruthy();
+
+    // 4. 恢复网络后再次自动备份：通过 inFlightPushChecksum 识别为本机已落盘数据，自愈放行
+    simulateDropAfterServerSave = false;
+    await pushBackupToGitHubGist({ isAuto: true }, testDb);
+    expect(patchCount).toBe(3);
+    const confRecovered = await getCloudSyncConfig(testDb);
+    expect(confRecovered.lastSyncStatus).toBe('success');
+    expect(confRecovered.inFlightPushChecksum).toBeUndefined();
+
+    // 5. 模拟 PATCH 返回 200 但未带 updated_at：不保留旧时间戳，下一次仍能顺利通过 checksum 核验
+    simulateMissingUpdatedAtOnPatch = true;
+    await pushBackupToGitHubGist({ isAuto: true }, testDb);
+    const confNoTs = await getCloudSyncConfig(testDb);
+    expect(confNoTs.lastRemoteUpdatedAt).toBeUndefined();
+    simulateMissingUpdatedAtOnPatch = false;
+    await pushBackupToGitHubGist({ isAuto: true }, testDb);
+    expect(patchCount).toBe(5);
   });
 });

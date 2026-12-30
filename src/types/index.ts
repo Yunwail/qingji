@@ -73,6 +73,8 @@ export interface Transaction {
   date: string;
   /** 可选时间 HH:mm */
   time?: string;
+  /** 可选：商户 / 品牌 / 食堂 / 软件游戏名称（独立于专项事件 tags） */
+  merchant?: string;
   note: string;
   /** 可选：自定义专项事件标签，例如 ["云南旅行", "618"]（不含前导 #） */
   tags?: string[];
@@ -157,6 +159,14 @@ export interface SettingRecord {
   value: unknown;
 }
 
+export type MerchantGroup = 'canteen' | 'restaurant' | 'brand' | 'software_game' | 'other';
+
+export interface MerchantAliasRule {
+  alias: string;
+  canonical: string;
+  group?: MerchantGroup;
+}
+
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export interface AppPreferences {
@@ -202,6 +212,12 @@ export interface CloudSyncConfig {
   lastRemoteEtag?: string;
   /** 上次成功同步/拉取时云端 Gist 的 updated_at（配合 ETag 二次校验防止弱 ETag 轮换误报） */
   lastRemoteUpdatedAt?: string;
+  /** 上次成功推送或拉取对齐的备份内容 SHA-256 校验和（用于内容级防误报自愈） */
+  lastPushedChecksum?: string;
+  /** 本次正在发送但尚未收到响应的备份校验和（防止弱网 PATCH 已落盘但客户端断连导致自己冲突自己） */
+  inFlightPushChecksum?: string;
+  /** 当前冲突状态是否已经过远端内容 checksum 核验（未核验的旧版遗留冲突允许自愈一次） */
+  conflictVerified?: boolean;
   /** 最近一次备份 JSON 的字节大小（用于 5MB 提示 / 8MB 警告） */
   lastBackupBytes?: number;
   /** 检测到云端冲突时的远端 updated_at */
@@ -474,7 +490,7 @@ export interface WishlistItem {
   updatedAt: number;
 }
 
-export type HRCurveType = 'hammock' | 'downward_slope' | 'elevated' | 'fragmented';
+export type HRCurveType = 'hammock' | 'downward_slope' | 'early_dip' | 'elevated' | 'fragmented';
 export type SleepConfounder = 'ddl' | 'exercise' | 'alcohol' | 'illness' | 'stress' | 'late_meal';
 export type SleepSource = 'huawei_img2' | 'huawei_export' | 'manual';
 
@@ -534,8 +550,10 @@ export interface SleepRecord {
   hrNadirTime?: string;
   /** 心率降温潜伏期（入睡后多少分钟进入低位恢复区） */
   hrDipLatencyMin?: number;
-  /** 夜间心率恢复曲线分型（Oura 同款生理分型） */
+  /** 夜间心率恢复曲线分型（5 型生理形态分型） */
   hrCurveType?: HRCurveType;
+  /** 自动分型的可解释形态学依据 */
+  hrCurveReason?: string;
   /** 夜间血氧范围（%） */
   minSpo2?: number;
   maxSpo2?: number;
@@ -614,6 +632,7 @@ export interface AIDraftItem {
   interestCents?: number;
   dueDate?: string;
   reimburseStage?: ReimburseStage;
+  merchant?: string;
   tags?: string[];
   /** 扩展模块联动：同步记入咖啡因饮品 / 装备资产 / 消耗品 */
   linkAction?: AIDraftLinkAction;

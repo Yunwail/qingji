@@ -22,6 +22,7 @@ import {
   ShieldAlert,
   Smartphone,
   Sparkles,
+  Store,
   Sun,
   Trash2,
   Upload,
@@ -33,9 +34,11 @@ import {
   db,
   getAIConfig,
   getCloudSyncConfig,
+  getMerchantAliasRules,
   getPreferences,
   saveAIConfig,
   saveCloudSyncConfig,
+  saveMerchantAliasRules,
   savePreferences,
   type StorageHealth
 } from '../db/database';
@@ -44,8 +47,11 @@ import {
   type AIConfig,
   type CategoryType,
   type CloudSyncConfig,
+  type MerchantAliasRule,
+  type MerchantGroup,
   type ThemeMode
 } from '../types';
+import { MERCHANT_GROUP_META, MERCHANT_GROUP_ORDER } from '../services/merchantService';
 import {
   CLOUD_BACKUP_HARD_WARN_BYTES,
   CLOUD_BACKUP_SOFT_WARN_BYTES,
@@ -84,6 +90,7 @@ interface SettingsPageProps {
   onOpenFixedPlans: () => void;
   onOpenConsumables: () => void;
   onThemeChange: (theme: ThemeMode) => void;
+  onCloudConflictChange?: (hasConflict: boolean) => void;
   onCheckAppUpdate?: () => void | Promise<void>;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
@@ -101,6 +108,7 @@ export function SettingsPage({
   onOpenFixedPlans,
   onOpenConsumables,
   onThemeChange,
+  onCloudConflictChange,
   onCheckAppUpdate,
   onToast
 }: SettingsPageProps) {
@@ -117,8 +125,14 @@ export function SettingsPage({
   const gearOverview = computeGearOverview(gearItems);
   const prefs = useLiveQuery(() => getPreferences(), []);
   const cloudConfig = useLiveQuery(() => getCloudSyncConfig(), []);
+  const merchantRules = useLiveQuery(() => getMerchantAliasRules(), []) ?? [];
 
-  const [activeDrawer, setActiveDrawer] = useState<'budget' | 'category' | 'ai' | 'cloud' | 'harmony' | null>(null);
+  const [activeDrawer, setActiveDrawer] = useState<
+    'budget' | 'category' | 'merchant_alias' | 'ai' | 'cloud' | 'harmony' | null
+  >(null);
+  const [newAliasFrom, setNewAliasFrom] = useState('');
+  const [newAliasTo, setNewAliasTo] = useState('');
+  const [newAliasGroup, setNewAliasGroup] = useState<MerchantGroup | ''>('');
   const [showImportModal, setShowImportModal] = useState(false);
   const [storageHealth, setStorageHealth] = useState<StorageHealth | null>(null);
 
@@ -256,6 +270,7 @@ export function SettingsPage({
       });
       const refreshed = await getCloudSyncConfig();
       setCloudForm(refreshed);
+      onCloudConflictChange?.(refreshed.lastSyncStatus === 'conflict');
       if (res.sizeWarning === 'hard') {
         onToast('备份成功！但体积已超过 8 MB，建议清理旧 PDF 附件或改用本地备份', 'info');
       } else if (res.sizeWarning === 'soft') {
@@ -273,6 +288,7 @@ export function SettingsPage({
     } catch (err) {
       const refreshed = await getCloudSyncConfig();
       setCloudForm(refreshed);
+      onCloudConflictChange?.(refreshed.lastSyncStatus === 'conflict');
       if (err instanceof CloudSyncConflictError) {
         onToast('检测到云端已被其他设备更新，请在下方选择拉取或强制覆盖', 'error');
       } else {
@@ -299,6 +315,7 @@ export function SettingsPage({
       });
       const refreshed = await getCloudSyncConfig();
       setCloudForm(refreshed);
+      onCloudConflictChange?.(refreshed.lastSyncStatus === 'conflict');
       onToast(`云端恢复成功：${stats.accounts} 个账户，${stats.transactions} 条流水，${stats.debts} 笔借贷`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '云端恢复失败', 'error');
@@ -489,6 +506,27 @@ export function SettingsPage({
             <div>
               <div className="text-sm font-bold text-slate-900 dark:text-white">分类管理</div>
               <div className="text-xs text-slate-400">新增自定义分类、归档停用（不破坏历史账单）</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveDrawer('merchant_alias')}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-left active:bg-slate-50 dark:active:bg-slate-800"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950 text-emerald-600 flex items-center justify-center">
+              <Store className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">商户别名合并</div>
+              <div className="text-xs text-slate-400">
+                {merchantRules.length > 0
+                  ? `已设 ${merchantRules.length} 条归并规则（自动合并分店/别名消费统计）`
+                  : '把不同分店或简称合并到同一商户/食堂/品牌统计'}
+              </div>
             </div>
           </div>
           <ChevronRight className="w-4 h-4 text-slate-400" />
@@ -1348,12 +1386,24 @@ export function SettingsPage({
                     <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
                     <span>检测到云端冲突（已自动中止覆盖）</span>
                   </div>
-                  <div className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
-                    远端 Gist 在其他设备上已有更新
-                    {cloudForm.conflictRemoteUpdatedAt
-                      ? `（远端时间 ${new Date(cloudForm.conflictRemoteUpdatedAt).toLocaleString()}）`
-                      : ''}
-                    。请选择处理方式：
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed space-y-1.5">
+                    <div>远端 Gist 内容与本机上次同步记录不一致，请选择处理方式：</div>
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                      <div className="px-2 py-1.5 rounded-lg bg-white/75 dark:bg-slate-900/60">
+                        <div className="text-slate-400">本机上次同步</div>
+                        <div className="font-semibold font-mono text-slate-700 dark:text-slate-200 mt-0.5">
+                          {cloudForm.lastSyncAt ? new Date(cloudForm.lastSyncAt).toLocaleString() : '暂无记录'}
+                        </div>
+                      </div>
+                      <div className="px-2 py-1.5 rounded-lg bg-white/75 dark:bg-slate-900/60">
+                        <div className="text-slate-400">远端更新时间</div>
+                        <div className="font-semibold font-mono text-amber-800 dark:text-amber-200 mt-0.5">
+                          {cloudForm.conflictRemoteUpdatedAt
+                            ? new Date(cloudForm.conflictRemoteUpdatedAt).toLocaleString()
+                            : '未知'}
+                        </div>
+                      </div>
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -1433,6 +1483,129 @@ export function SettingsPage({
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* ---------- 商户别名合并抽屉 ---------- */}
+      {activeDrawer === 'merchant_alias' && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[86vh] flex flex-col space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base flex items-center gap-1.5">
+                <Store className="w-5 h-5 text-emerald-500" />
+                商户别名合并
+              </h3>
+              <button type="button" onClick={closeDrawer} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed bg-slate-50 dark:bg-slate-800/70 px-3 py-2 rounded-xl">
+              系统已内置瑞幸、食堂、Steam、美团等常见品牌归并；可在此补充个性化规则（例如把「学二食堂」合并为「食堂」），统计页立即生效。
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const alias = newAliasFrom.trim();
+                const canonical = newAliasTo.trim();
+                if (!alias || !canonical) {
+                  onToast('请填写原商户名与归并标准名', 'error');
+                  return;
+                }
+                const nextRule: MerchantAliasRule = {
+                  alias,
+                  canonical,
+                  group: newAliasGroup || undefined
+                };
+                const filtered = merchantRules.filter(
+                  (r) => r.alias.trim().toLowerCase() !== alias.toLowerCase()
+                );
+                await saveMerchantAliasRules([nextRule, ...filtered]);
+                setNewAliasFrom('');
+                setNewAliasTo('');
+                setNewAliasGroup('');
+                onToast(`已添加归并：${alias} → ${canonical}`, 'success');
+              }}
+              className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 space-y-2"
+            >
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  required
+                  value={newAliasFrom}
+                  onChange={(e) => setNewAliasFrom(e.target.value)}
+                  placeholder="原名/关键词（如 学二餐厅）"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+                <input
+                  type="text"
+                  required
+                  value={newAliasTo}
+                  onChange={(e) => setNewAliasTo(e.target.value)}
+                  placeholder="归并标准名（如 食堂）"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+              </div>
+              <div className="flex gap-2">
+                <select
+                  value={newAliasGroup}
+                  onChange={(e) => setNewAliasGroup(e.target.value as MerchantGroup | '')}
+                  className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                >
+                  <option value="">自动识别分组</option>
+                  {MERCHANT_GROUP_ORDER.map((g) => (
+                    <option key={g} value={g}>
+                      指定分组：{MERCHANT_GROUP_META[g].label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold shrink-0"
+                >
+                  添加规则
+                </button>
+              </div>
+            </form>
+
+            <div className="flex-1 overflow-y-auto space-y-2">
+              {merchantRules.length === 0 ? (
+                <div className="text-center text-xs text-slate-400 py-6">
+                  暂无自定义别名规则
+                </div>
+              ) : (
+                merchantRules.map((r) => (
+                  <div
+                    key={r.alias}
+                    className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-xs"
+                  >
+                    <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                      <span className="text-slate-600 dark:text-slate-300 truncate">{r.alias}</span>
+                      <span className="text-slate-400">→</span>
+                      <span className="font-bold text-slate-900 dark:text-white">{r.canonical}</span>
+                      {r.group && (
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${MERCHANT_GROUP_META[r.group].pillClass}`}>
+                          {MERCHANT_GROUP_META[r.group].shortLabel}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await saveMerchantAliasRules(merchantRules.filter((x) => x.alias !== r.alias));
+                        onToast('已删除规则', 'info');
+                      }}
+                      className="p-1 text-slate-400 hover:text-rose-500 shrink-0"
+                      aria-label="删除规则"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       )}
 

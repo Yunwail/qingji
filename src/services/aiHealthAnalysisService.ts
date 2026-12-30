@@ -167,7 +167,7 @@ export function buildHealthContextSummary(input: HealthSnapshotInput): HealthCon
     `【实时与近30天咖啡因代谢】当前体内残余 ${Math.round(realtimeSnap.currentMg)}mg，今日已摄入 ${Math.round(realtimeSnap.todayIntakeMg)}mg（${realtimeSnap.todayCount}杯），预计入睡(${realtimeSnap.bedtimeLabel})残余 ${Math.round(realtimeSnap.bedtimePredictedMg)}mg；近30天共 ${drink30.totalCount} 杯，日均 ${drink30.dailyAvgCaffeineMg}mg/天，其中 16:00 后饮用 ${lateAfter16Count} 次${topDrinksStr ? `；常喝：${topDrinksStr}` : ''}`,
     `【睡眠与夜间心率总览（共 ${sortedSleeps.length} 晚）】${
       recent14.length > 0
-        ? `近${recent14.length}晚均时长 ${formatSleepDuration(avgSleepMinutes14d!)}，均深睡 ${avgDeepPct14d}%，均REM ${avgRemPct14d}%，均清醒 ${avgAwake14d} 次，个人夜间静息最低心率基线 ${hrBase.baselineMinHr ?? '--'} bpm；心率曲线分型：吊床型 ${curveDistribution.hammock ?? 0} 晚 / 缓降斜坡 ${curveDistribution.downward_slope ?? 0} 晚 / 高位平台 ${curveDistribution.elevated ?? 0} 晚 / 锯齿波动 ${curveDistribution.fragmented ?? 0} 晚`
+        ? `近${recent14.length}晚均时长 ${formatSleepDuration(avgSleepMinutes14d!)}，均深睡 ${avgDeepPct14d}%，均REM ${avgRemPct14d}%，均清醒 ${avgAwake14d} 次，个人夜间静息最低心率基线 ${hrBase.baselineMinHr ?? '--'} bpm；心率曲线分型：吊床型 ${curveDistribution.hammock ?? 0} 晚 / 缓降斜坡 ${curveDistribution.downward_slope ?? 0} 晚 / 早谷反弹 ${curveDistribution.early_dip ?? 0} 晚 / 高位平台 ${curveDistribution.elevated ?? 0} 晚 / 锯齿波动 ${curveDistribution.fragmented ?? 0} 晚`
         : '暂无睡眠记录'
     }`,
     ...(recentNightLines.length > 0 ? [`【最近睡眠与心率明细（最多10晚）】\n${recentNightLines.join('\n')}`] : []),

@@ -127,7 +127,7 @@ export default function App() {
       pendingCloudSyncRef.current = false;
       return;
     }
-    if (conf.lastSyncStatus === 'conflict') {
+    if (conf.lastSyncStatus === 'conflict' && conf.conflictVerified === true) {
       pendingCloudSyncRef.current = false;
       setCloudConflict(true);
       return;
@@ -510,6 +510,7 @@ export default function App() {
                       setAssetsSubTab('items');
                     }}
                     onThemeChange={setThemeMode}
+                    onCloudConflictChange={setCloudConflict}
                     onCheckAppUpdate={handleForceCheckUpdate}
                     onToast={(m, v) => showToast(m, v)}
                   />

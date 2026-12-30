@@ -55,6 +55,7 @@ export interface Image2DigitizeResult {
   hrNadirTime?: string;
   hrDipLatencyMin?: number;
   hrCurveType?: HRCurveType;
+  hrCurveReason?: string;
   hrSeries: SleepHRPoint[];
   /** 调试与置信度说明 */
   confidence: 'high' | 'medium' | 'low';
@@ -123,14 +124,7 @@ function mean(values: number[]): number {
   return values.reduce((s, v) => s + v, 0) / values.length;
 }
 
-/**
- * 判别 4 种夜间心率恢复曲线（Oura / WHOOP 同款生理分型）：
- * - hammock: 吊床型（前半夜稳步探底，最佳副交感恢复）
- * - downward_slope: 缓降斜坡型（前 2 小时心率偏高、晚于中段才降温，常见于晚间咖啡因/宵夜/睡前高度用脑）
- * - elevated: 高位平台型（最低心率显著高于个人静息基线 >= +4 bpm，提示疲劳/压力/免疫应激）
- * - fragmented: 锯齿波动型（多次清醒或夜间心率频繁骤升）
- */
-export function classifyHRCurveType(params: {
+export interface HRCurveClassifyInput {
   minHr: number;
   maxHr: number;
   avgHr: number;
@@ -139,30 +133,255 @@ export function classifyHRCurveType(params: {
   awakeCount: number;
   spikeCount: number;
   personalMinHrBaseline?: number;
-}): HRCurveType {
-  const { minHr, avgHr, first2hAvgHr, nadirFraction, awakeCount, spikeCount, personalMinHrBaseline } = params;
+  /** 可选：整晚心率点序列，用于 5 项形态学特征精确判型 */
+  hrSeries?: SleepHRPoint[];
+  /** 可选：入睡时刻 HH:mm，用于生成可读的骤升时刻说明 */
+  fallAsleepTime?: string;
+}
 
-  // 1. 高位平台型优先：较个人基线明显抬升 >= +4 bpm
+export interface HRCurveClassifyResult {
+  curveType: HRCurveType;
+  reason: string;
+  features?: {
+    earlyAvg: number;
+    midAvg: number;
+    lateAvg: number;
+    firstHalfAvg: number;
+    secondHalfAvg: number;
+    midMaxJump: number;
+    midJumpOffsetMin: number;
+    roughness: number;
+    nadirFraction: number;
+    spikeCount: number;
+  };
+}
+
+/**
+ * 5 型夜间心率恢复曲线形态学判别引擎（取消 hammock 盲兜底，解除 fragmented 与 awakeCount>=2 硬绑定）：
+ * 1) elevated: 高位平台（最低心率较个人静息基线抬升 >= +4 bpm）
+ * 2) fragmented: 锯齿波动（多次清醒，或中段剧烈骤升 >= 14 bpm 伴随锯齿高粗糙度）
+ * 3) downward_slope: 缓降斜坡（前 2h 显著偏高或探底靠后 > 58%）
+ * 4) early_dip: 早谷反弹（前半夜早探底 <= 44%，且后半夜明显反弹抬头）
+ * 5) hammock: 吊床型（显式满足平滑 U 型低谷恢复特征，无中段剧烈尖峰）
+ */
+export function classifyHRCurveWithReason(params: HRCurveClassifyInput): HRCurveClassifyResult {
+  const {
+    minHr,
+    avgHr,
+    first2hAvgHr,
+    nadirFraction,
+    awakeCount,
+    spikeCount,
+    personalMinHrBaseline,
+    hrSeries,
+    fallAsleepTime
+  } = params;
+
+  // 若提供完整 hrSeries（>= 8 点），计算 5 项形态学特征
+  let features: HRCurveClassifyResult['features'];
+  let effNadirFraction = nadirFraction;
+  let effSpikeCount = spikeCount;
+
+  if (hrSeries && hrSeries.length >= 8) {
+    const n = hrSeries.length;
+    const seriesMinOffset = hrSeries[0].offsetMin;
+    const seriesMaxOffset = hrSeries[n - 1].offsetMin;
+    const span = Math.max(1, seriesMaxOffset - seriesMinOffset);
+    const fracAt = (idx: number) =>
+      span > 1 ? (hrSeries[idx].offsetMin - seriesMinOffset) / span : idx / Math.max(1, n - 1);
+
+    const earlyVals: number[] = [];
+    const midVals: number[] = [];
+    const lateVals: number[] = []; // 排除最后 12% 临醒段
+    const firstHalfVals: number[] = [];
+    const secondHalfVals: number[] = []; // 排除最后 12% 临醒段
+    let minVal = Infinity;
+    let minIdx = 0;
+
+    for (let i = 0; i < n; i += 1) {
+      const f = fracAt(i);
+      const v = hrSeries[i].bpm;
+      if (v < minVal && f <= 0.9) {
+        minVal = v;
+        minIdx = i;
+      }
+      if (f <= 0.35) earlyVals.push(v);
+      else if (f <= 0.7) midVals.push(v);
+      else if (f <= 0.88) lateVals.push(v);
+
+      if (f <= 0.48) firstHalfVals.push(v);
+      else if (f <= 0.88) secondHalfVals.push(v);
+    }
+
+    effNadirFraction = fracAt(minIdx);
+    const earlyAvg = earlyVals.length > 0 ? mean(earlyVals) : avgHr;
+    const midAvg = midVals.length > 0 ? mean(midVals) : avgHr;
+    const lateAvg = lateVals.length > 0 ? mean(lateVals) : midAvg;
+    const firstHalfAvg = firstHalfVals.length > 0 ? mean(firstHalfVals) : avgHr;
+    const secondHalfAvg = secondHalfVals.length > 0 ? mean(secondHalfVals) : avgHr;
+
+    // 中段（进程 18% ~ 85%，避开入睡初始与临醒 15%）单次/双步最大向上骤升跳幅
+    let midMaxJump = 0;
+    let midJumpOffsetMin = 0;
+    for (let i = 1; i < n; i += 1) {
+      const f = fracAt(i);
+      if (f < 0.18 || f > 0.85) continue;
+      const jump1 = hrSeries[i].bpm - hrSeries[i - 1].bpm;
+      const jump2 = i >= 2 && fracAt(i - 2) >= 0.12 ? hrSeries[i].bpm - hrSeries[i - 2].bpm : 0;
+      const jump = Math.max(jump1, jump2);
+      if (jump > midMaxJump) {
+        midMaxJump = jump;
+        midJumpOffsetMin = hrSeries[i].offsetMin;
+      }
+    }
+
+    // 相邻点锯齿粗糙度（进程 10% ~ 88%）及显著尖峰数
+    const diffs: number[] = [];
+    let highStepCount = 0;
+    let seriesSpikes = 0;
+    let inSpike = false;
+    const spikeThr = avgHr + 7.5;
+    for (let i = 1; i < n; i += 1) {
+      const f = fracAt(i);
+      if (f < 0.1 || f > 0.88) continue;
+      const d = Math.abs(hrSeries[i].bpm - hrSeries[i - 1].bpm);
+      diffs.push(d);
+      if (d >= 5) highStepCount += 1;
+      const isHigh = hrSeries[i].bpm >= spikeThr;
+      if (isHigh && !inSpike) {
+        seriesSpikes += 1;
+        inSpike = true;
+      } else if (!isHigh) {
+        inSpike = false;
+      }
+    }
+    const roughness = diffs.length > 0 ? mean(diffs) : 0;
+    effSpikeCount = Math.max(spikeCount, seriesSpikes);
+
+    features = {
+      earlyAvg: Math.round(earlyAvg * 10) / 10,
+      midAvg: Math.round(midAvg * 10) / 10,
+      lateAvg: Math.round(lateAvg * 10) / 10,
+      firstHalfAvg: Math.round(firstHalfAvg * 10) / 10,
+      secondHalfAvg: Math.round(secondHalfAvg * 10) / 10,
+      midMaxJump: Math.round(midMaxJump * 10) / 10,
+      midJumpOffsetMin: Math.round(midJumpOffsetMin),
+      roughness: Math.round(roughness * 100) / 100,
+      nadirFraction: Math.round(effNadirFraction * 100) / 100,
+      spikeCount: effSpikeCount
+    };
+
+    const formatJumpClock = (): string => {
+      const base = fallAsleepTime ? parseClockMinutes(fallAsleepTime) : null;
+      if (base !== null) return formatMinutesAsClock(base + midJumpOffsetMin);
+      return `入睡后 ${Math.round(midJumpOffsetMin / 60 * 10) / 10}h`;
+    };
+
+    // 1. 高位平台型优先：较个人静息基线明显抬升 >= +4 bpm
+    if (personalMinHrBaseline && minHr - personalMinHrBaseline >= 4) {
+      return {
+        curveType: 'elevated',
+        reason: `最低心率 ${Math.round(minHr)} bpm，较个人基线抬升 +${(minHr - personalMinHrBaseline).toFixed(1)} bpm`,
+        features
+      };
+    }
+
+    // 2. 锯齿波动型：解除 awakeCount >= 2 硬绑定，支持中段骤升 + 锯齿粗糙度独立识别
+    if (awakeCount >= 3 || (awakeCount >= 2 && effSpikeCount >= 3)) {
+      return {
+        curveType: 'fragmented',
+        reason: `夜间清醒 ${awakeCount} 次并伴随 ${effSpikeCount} 次心率尖峰波动`,
+        features
+      };
+    }
+    if (midMaxJump >= 16 || (midMaxJump >= 14 && (roughness >= 2.6 || highStepCount >= 3 || effSpikeCount >= 2))) {
+      return {
+        curveType: 'fragmented',
+        reason: `中段 ${formatJumpClock()} 骤升 +${Math.round(midMaxJump)} bpm，后半夜锯齿波动偏高`,
+        features
+      };
+    }
+    if (effSpikeCount >= 4 && roughness >= 3.2) {
+      return {
+        curveType: 'fragmented',
+        reason: `夜间出现 ${effSpikeCount} 次显著心率尖峰，曲线粗糙度偏高`,
+        features
+      };
+    }
+
+    // 3. 缓降斜坡型：前 2 小时显著偏高或探底明显靠后（> 58%）
+    if (
+      (first2hAvgHr - avgHr >= 1.3 && first2hAvgHr - minHr >= 7.5) ||
+      first2hAvgHr - avgHr >= 2.5 ||
+      (effNadirFraction > 0.58 && first2hAvgHr - minHr >= 8)
+    ) {
+      return {
+        curveType: 'downward_slope',
+        reason: `入睡前 2h 均心率 ${first2hAvgHr.toFixed(1)} bpm 偏高，探底靠后（进程 ${Math.round(effNadirFraction * 100)}%）`,
+        features
+      };
+    }
+
+    // 4. 早谷反弹型：前半夜过早探底（<= 44%），中后段心率明显抬头（排除临醒段）
+    const halfDelta = secondHalfAvg - firstHalfAvg;
+    const lateEarlyDelta = lateAvg - earlyAvg;
+    if (effNadirFraction <= 0.44 && (halfDelta >= 2.5 || lateEarlyDelta >= 3.0)) {
+      return {
+        curveType: 'early_dip',
+        reason: `前半夜早探底（进程 ${Math.round(effNadirFraction * 100)}%），后半夜心率反弹 +${Math.max(halfDelta, lateEarlyDelta).toFixed(1)} bpm`,
+        features
+      };
+    }
+
+    // 5. 吊床型：显式满足平滑 U 形低谷特征（无中段剧烈尖峰、粗糙度平稳、前后半夜均衡或中段最低）
+    if (midMaxJump < 14 && roughness < 3.8 && halfDelta < 3.0) {
+      return {
+        curveType: 'hammock',
+        reason: `前半夜至中段平稳探底（进程 ${Math.round(effNadirFraction * 100)}%），整晚波动柔和`,
+        features
+      };
+    }
+
+    // 未满足平滑吊床条件时，不再盲目落入 hammock，归入锯齿波动提醒复核
+    return {
+      curveType: 'fragmented',
+      reason: `后半夜心率起伏偏大（波动粗糙度 ${roughness.toFixed(1)} bpm），恢复不够平稳`,
+      features
+    };
+  }
+
+  // 无 hrSeries 时的摘要指标兼容分支
   if (personalMinHrBaseline && minHr - personalMinHrBaseline >= 4) {
-    return 'elevated';
+    return {
+      curveType: 'elevated',
+      reason: `最低心率 ${Math.round(minHr)} bpm，较个人基线抬升 +${(minHr - personalMinHrBaseline).toFixed(1)} bpm`
+    };
   }
-
-  // 2. 锯齿波动型：夜间清醒 >= 3 次或心率高频大跳动
-  if (awakeCount >= 3 || (awakeCount >= 2 && spikeCount >= 4)) {
-    return 'fragmented';
+  if (awakeCount >= 3 || (awakeCount >= 2 && effSpikeCount >= 3)) {
+    return {
+      curveType: 'fragmented',
+      reason: `夜间清醒 ${awakeCount} 次，心率出现多次明显尖峰`
+    };
   }
-
-  // 3. 缓降斜坡型：入睡前 2 小时均心率明显高于整晚均值（>= +1.3 bpm 且高于最低心率 >= 7.5 bpm）或探底明显靠后（> 58% 进程）
   if (
     (first2hAvgHr - avgHr >= 1.3 && first2hAvgHr - minHr >= 7.5) ||
     first2hAvgHr - avgHr >= 2.5 ||
-    (nadirFraction > 0.58 && first2hAvgHr - minHr >= 8)
+    (effNadirFraction > 0.58 && first2hAvgHr - minHr >= 8)
   ) {
-    return 'downward_slope';
+    return {
+      curveType: 'downward_slope',
+      reason: `入睡前 2h 均心率 ${first2hAvgHr.toFixed(1)} bpm 偏高，降温偏慢`
+    };
   }
+  return {
+    curveType: 'hammock',
+    reason: '前半夜顺利探底，夜间心率恢复平稳'
+  };
+}
 
-  // 4. 吊床型：前半夜到中段顺利探底，恢复良好
-  return 'hammock';
+/** 保持向后兼容的简化入口：仅返回 HRCurveType */
+export function classifyHRCurveType(params: HRCurveClassifyInput): HRCurveType {
+  return classifyHRCurveWithReason(params).curveType;
 }
 
 /**
@@ -578,6 +797,7 @@ export function digitizeHuaweiImage2Pixels(
   let hrNadirTime: string | undefined;
   let hrDipLatencyMin: number | undefined;
   let hrCurveType: HRCurveType | undefined;
+  let hrCurveReason: string | undefined;
   let resolvedMinHr = hints.minHr;
   let resolvedMaxHr = hints.maxHr;
   const hrSeries: SleepHRPoint[] = [];
@@ -682,18 +902,7 @@ export function digitizeHuaweiImage2Pixels(
       }
     }
 
-    hrCurveType = classifyHRCurveType({
-      minHr: loBpm,
-      maxHr: hiBpm,
-      avgHr,
-      first2hAvgHr,
-      nadirFraction: nadirIdx / Math.max(1, colBpm.length - 1),
-      awakeCount,
-      spikeCount,
-      personalMinHrBaseline: hints.personalMinHrBaseline
-    });
-
-    // 下采样为 48 个紧凑点用于回放与双轴耦合绘图
+    // 下采样为 48 个紧凑点用于回放与双轴耦合绘图，并基于完整曲线执行 5 型形态学判型
     const sampleCount = 48;
     for (let k = 0; k < sampleCount; k += 1) {
       const idx = Math.round((k / (sampleCount - 1)) * (colBpm.length - 1));
@@ -705,6 +914,21 @@ export function digitizeHuaweiImage2Pixels(
         });
       }
     }
+
+    const classified = classifyHRCurveWithReason({
+      minHr: loBpm,
+      maxHr: hiBpm,
+      avgHr,
+      first2hAvgHr,
+      nadirFraction: nadirIdx / Math.max(1, colBpm.length - 1),
+      awakeCount,
+      spikeCount,
+      personalMinHrBaseline: hints.personalMinHrBaseline,
+      hrSeries,
+      fallAsleepTime
+    });
+    hrCurveType = classified.curveType;
+    hrCurveReason = classified.reason;
   } else {
     notes.push('未检测到清晰的红色心率曲线（可确认截图中包含心率折线区）');
   }
@@ -749,6 +973,7 @@ export function digitizeHuaweiImage2Pixels(
     hrNadirTime,
     hrDipLatencyMin,
     hrCurveType,
+    hrCurveReason,
     hrSeries,
     confidence,
     notes

@@ -5,10 +5,13 @@ import {
   type Category,
   type Debt,
   type LedgerEntry,
+  type MerchantAliasRule,
+  type MerchantGroup,
   type Transaction
 } from '../types';
 import { getDaysInMonth, getLocalDateString, getMonthPrefix, getYearPrefix, shiftMonth } from '../utils/date';
 import { computeAccountBalances } from './ledgerService';
+import { inferMerchantFromTransaction, inferMerchantGroup } from './merchantService';
 
 /**
  * 单一收口：计算单笔交易对“日常净支出 & 预算”的贡献（单位：分）。
@@ -767,4 +770,105 @@ export function computeTagSummaries(transactions: Transaction[]): TagStatItem[] 
   return Array.from(map.values()).sort(
     (a, b) => Math.abs(b.netExpenseCents) - Math.abs(a.netExpenseCents) || b.count - a.count
   );
+}
+
+// ==================== 商户 / 品牌 / 小店 / 食堂 / 软件游戏 消费统计 ====================
+
+export interface MerchantSummaryItem {
+  merchant: string;
+  group: MerchantGroup;
+  netExpenseCents: number;
+  count: number;
+  avgCents: number;
+  sharePercent: number;
+  latestDate: string;
+  txIds: string[];
+}
+
+export function computeMerchantSummaries(
+  transactions: Transaction[],
+  categories: Category[],
+  accounts: Account[],
+  customRules?: MerchantAliasRule[]
+): MerchantSummaryItem[] {
+  const agg = new Map<
+    string,
+    {
+      netExpenseCents: number;
+      expenseCount: number;
+      totalCount: number;
+      latestDate: string;
+      txIds: string[];
+      catFreq: Map<string, number>;
+    }
+  >();
+
+  for (const tx of transactions) {
+    if (tx.type !== 'expense' && tx.type !== 'refund') continue;
+    const eff = getEffectiveExpenseCents(tx);
+    if (eff === 0) continue;
+
+    const merchant = inferMerchantFromTransaction(tx, categories, accounts, customRules);
+    if (!merchant) continue;
+
+    let cur = agg.get(merchant);
+    if (!cur) {
+      cur = {
+        netExpenseCents: 0,
+        expenseCount: 0,
+        totalCount: 0,
+        latestDate: tx.date,
+        txIds: [],
+        catFreq: new Map()
+      };
+      agg.set(merchant, cur);
+    }
+
+    cur.netExpenseCents += eff;
+    cur.totalCount += 1;
+    if (tx.type === 'expense') cur.expenseCount += 1;
+    if (tx.date > cur.latestDate) cur.latestDate = tx.date;
+    cur.txIds.push(tx.id);
+    if (tx.categoryId) {
+      cur.catFreq.set(tx.categoryId, (cur.catFreq.get(tx.categoryId) ?? 0) + 1);
+    }
+  }
+
+  let positiveTotal = 0;
+  const rows: MerchantSummaryItem[] = [];
+
+  for (const [merchant, v] of agg.entries()) {
+    if (v.netExpenseCents <= 0) continue;
+    positiveTotal += v.netExpenseCents;
+
+    let primaryCategoryId: string | undefined;
+    let bestCatCount = 0;
+    for (const [cid, cnt] of v.catFreq.entries()) {
+      if (cnt > bestCatCount) {
+        bestCatCount = cnt;
+        primaryCategoryId = cid;
+      }
+    }
+
+    const effectiveCount = Math.max(1, v.expenseCount || v.totalCount);
+    rows.push({
+      merchant,
+      group: inferMerchantGroup(merchant, primaryCategoryId, customRules),
+      netExpenseCents: v.netExpenseCents,
+      count: v.totalCount,
+      avgCents: Math.round(v.netExpenseCents / effectiveCount),
+      sharePercent: 0,
+      latestDate: v.latestDate,
+      txIds: v.txIds
+    });
+  }
+
+  rows.sort((a, b) => b.netExpenseCents - a.netExpenseCents || b.count - a.count);
+
+  for (const row of rows) {
+    row.sharePercent =
+      positiveTotal > 0 ? Number(((row.netExpenseCents / positiveTotal) * 100).toFixed(1)) : 0;
+  }
+
+  return rows;
 }

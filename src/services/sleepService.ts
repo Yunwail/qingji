@@ -14,38 +14,57 @@ import { generateId } from './ledgerService';
 import { computeTotalCaffeineAt } from './drinkService';
 import { compressImageForAI } from './aiService';
 import {
-  classifyHRCurveType,
+  classifyHRCurveWithReason,
   digitizeHuaweiImage2FromFile,
   type Image2DigitizeResult
 } from '../utils/huaweiSleepDigitizer';
 
+export const HR_CURVE_ORDER: HRCurveType[] = [
+  'hammock',
+  'downward_slope',
+  'early_dip',
+  'fragmented',
+  'elevated'
+];
+
 export const HR_CURVE_META: Record<
   HRCurveType,
-  { label: string; enLabel: string; color: string; summary: string }
+  { label: string; shortLabel: string; enLabel: string; color: string; summary: string }
 > = {
   hammock: {
     label: '吊床型 · 最佳恢复',
+    shortLabel: '吊床',
     enLabel: 'Hammock',
     color: '#00A087',
-    summary: '前半夜心率稳步探底，副交感神经修复充分，咖啡因或压力无明显残余干扰。'
+    summary: '前半夜至中段心率稳步探底且曲线平滑，副交感神经修复充分，咖啡因或压力无明显残余干扰。'
   },
   downward_slope: {
     label: '缓降斜坡 · 代谢延迟',
+    shortLabel: '缓降',
     enLabel: 'Downward Slope',
     color: '#F39B7F',
     summary: '入睡前 2 小时心率偏高、探底偏晚，常见于晚间咖啡因代谢延迟、宵夜或睡前高度用脑。'
   },
+  early_dip: {
+    label: '早谷反弹 · 后半夜浅睡',
+    shortLabel: '早谷',
+    enLabel: 'Early Dip',
+    color: '#D97706',
+    summary: '前半夜过早探底，中后段心率明显抬头偏高，常见于后半夜浅睡、皮质醇提前分泌、环境偏热或压力残留。'
+  },
   elevated: {
     label: '高位平台 · 疲劳预警',
+    shortLabel: '高位',
     enLabel: 'Elevated',
     color: '#E64B35',
     summary: '整晚最低心率较个人基线抬升 ≥ 4 bpm，提示近期疲劳累积、压力偏大或轻度免疫应激。'
   },
   fragmented: {
     label: '锯齿波动 · 睡眠易醒',
+    shortLabel: '锯齿',
     enLabel: 'Fragmented',
     color: '#8491B4',
-    summary: '夜间清醒或心率骤升次数偏多，深睡被切碎，建议排查咖啡因摄入时间与睡眠环境。'
+    summary: '夜间清醒偏多或中段出现剧烈心率骤升与锯齿波动，深睡被切碎，建议排查咖啡因摄入时间与睡眠环境。'
   }
 };
 
@@ -84,6 +103,8 @@ export interface HuaweiVisionTextExtract {
   remPct?: number;
   awakeCount?: number;
   deepContinuity?: number;
+  hrCurveType?: HRCurveType;
+  hrCurveReason?: string;
 }
 
 export interface SleepDraft {
@@ -110,6 +131,9 @@ export interface SleepDraft {
   hrNadirTime?: string;
   hrDipLatencyMin?: number;
   hrCurveType?: HRCurveType;
+  hrCurveReason?: string;
+  /** 像素引擎与视觉 AI 分型不一致时的轻提示 */
+  hrCurveMismatchHint?: string;
   minSpo2?: number;
   maxSpo2?: number;
   breathingQuality?: number;
@@ -340,6 +364,16 @@ export function parseHuaweiVisionJson(rawText: string, todayStr = getLocalDateSt
   const minSpo2 = num(obj.minSpo2);
   const maxSpo2 = num(obj.maxSpo2);
 
+  const validCurves: readonly HRCurveType[] = ['hammock', 'downward_slope', 'early_dip', 'elevated', 'fragmented'];
+  const rawCurve = typeof obj.hrCurveType === 'string' ? obj.hrCurveType.trim() : '';
+  const hrCurveType = (validCurves as readonly string[]).includes(rawCurve)
+    ? (rawCurve as HRCurveType)
+    : undefined;
+  const hrCurveReason =
+    typeof obj.hrCurveReason === 'string' && obj.hrCurveReason.trim()
+      ? obj.hrCurveReason.trim().slice(0, 80)
+      : undefined;
+
   return {
     date,
     totalSleepMinutes,
@@ -356,7 +390,9 @@ export function parseHuaweiVisionJson(rawText: string, todayStr = getLocalDateSt
     lightPct: num(obj.lightPct),
     remPct: num(obj.remPct),
     awakeCount: num(obj.awakeCount),
-    deepContinuity: num(obj.deepContinuity)
+    deepContinuity: num(obj.deepContinuity),
+    hrCurveType,
+    hrCurveReason
   };
 }
 
@@ -379,14 +415,15 @@ export async function extractHuaweiSleepTextWithAI(
   const currentYear = todayStr.slice(0, 4);
   const systemPrompt = [
     `你是华为运动健康「睡眠期间健康数据」（图2）高精度 OCR 结构化提取助手。当前日期是 ${todayStr}（年份 ${currentYear}）。`,
-    '你只需要准确读取图片上的**文字数字与横轴刻度**（不要猜测波形面积占比），严格输出单对象 JSON：',
-    '{"date":"YYYY-MM-DD","totalSleepMinutes":448,"hours":7,"minutes":28,"xAxisTicks":["23:00","01:00","03:00","05:00","07:00"],"minHr":49,"maxHr":79,"minSpo2":97,"maxSpo2":99,"fallAsleepTime":"可选HH:mm","wakeUpTime":"可选HH:mm","sleepScore":null,"deepPct":null,"lightPct":null,"remPct":null,"awakeCount":null}',
+    '你只需要准确读取图片上的**文字数字与横轴刻度**，并对红色心率折线形态做 5 选 1 视觉复核，严格输出单对象 JSON：',
+    '{"date":"YYYY-MM-DD","totalSleepMinutes":448,"hours":7,"minutes":28,"xAxisTicks":["23:00","01:00","03:00","05:00","07:00"],"minHr":49,"maxHr":79,"minSpo2":97,"maxSpo2":99,"fallAsleepTime":"可选HH:mm","wakeUpTime":"可选HH:mm","sleepScore":null,"deepPct":null,"lightPct":null,"remPct":null,"awakeCount":null,"hrCurveType":"hammock|downward_slope|early_dip|fragmented|elevated","hrCurveReason":"15~30字中文形态依据"}',
     '关键规则：',
     `1) 页面左上角日期如「10月28日 周三」转换为 "${currentYear}-10-28"；`,
     '2) 夜间睡眠如「7 小时 28 分钟」-> totalSleepMinutes=448；如「6 小时」（无分钟）-> totalSleepMinutes=360, hours=6, minutes=0；',
     '3) xAxisTicks 按从左到右顺序列出心率图下方所有时间刻度（例如 ["00:00","02:00","04:00","06:00"] 或 ["23:00","01:00","03:00","05:00","07:00"]）；',
     '4) 粉色卡片「睡眠心率 49-79 次/分钟」-> minHr=49, maxHr=79；下方「睡眠血氧饱和度 97-99%」-> minSpo2=97, maxSpo2=99；',
-    '5) 若图片中未显示某字段（例如图2没有文字写深睡%或入睡时刻），该字段直接省略或填 null，绝不要瞎猜；不要输出任何多余解释。'
+    '5) hrCurveType 根据红线肉眼形态 5 选 1：hammock=平滑U形低谷，downward_slope=前2h偏高/探底靠后，early_dip=前半夜早探底但后半夜明显反弹抬高，fragmented=中段剧烈骤升或整晚剧烈锯齿起伏，elevated=整体处于高位平台；并在 hrCurveReason 简述原因；',
+    '6) 若图片中未显示某字段（例如图2没有文字写深睡%或入睡时刻），该字段直接省略或填 null，绝不要瞎猜；不要输出任何多余解释。'
   ].join('\n');
 
   const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
@@ -555,6 +592,46 @@ export async function parseHuaweiImage2DualEngine(params: {
           deepContinuity
         });
 
+  // 融合像素引擎与 AI 视觉的心率曲线 5 型判定
+  let resolvedCurveType: HRCurveType | undefined;
+  let resolvedCurveReason: string | undefined;
+  let hrCurveMismatchHint: string | undefined;
+
+  const pixelHasReliableCurve = Boolean(
+    pixelRes.hrDetected && pixelRes.hrCurveType && pixelRes.confidence !== 'low'
+  );
+
+  if (pixelHasReliableCurve) {
+    resolvedCurveType = pixelRes.hrCurveType;
+    resolvedCurveReason = pixelRes.hrCurveReason;
+    if (aiText.hrCurveType && aiText.hrCurveType !== pixelRes.hrCurveType) {
+      hrCurveMismatchHint = `像素引擎判为「${HR_CURVE_META[pixelRes.hrCurveType!].shortLabel}」，AI 视觉倾向「${HR_CURVE_META[aiText.hrCurveType].shortLabel}」${
+        aiText.hrCurveReason ? `（${aiText.hrCurveReason}）` : ''
+      }，可点下方胶囊微调`;
+    }
+  } else if (aiText.hrCurveType) {
+    resolvedCurveType = aiText.hrCurveType;
+    resolvedCurveReason = aiText.hrCurveReason ?? '由视觉 AI 形态识别得出';
+  } else if (pixelRes.hrCurveType) {
+    resolvedCurveType = pixelRes.hrCurveType;
+    resolvedCurveReason = pixelRes.hrCurveReason;
+  } else if (minHr && maxHr && pixelRes.avgHr) {
+    const fallback = classifyHRCurveWithReason({
+      minHr,
+      maxHr,
+      avgHr: pixelRes.avgHr,
+      first2hAvgHr: pixelRes.first2hAvgHr ?? pixelRes.avgHr,
+      nadirFraction: 0.4,
+      awakeCount,
+      spikeCount: 0,
+      personalMinHrBaseline,
+      hrSeries: pixelRes.hrSeries.length > 0 ? pixelRes.hrSeries : undefined,
+      fallAsleepTime
+    });
+    resolvedCurveType = fallback.curveType;
+    resolvedCurveReason = fallback.reason;
+  }
+
   return {
     id: generateId('sleep_draft'),
     fileName: file.name,
@@ -578,20 +655,9 @@ export async function parseHuaweiImage2DualEngine(params: {
     hrNadirOffsetMin: pixelRes.hrNadirOffsetMin,
     hrNadirTime: pixelRes.hrNadirTime,
     hrDipLatencyMin: pixelRes.hrDipLatencyMin,
-    hrCurveType:
-      pixelRes.hrCurveType ??
-      (minHr && maxHr && pixelRes.avgHr
-        ? classifyHRCurveType({
-            minHr,
-            maxHr,
-            avgHr: pixelRes.avgHr,
-            first2hAvgHr: pixelRes.first2hAvgHr ?? pixelRes.avgHr,
-            nadirFraction: 0.4,
-            awakeCount,
-            spikeCount: 0,
-            personalMinHrBaseline
-          })
-        : undefined),
+    hrCurveType: resolvedCurveType,
+    hrCurveReason: resolvedCurveReason,
+    hrCurveMismatchHint,
     minSpo2: aiText.minSpo2,
     maxSpo2: aiText.maxSpo2,
     breathingQuality: aiText.breathingQuality,
@@ -632,6 +698,7 @@ export interface UpsertSleepInput {
   hrNadirTime?: string;
   hrDipLatencyMin?: number;
   hrCurveType?: HRCurveType;
+  hrCurveReason?: string;
   minSpo2?: number;
   maxSpo2?: number;
   breathingQuality?: number;
@@ -709,6 +776,7 @@ export async function upsertSleepRecord(
     hrNadirTime: input.hrNadirTime,
     hrDipLatencyMin: input.hrDipLatencyMin,
     hrCurveType: input.hrCurveType,
+    hrCurveReason: input.hrCurveReason?.trim() || undefined,
     minSpo2: input.minSpo2,
     maxSpo2: input.maxSpo2,
     breathingQuality: input.breathingQuality,
@@ -728,4 +796,64 @@ export async function upsertSleepRecord(
 
 export async function deleteSleepRecord(id: string, targetDb: QingJiDB = db): Promise<void> {
   await targetDb.sleepRecords.delete(id);
+}
+
+/**
+ * 基于新版 5 型形态学引擎，对已有完整 hrSeries 的历史睡眠记录一键重算心率恢复曲线分型与判定依据。
+ */
+export async function reclassifyAllStoredSleepRecords(
+  targetDb: QingJiDB = db
+): Promise<{ checked: number; updated: number }> {
+  const records = await targetDb.sleepRecords.toArray();
+  const baseline = computePersonalHrBaseline(records).baselineMinHr ?? undefined;
+  let checked = 0;
+  let updated = 0;
+
+  for (const rec of records) {
+    if (!rec.hrSeries || rec.hrSeries.length < 8) continue;
+    checked += 1;
+
+    const bpms = rec.hrSeries.map((p) => p.bpm);
+    const minHr = rec.minHr ?? Math.min(...bpms);
+    const maxHr = rec.maxHr ?? Math.max(...bpms);
+    const avgHr =
+      rec.avgHr ?? Math.round((bpms.reduce((s, v) => s + v, 0) / bpms.length) * 10) / 10;
+    const first2hPts = rec.hrSeries.filter((p) => p.offsetMin <= 120);
+    const first2hAvgHr =
+      rec.first2hAvgHr ??
+      (first2hPts.length > 0
+        ? Math.round((first2hPts.reduce((s, p) => s + p.bpm, 0) / first2hPts.length) * 10) / 10
+        : avgHr);
+
+    let minIdx = 0;
+    for (let i = 1; i < rec.hrSeries.length; i += 1) {
+      if (rec.hrSeries[i].bpm < rec.hrSeries[minIdx].bpm) minIdx = i;
+    }
+    const nadirFraction = minIdx / Math.max(1, rec.hrSeries.length - 1);
+
+    const next = classifyHRCurveWithReason({
+      minHr,
+      maxHr,
+      avgHr,
+      first2hAvgHr,
+      nadirFraction,
+      awakeCount: rec.awakeCount,
+      spikeCount: 0,
+      personalMinHrBaseline: baseline,
+      hrSeries: rec.hrSeries,
+      fallAsleepTime: rec.fallAsleepTime
+    });
+
+    if (rec.hrCurveType !== next.curveType || rec.hrCurveReason !== next.reason) {
+      await targetDb.sleepRecords.put({
+        ...rec,
+        hrCurveType: next.curveType,
+        hrCurveReason: next.reason,
+        updatedAt: Date.now()
+      });
+      updated += 1;
+    }
+  }
+
+  return { checked, updated };
 }

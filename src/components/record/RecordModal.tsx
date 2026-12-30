@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRightLeft, Calendar, Coffee, Hash, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowRightLeft, Calendar, Coffee, Hash, Plus, Sparkles, Store, Trash2, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, getPreferences } from '../../db/database';
+import { db, getMerchantAliasRules, getPreferences } from '../../db/database';
 import type { Transaction, TransactionSnapshot } from '../../types';
 import {
   createTransaction,
@@ -11,6 +11,7 @@ import {
 } from '../../services/ledgerService';
 import { buildCategoryTree } from '../../services/catalogService';
 import { createDrinkLog, DRINK_PRESETS, type DrinkPreset } from '../../services/drinkService';
+import { buildMerchantSuggestions, normalizeMerchantName } from '../../services/merchantService';
 import { getLocalDateString, getLocalTimeString } from '../../utils/date';
 import { centsToYuanString, evaluateCalculatorExpression } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
@@ -48,6 +49,7 @@ export function RecordModal({
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const allTxs = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
+  const merchantAliasRules = useLiveQuery(() => getMerchantAliasRules(), []) ?? [];
   const prefs = useLiveQuery(() => getPreferences(), []);
   const scholarMode = prefs?.scholarMode ?? true;
 
@@ -58,6 +60,7 @@ export function RecordModal({
   const [accountId, setAccountId] = useState('');
   const [toAccountId, setToAccountId] = useState('');
   const [date, setDate] = useState(getLocalDateString());
+  const [merchant, setMerchant] = useState('');
   const [note, setNote] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
@@ -78,6 +81,7 @@ export function RecordModal({
       categoryId: string;
       accountId?: string;
       amountCents: number;
+      merchant?: string;
       note: string;
       drinkPresetId?: string;
     }
@@ -98,6 +102,7 @@ export function RecordModal({
             categoryId: tx.categoryId,
             accountId: tx.accountId ?? undefined,
             amountCents: tx.amountCents,
+            merchant: tx.merchant,
             note: cleanNote
           }
         });
@@ -122,6 +127,7 @@ export function RecordModal({
         label: '无糖可乐',
         categoryId: 'cat_s_fun_drink',
         amountCents: 350,
+        merchant: '可口可乐',
         note: '无糖可口可乐 (500ml)',
         drinkPresetId: 'preset_coke_zero_500'
       },
@@ -130,6 +136,7 @@ export function RecordModal({
         label: '食堂三餐',
         categoryId: 'cat_s_daily_meals',
         amountCents: 1500,
+        merchant: '食堂',
         note: '食堂'
       },
       {
@@ -162,6 +169,11 @@ export function RecordModal({
     }
     return merged;
   }, [allTxs]);
+
+  const suggestedMerchants = useMemo(
+    () => buildMerchantSuggestions(allTxs, categoryId || undefined, merchantAliasRules, 8),
+    [allTxs, categoryId, merchantAliasRules]
+  );
 
   const visibleAccounts = useMemo(() => {
     return accounts.filter(
@@ -205,6 +217,7 @@ export function RecordModal({
       setAccountId(editingTx.accountId ?? '');
       setToAccountId(editingTx.toAccountId ?? '');
       setDate(editingTx.date);
+      setMerchant(editingTx.merchant ?? '');
       setNote(editingTx.note);
       setTags(editingTx.tags ?? []);
       setTagInput('');
@@ -217,6 +230,7 @@ export function RecordModal({
       setExpression('');
       setCategoryId(defaultCategoryId);
       setDate(getLocalDateString());
+      setMerchant('');
       setNote('');
       setTags([]);
       setTagInput('');
@@ -234,6 +248,7 @@ export function RecordModal({
           accountId: string;
           toAccountId: string;
           date: string;
+          merchant: string;
           note: string;
           tags: string[];
         }>;
@@ -243,6 +258,7 @@ export function RecordModal({
         setAccountId(draft.accountId ?? '');
         setToAccountId(draft.toAccountId ?? '');
         setDate(draft.date ?? getLocalDateString());
+        setMerchant(draft.merchant ?? '');
         setNote(draft.note ?? '');
         setTags(draft.tags ?? []);
         setTagInput('');
@@ -255,6 +271,7 @@ export function RecordModal({
     setTab(defaultTab);
     setExpression('');
     setDate(getLocalDateString());
+    setMerchant('');
     setNote('');
     setTags([]);
     setTagInput('');
@@ -295,10 +312,10 @@ export function RecordModal({
   useEffect(() => {
     if (!isOpen || editingTx) return;
     try {
-      if (expression || note || tags.length > 0) {
+      if (expression || note || merchant || tags.length > 0) {
         localStorage.setItem(
           DRAFT_STORAGE_KEY,
-          JSON.stringify({ tab, expression, categoryId, accountId, toAccountId, date, note, tags })
+          JSON.stringify({ tab, expression, categoryId, accountId, toAccountId, date, merchant, note, tags })
         );
       } else {
         localStorage.removeItem(DRAFT_STORAGE_KEY);
@@ -306,7 +323,7 @@ export function RecordModal({
     } catch {
       // ignore
     }
-  }, [isOpen, editingTx, tab, expression, categoryId, accountId, toAccountId, date, note, tags]);
+  }, [isOpen, editingTx, tab, expression, categoryId, accountId, toAccountId, date, merchant, note, tags]);
 
   if (!isOpen) return null;
 
@@ -366,6 +383,10 @@ export function RecordModal({
 
     setSubmitting(true);
     const finalTags = normalizeTransactionTags(tagInput.trim() ? [...tags, tagInput] : tags);
+    const finalMerchant =
+      tab === 'expense' || tab === 'refund'
+        ? normalizeMerchantName(merchant, merchantAliasRules)
+        : undefined;
     try {
       if (editingTx) {
         await updateTransaction(editingTx.id, {
@@ -375,6 +396,7 @@ export function RecordModal({
           accountId,
           toAccountId: tab === 'transfer' ? toAccountId : null,
           date,
+          merchant: finalMerchant ?? '',
           note,
           tags: finalTags ?? []
         });
@@ -390,6 +412,7 @@ export function RecordModal({
           toAccountId: tab === 'transfer' ? toAccountId : null,
           date,
           time: nowTime,
+          merchant: finalMerchant,
           note,
           tags: finalTags,
           source: 'manual'
@@ -437,6 +460,7 @@ export function RecordModal({
         onToast(successToast, 'success');
         if (keepOpen) {
           setExpression('');
+          setMerchant('');
           setNote('');
           setTagInput('');
           setAttachedDrinkPresetId(null);
@@ -596,6 +620,7 @@ export function RecordModal({
                     setAccountId(tpl.accountId);
                   }
                   setExpression(centsToYuanString(tpl.amountCents, 2).replace(/\.00$/, ''));
+                  setMerchant(tpl.merchant ?? '');
                   setNote(tpl.note);
                   setAttachedDrinkPresetId(tpl.drinkPresetId ?? null);
                   setShowKeypad(true);
@@ -857,6 +882,55 @@ export function RecordModal({
               </button>
             )}
           </div>
+
+          {/* 商户 / 品牌 / 小店 / 软件游戏（仅支出/退款展示，选填且带历史高频快捷芯片） */}
+          {(tab === 'expense' || tab === 'refund') && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-400">
+                  <Store className="w-3 h-3 text-emerald-500" />
+                  商户
+                </span>
+                <input
+                  type="text"
+                  value={merchant}
+                  onFocus={() => setShowKeypad(false)}
+                  onChange={(e) => setMerchant(e.target.value)}
+                  placeholder="选填：如 食堂 / 瑞幸 / 大牛牛肉面 / Steam"
+                  className="flex-1 min-w-0 bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1 rounded-lg text-[11px] outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+                />
+                {merchant.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setMerchant('')}
+                    className="shrink-0 p-1 text-slate-400 hover:text-slate-600"
+                    aria-label="清空商户"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {suggestedMerchants.map((m) => {
+                  const active = merchant.trim() === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setMerchant(active ? '' : m)}
+                      className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium transition ${
+                        active
+                          ? 'bg-emerald-500 text-white font-bold'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-emerald-50 dark:hover:bg-emerald-950 hover:text-emerald-600'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* 专项事件 #标签（旅行、618、搬家等跨分类汇总） */}
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">

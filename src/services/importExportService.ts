@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   db,
   getCustomDrinkPresets,
+  getMerchantAliasRules,
   getPreferences,
   savePreferences,
   withRevisionSuppressed,
@@ -20,6 +21,7 @@ import { sha256Hex } from '../utils/checksum';
 import { getLocalDateString, isValidDateString } from '../utils/date';
 import { centsToYuanString, parseAmountToCents } from '../utils/money';
 import { buildLedgerEntriesForTransaction, generateId, getLatestAdjustmentDate } from './ledgerService';
+import { normalizeMerchantName } from './merchantService';
 
 export type BillPlatform = 'wechat' | 'alipay' | 'jinsha' | 'csv';
 
@@ -599,12 +601,17 @@ export async function commitImportPreview(
     }
   }
 
+  const merchantAliasRules = await getMerchantAliasRules(targetDb);
   const transactionsToAdd: Transaction[] = [];
   const ledgerToAdd: LedgerEntry[] = [];
   let totalAmountCents = 0;
 
   for (const row of selectedRows) {
     const accountId = paymentAccountMap[row.paymentMethod];
+    const normalizedMerchant =
+      row.type === 'expense' || row.type === 'refund'
+        ? normalizeMerchantName(row.counterparty, merchantAliasRules)
+        : undefined;
     const tx: Transaction = {
       id: generateId('tx'),
       type: row.type,
@@ -614,6 +621,7 @@ export async function commitImportPreview(
       toAccountId: row.type === 'transfer' ? (row.toAccountId ?? null) : null,
       date: row.date,
       time: row.time,
+      merchant: normalizedMerchant,
       note: row.note,
       source: platform,
       importBatchId: batchId,
@@ -724,13 +732,14 @@ export async function exportTransactionsCsv(
     escapeCsvFormulaText(formatCat(tx.categoryId)),
     escapeCsvFormulaText(tx.accountId ? (accMap.get(tx.accountId) ?? '') : '不联动账户'),
     escapeCsvFormulaText(tx.toAccountId ? (accMap.get(tx.toAccountId) ?? '') : ''),
+    escapeCsvFormulaText(tx.merchant ?? ''),
     escapeCsvFormulaText(tx.note),
     escapeCsvFormulaText(tx.source),
     escapeCsvFormulaText(tx.externalTradeNo ?? '')
   ]);
 
   const csvBody = Papa.unparse({
-    fields: ['日期', '时间', '类型', '金额(元)', '分类', '账户', '转入账户', '备注', '来源', '外部单号'],
+    fields: ['日期', '时间', '类型', '金额(元)', '分类', '账户', '转入账户', '商户/品牌', '备注', '来源', '外部单号'],
     data: rows
   });
 
@@ -764,6 +773,7 @@ export async function exportTransactionsXlsxBlob(
     分类: tx.categoryId ? (catMap.get(tx.categoryId) ?? '') : '',
     账户: tx.accountId ? (accMap.get(tx.accountId) ?? '') : '不联动账户',
     转入账户: tx.toAccountId ? (accMap.get(tx.toAccountId) ?? '') : '',
+    '商户/品牌': tx.merchant ?? '',
     备注: tx.note,
     来源: tx.source,
     外部单号: tx.externalTradeNo ?? ''
@@ -820,6 +830,7 @@ const BackupDataSchema = z.object({
       toAccountId: z.string().nullable().optional(),
       date: z.string().refine(isValidDateString, '无效日期'),
       time: z.string().optional(),
+      merchant: z.string().optional(),
       note: z.string(),
       tags: z.array(z.string()).optional(),
       source: z.enum(['manual', 'ai', 'wechat', 'alipay', 'jinsha', 'csv', 'debt', 'system']),
@@ -1141,7 +1152,8 @@ const BackupDataSchema = z.object({
         hrNadirOffsetMin: z.number().nonnegative().optional(),
         hrNadirTime: z.string().optional(),
         hrDipLatencyMin: z.number().nonnegative().optional(),
-        hrCurveType: z.enum(['hammock', 'downward_slope', 'elevated', 'fragmented']).optional(),
+        hrCurveType: z.enum(['hammock', 'downward_slope', 'early_dip', 'elevated', 'fragmented']).optional(),
+        hrCurveReason: z.string().optional(),
         minSpo2: z.number().min(50).max(100).optional(),
         maxSpo2: z.number().min(50).max(100).optional(),
         breathingQuality: z.number().min(0).max(100).optional(),
@@ -1213,6 +1225,15 @@ const BackupDataSchema = z.object({
       })
     )
     .optional(),
+  merchantAliasRules: z
+    .array(
+      z.object({
+        alias: z.string().min(1),
+        canonical: z.string().min(1),
+        group: z.enum(['canteen', 'restaurant', 'brand', 'software_game', 'other']).optional()
+      })
+    )
+    .optional(),
   preferences: z
     .object({
       theme: z.enum(['light', 'dark', 'system']),
@@ -1267,6 +1288,7 @@ export async function exportBackupJson(
     sleepRecords,
     careRoutines,
     customDrinkPresets,
+    merchantAliasRules,
     preferences
   ] = await Promise.all([
     targetDb.accounts.toArray(),
@@ -1287,6 +1309,7 @@ export async function exportBackupJson(
     targetDb.sleepRecords.toArray(),
     targetDb.careRoutines.toArray(),
     getCustomDrinkPresets(targetDb),
+    getMerchantAliasRules(targetDb),
     getPreferences(targetDb)
   ]);
 
@@ -1327,6 +1350,7 @@ export async function exportBackupJson(
     sleepRecords,
     careRoutines,
     customDrinkPresets,
+    merchantAliasRules,
     preferences: nextPrefs
   };
 
@@ -1542,6 +1566,9 @@ export async function restoreBackupJson(
         }
         if (data.customDrinkPresets) {
           await targetDb.settings.put({ key: 'customDrinkPresets', value: data.customDrinkPresets });
+        }
+        if (data.merchantAliasRules) {
+          await targetDb.settings.put({ key: 'merchantAliasRules', value: data.merchantAliasRules });
         }
       }
     );

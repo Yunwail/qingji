@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Loader2, Send, Sparkles, Trash2, User, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, getAIConfig, getPreferences } from '../../db/database';
+import { db, getAIConfig, getMerchantAliasRules, getPreferences } from '../../db/database';
 import type { AIConfig } from '../../types';
 import {
   askOnlineAIFinancialAnalyst,
@@ -56,6 +56,8 @@ export function AIAnalysisModal({
 
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.toArray(), []) ?? [];
+  const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
+  const merchantAliasRules = useLiveQuery(() => getMerchantAliasRules(), []) ?? [];
   const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
   const debts = useLiveQuery(() => db.debts.toArray(), []) ?? [];
   const fixedPlans = useLiveQuery(() => db.fixedPlans.toArray(), []) ?? [];
@@ -88,6 +90,8 @@ export function AIAnalysisModal({
       month,
       transactions,
       categories,
+      accounts,
+      merchantAliasRules,
       budgets,
       debts,
       fixedPlans,
@@ -99,7 +103,7 @@ export function AIAnalysisModal({
       caffeineHalfLifeHours: prefs?.caffeineHalfLifeHours ?? 5.0,
       caffeineSleepThresholdMg: prefs?.caffeineSleepThresholdMg ?? 50
     }),
-    [scope, month, transactions, categories, budgets, debts, fixedPlans, consumables, gearItems, drinkLogs, wishlistItems, sleepRecords, prefs]
+    [scope, month, transactions, categories, accounts, merchantAliasRules, budgets, debts, fixedPlans, consumables, gearItems, drinkLogs, wishlistItems, sleepRecords, prefs]
   );
 
   const snapshot = useMemo(() => buildFinancialContextSummary(snapshotInput), [snapshotInput]);

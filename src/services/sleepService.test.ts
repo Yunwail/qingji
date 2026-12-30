@@ -7,9 +7,10 @@ import {
   computeObjectiveSleepScore,
   computePersonalHrBaseline,
   parseHuaweiVisionJson,
+  reclassifyAllStoredSleepRecords,
   upsertSleepRecord
 } from './sleepService';
-import { classifyHRCurveType } from '../utils/huaweiSleepDigitizer';
+import { classifyHRCurveType, classifyHRCurveWithReason } from '../utils/huaweiSleepDigitizer';
 import { createDrinkLog } from './drinkService';
 import { exportBackupJson, restoreBackupJson } from './importExportService';
 
@@ -102,6 +103,89 @@ describe('sleepService & Huawei Image 2 calibration logic', () => {
         personalMinHrBaseline: 50
       })
     ).toBe('fragmented');
+  });
+
+  it('classifies Dec 30 real-world mid-night spike curve as fragmented (never hammock) and detects classic early_dip', async () => {
+    // 1. 模拟 12 月 30 日实测曲线：01:00 入睡，03:00 早谷 48 bpm -> 04:00 剧烈骤升至 69 bpm -> 后半夜 55~64 bpm 锯齿波动，仅清醒 1 次
+    const dec30Bpms = [
+      58, 56, 54, 53, 52, 51, 50, 49, 48, 49, 50, 51, // 01:00~03:00 早谷探底
+      50, 49, 53, 69, 64, 56, 62, 57, 63, 55, 64, 58, // 03:00~06:00 中段 04:00 骤升 +20 bpm + 锯齿波动
+      62, 57, 61, 59, 63, 60, 65, 68                  // 06:00~08:00 后半夜高位与醒来
+    ];
+    const dec30Series = dec30Bpms.map((bpm, idx) => ({
+      offsetMin: Math.round((idx / (dec30Bpms.length - 1)) * 420),
+      bpm
+    }));
+    const dec30Res = classifyHRCurveWithReason({
+      minHr: 48,
+      maxHr: 69,
+      avgHr: 57.2,
+      first2hAvgHr: 53.0,
+      nadirFraction: 0.25,
+      awakeCount: 1,
+      spikeCount: 2,
+      personalMinHrBaseline: 49,
+      hrSeries: dec30Series,
+      fallAsleepTime: '01:00'
+    });
+    expect(dec30Res.curveType).not.toBe('hammock');
+    expect(dec30Res.curveType).toBe('fragmented');
+    expect(dec30Res.reason).toContain('骤升');
+
+    // 2. 经典早谷反弹（early_dip）：前半夜 02:30 平滑探底 49 bpm，后半夜平滑抬头至 57~59 bpm，无剧烈骤升、0 次清醒
+    const earlyDipBpms = [
+      55, 53, 52, 51, 50, 49, 49, 50, 51, 52, 53, 54,
+      55, 56, 56, 57, 57, 58, 58, 57, 58, 59, 58, 59,
+      58, 59, 60, 62
+    ];
+    const earlyDipSeries = earlyDipBpms.map((bpm, idx) => ({
+      offsetMin: Math.round((idx / (earlyDipBpms.length - 1)) * 420),
+      bpm
+    }));
+    const earlyDipRes = classifyHRCurveWithReason({
+      minHr: 49,
+      maxHr: 62,
+      avgHr: 55.0,
+      first2hAvgHr: 51.8,
+      nadirFraction: 0.22,
+      awakeCount: 0,
+      spikeCount: 0,
+      personalMinHrBaseline: 49,
+      hrSeries: earlyDipSeries,
+      fallAsleepTime: '00:30'
+    });
+    expect(earlyDipRes.curveType).toBe('early_dip');
+    expect(earlyDipRes.reason).toContain('反弹');
+
+    // 3. 验证历史记录一键重算分型能把旧误判的 hammock 纠正为 fragmented
+    const testDb = new QingJiDB(`test_reclassify_${Date.now()}_${Math.random()}`);
+    await ensureDatabaseInitialized(testDb);
+    await upsertSleepRecord(
+      {
+        date: '2026-12-30',
+        fallAsleepTime: '01:00',
+        wakeUpTime: '08:00',
+        totalSleepMinutes: 420,
+        deepPct: 21,
+        lightPct: 61,
+        remPct: 18,
+        awakeCount: 1,
+        minHr: 48,
+        maxHr: 69,
+        avgHr: 57.2,
+        first2hAvgHr: 53.0,
+        hrCurveType: 'hammock',
+        hrSeries: dec30Series,
+        source: 'huawei_img2'
+      },
+      testDb
+    );
+    const reclass = await reclassifyAllStoredSleepRecords(testDb);
+    expect(reclass.checked).toBe(1);
+    expect(reclass.updated).toBe(1);
+    const updatedRec = await testDb.sleepRecords.where('date').equals('2026-12-30').first();
+    expect(updatedRec?.hrCurveType).toBe('fragmented');
+    expect(updatedRec?.hrCurveReason).toBeTruthy();
   });
 
   it('computes objective sleep score, personal HR baseline, bedtime caffeine, and backup roundtrip', async () => {

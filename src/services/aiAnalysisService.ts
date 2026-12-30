@@ -1,4 +1,5 @@
 import type {
+  Account,
   AIConfig,
   Budget,
   Category,
@@ -7,13 +8,20 @@ import type {
   DrinkLog,
   FixedExpensePlan,
   GearItem,
+  MerchantAliasRule,
   SleepRecord,
   Transaction,
   WishlistItem
 } from '../types';
 import { formatMoney } from '../utils/money';
 import { formatMonthLabel, getMonthPrefix, getYearPrefix, shiftMonth } from '../utils/date';
-import { computeBudgetProgress, computePeriodSummary, getEffectiveExpenseCents } from './statsService';
+import {
+  computeBudgetProgress,
+  computeMerchantSummaries,
+  computePeriodSummary,
+  getEffectiveExpenseCents
+} from './statsService';
+import { MERCHANT_GROUP_META } from './merchantService';
 import { formatCategoryDisplayName } from './catalogService';
 import { getReimburseStage, isPendingReimbursement } from './reimburseService';
 import { computeFixedPlanSummary, CYCLE_LABELS } from './fixedPlanService';
@@ -41,6 +49,8 @@ export interface FinancialSnapshotInput {
   month: string;
   transactions: Transaction[];
   categories: Category[];
+  accounts?: Account[];
+  merchantAliasRules?: MerchantAliasRule[];
   budgets: Budget[];
   debts: Debt[];
   fixedPlans?: FixedExpensePlan[];
@@ -119,6 +129,7 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
     const curveDesc = [
       curveCounts.hammock ? `吊床型${curveCounts.hammock}晚` : '',
       curveCounts.downward_slope ? `缓降斜坡${curveCounts.downward_slope}晚` : '',
+      curveCounts.early_dip ? `早谷反弹${curveCounts.early_dip}晚` : '',
       curveCounts.elevated ? `高位平台${curveCounts.elevated}晚` : '',
       curveCounts.fragmented ? `锯齿波动${curveCounts.fragmented}晚` : ''
     ]
@@ -223,12 +234,38 @@ export function buildFinancialContextSummary(input: FinancialSnapshotInput): {
     .slice(0, 8)
     .map(([tag, st]) => `  - #${tag}: 净支出 ${formatMoney(st.expenseCents)} (${st.count}笔)`);
 
+  const merchantStats = computeMerchantSummaries(
+    periodTxs,
+    categories,
+    input.accounts ?? [],
+    input.merchantAliasRules
+  );
+  const merchantTopLines = merchantStats
+    .slice(0, 10)
+    .map(
+      (m) =>
+        `  - ${m.merchant}[${MERCHANT_GROUP_META[m.group].shortLabel}]: 净支出 ${formatMoney(m.netExpenseCents)} (${m.count}笔, 均单${formatMoney(m.avgCents)}, 占比${m.sharePercent}%)`
+    );
+  const canteenTotal = merchantStats.filter((m) => m.group === 'canteen').reduce((s, m) => s + m.netExpenseCents, 0);
+  const softwareTotal = merchantStats.filter((m) => m.group === 'software_game').reduce((s, m) => s + m.netExpenseCents, 0);
+  const merchantGroupSummary = [
+    canteenTotal > 0 ? `食堂合计 ${formatMoney(canteenTotal)}` : '',
+    softwareTotal > 0 ? `软件游戏合计 ${formatMoney(softwareTotal)}` : ''
+  ]
+    .filter(Boolean)
+    .join('；');
+
   const lines = [
     `【统计周期】${periodLabel}（上期 ${scope === 'month' ? formatMonthLabel(prevKey) : `${prevKey}年`}）`,
     `【核心收支】净支出 ${formatMoney(curSummary.netExpenseCents)}（上期 ${formatMoney(prevSummary.netExpenseCents)}）；净收入 ${formatMoney(curSummary.netIncomeCents)}；净结余 ${formatMoney(curSummary.balanceCents, { showSign: true })}`,
     `【支出大类分布】\n${parentBreakdown.length > 0 ? parentBreakdown.join('\n') : '  - 暂无支出'}`,
     `【收入大类分布】\n${incomeBreakdown.length > 0 ? incomeBreakdown.join('\n') : '  - 暂无收入'}`,
     `【大额支出 Top 12】\n${topExpenses.length > 0 ? topExpenses.join('\n') : '  - 暂无'}`,
+    ...(merchantTopLines.length > 0
+      ? [
+          `【高频商户 / 品牌 / 食堂 / 软件游戏 Top 10】${merchantGroupSummary ? `（${merchantGroupSummary}）` : ''}\n${merchantTopLines.join('\n')}`
+        ]
+      : []),
     ...(tagLines.length > 0 ? [`【专项事件 #标签 汇总（全周期）】\n${tagLines.join('\n')}`] : []),
     `【预算执行（当月）】\n${budgetLines.length > 0 ? budgetLines.join('\n') : '  - 尚未设置预算'}`,
     `【固定支出前置规划】共 ${fixedSummary.activeCount} 项，折合每月预留 ${formatMoney(fixedSummary.monthlyReserveCents)} / 全年 ${formatMoney(fixedSummary.yearlyTotalCents)}${fixedPlanLines.length > 0 ? `\n${fixedPlanLines.join('\n')}` : ''}`,

@@ -1,7 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
-import { CalendarDays, ChevronRight, Coffee, Download, Hash, Leaf, TrendingUp, X } from 'lucide-react';
-import type { Account, Category, LedgerEntry, Transaction } from '../../types';
+import { CalendarDays, ChevronRight, Coffee, Download, Hash, Leaf, Store, TrendingUp, X } from 'lucide-react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { getMerchantAliasRules } from '../../db/database';
+import type { Account, Category, LedgerEntry, MerchantGroup, Transaction } from '../../types';
 import {
+  computeMerchantSummaries,
   computeMonthlyCalendarStats,
   computeMultiMonthComparison,
   computeNetWorthTrend,
@@ -9,6 +12,7 @@ import {
   getEffectiveExpenseCents,
   getEffectiveIncomeCents
 } from '../../services/statsService';
+import { MERCHANT_GROUP_META, MERCHANT_GROUP_ORDER } from '../../services/merchantService';
 import { formatCategoryDisplayName, sortDailyTransactionsByCategory } from '../../services/catalogService';
 import { formatFriendlyDate } from '../../utils/date';
 import { centsToYuanString, formatMoney } from '../../utils/money';
@@ -322,6 +326,40 @@ export function StatsInsightsSection({
       ]
     };
   }, [section, trendTab, multiMonthCmp, netWorthTrend, isDark, hideAmounts, scholarMode]);
+
+  // 2.5 商户 / 品牌 / 食堂 / 软件游戏消费排行（随顶部 月报 / 年报 周期自动切换）
+  const merchantAliasRules = useLiveQuery(() => getMerchantAliasRules(), []) ?? [];
+  const [merchantGroupFilter, setMerchantGroupFilter] = useState<'all' | MerchantGroup>('all');
+  const [selectedMerchant, setSelectedMerchant] = useState<string | null>(null);
+  useModalBackHandler(Boolean(selectedMerchant), () => setSelectedMerchant(null), 'stats_merchant_drill');
+
+  const allPeriodMerchantStats = useMemo(
+    () => computeMerchantSummaries(periodTransactions, categories, accounts, merchantAliasRules),
+    [periodTransactions, categories, accounts, merchantAliasRules]
+  );
+
+  const filteredMerchantStats = useMemo(() => {
+    if (merchantGroupFilter === 'all') return allPeriodMerchantStats;
+    return allPeriodMerchantStats.filter((m) => m.group === merchantGroupFilter);
+  }, [allPeriodMerchantStats, merchantGroupFilter]);
+
+  const maxMerchantCents = useMemo(
+    () => filteredMerchantStats.reduce((m, s) => Math.max(m, s.netExpenseCents), 0),
+    [filteredMerchantStats]
+  );
+
+  const selectedMerchantStat = useMemo(
+    () => (selectedMerchant ? allPeriodMerchantStats.find((m) => m.merchant === selectedMerchant) ?? null : null),
+    [selectedMerchant, allPeriodMerchantStats]
+  );
+
+  const selectedMerchantTxs = useMemo(() => {
+    if (!selectedMerchantStat) return [];
+    const idSet = new Set(selectedMerchantStat.txIds);
+    return periodTransactions
+      .filter((tx) => idSet.has(tx.id))
+      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+  }, [selectedMerchantStat, periodTransactions]);
 
   // 3. 专项事件 #标签 汇总
   const [tagScope, setTagScope] = useState<'all' | 'period'>('all');
@@ -717,7 +755,7 @@ export function StatsInsightsSection({
                   <div className="flex items-center gap-1.5">
                     <span className="sci-panel-letter text-slate-900 dark:text-white">b</span>
                     <span className="text-[15px] font-extrabold text-slate-900 dark:text-white">
-                      {trendTab === 'cashflow' ? 'Table 3 · 纵向收支数据表' : 'Table 4 · 资产负债快照表'}
+                      {trendTab === 'cashflow' ? 'Table 4 · 纵向收支数据表' : 'Table 5 · 资产负债快照表'}
                     </span>
                   </div>
                   <div className="text-[10px] text-slate-400 font-mono mt-0.5">
@@ -828,9 +866,10 @@ export function StatsInsightsSection({
         </>
       )}
 
-      {/* ==================== 模块 2：专项事件 #标签 三线表汇总 + 科研消费换算尺 ==================== */}
+      {/* ==================== 模块 2：商户/品牌排行 + 专项事件 #标签 三线表 + 科研消费换算尺 ==================== */}
       {(section === 'all' || section === 'tags') && (
       <>
+      {/* Table 2 · 商户 / 品牌 / 小店 / 食堂 / 软件游戏消费排行 */}
       <div className="surface-card rounded-[22px] p-4 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -838,9 +877,131 @@ export function StatsInsightsSection({
               {scholarMode ? (
                 <span className="sci-panel-letter text-slate-900 dark:text-white">c</span>
               ) : (
+                <Store className="w-4 h-4 text-emerald-500" />
+              )}
+              {scholarMode ? 'Table 2 · 商户 / 品牌消费排行' : '商户 / 品牌消费排行'}
+            </div>
+            {scholarMode && (
+              <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                {scope === 'month' ? 'Monthly' : 'Annual'} Merchant & Brand Attribution (n = {filteredMerchantStats.length}) · Tap row for details
+              </div>
+            )}
+          </div>
+          <span className="text-[10px] font-mono text-slate-400 shrink-0 pt-1">
+            {scope === 'month' ? '月报' : '年报'}
+          </span>
+        </div>
+
+        {/* 分组筛选胶囊：全部 / 食堂 / 餐饮小店 / 品牌 / 软件游戏 / 其他 */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <button
+            type="button"
+            onClick={() => setMerchantGroupFilter('all')}
+            className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+              merchantGroupFilter === 'all'
+                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            全部 ({allPeriodMerchantStats.length})
+          </button>
+          {MERCHANT_GROUP_ORDER.map((grp) => {
+            const cnt = allPeriodMerchantStats.filter((m) => m.group === grp).length;
+            if (cnt === 0 && merchantGroupFilter !== grp) return null;
+            const active = merchantGroupFilter === grp;
+            return (
+              <button
+                key={grp}
+                type="button"
+                onClick={() => setMerchantGroupFilter(grp)}
+                className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                  active
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {MERCHANT_GROUP_META[grp].shortLabel} ({cnt})
+              </button>
+            );
+          })}
+        </div>
+
+        {filteredMerchantStats.length === 0 ? (
+          <div className="text-xs text-slate-400 py-5 text-center leading-relaxed">
+            本周期暂无匹配的商户消费记录。记账时选填「商户/品牌」或导入微信/支付宝账单后，将自动聚合食堂、餐饮小店、品牌与软件游戏开销。
+          </div>
+        ) : (
+          <table className="sci-table text-xs">
+            <thead>
+              <tr className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">
+                <th className="py-2 text-left font-bold">Merchant</th>
+                <th className="py-2 px-1 text-center font-bold w-8">n</th>
+                <th className="py-2 px-1 text-right font-bold">Avg</th>
+                <th className="py-2 pl-1.5 text-right font-bold">Net Exp.</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {filteredMerchantStats.slice(0, 15).map((item) => {
+                const meta = MERCHANT_GROUP_META[item.group];
+                const barPct =
+                  maxMerchantCents > 0
+                    ? Math.max(6, Math.round((item.netExpenseCents / maxMerchantCents) * 100))
+                    : 0;
+                return (
+                  <tr
+                    key={item.merchant}
+                    onClick={() => setSelectedMerchant(item.merchant)}
+                    className="cursor-pointer active:bg-slate-50 dark:active:bg-slate-800/60"
+                  >
+                    <td className="py-2.5 pr-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-[1px] shrink-0"
+                          style={{ backgroundColor: meta.color }}
+                        />
+                        <span className="font-bold text-slate-900 dark:text-white truncate">
+                          {item.merchant}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-0.5 flex items-center gap-1.5">
+                        <span className={`px-1.5 py-0 rounded text-[9px] font-semibold ${meta.pillClass}`}>
+                          {meta.shortLabel}
+                        </span>
+                        <span className="font-mono">{item.sharePercent.toFixed(1)}%</span>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-1 text-center text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      {item.count}
+                    </td>
+                    <td className="py-2.5 px-1 text-right text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {maskAmount(formatMoney(item.avgCents, { compact: true }), hideAmounts)}
+                    </td>
+                    <td className="py-2.5 pl-1.5 text-right">
+                      <div className="font-bold text-slate-900 dark:text-white whitespace-nowrap tabular-nums">
+                        {maskAmount(formatMoney(item.netExpenseCents), hideAmounts)}
+                      </div>
+                      <div className="w-16 ml-auto h-[3.5px] bg-slate-100 dark:bg-slate-800 rounded-[1px] overflow-hidden mt-1">
+                        <div className="h-full" style={{ width: `${barPct}%`, backgroundColor: meta.color }} />
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <div className="surface-card rounded-[22px] p-4 space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              {scholarMode ? (
+                <span className="sci-panel-letter text-slate-900 dark:text-white">d</span>
+              ) : (
                 <Hash className="w-4 h-4 text-slate-500" />
               )}
-              {scholarMode ? 'Table 2 · 专项事件标签汇总' : '专项事件标签汇总'}
+              {scholarMode ? 'Table 3 · 专项事件标签汇总' : '专项事件标签汇总'}
             </div>
             {scholarMode && (
               <div className="text-[10px] text-slate-400 font-mono mt-0.5">
@@ -974,7 +1135,7 @@ export function StatsInsightsSection({
         <div className="surface-card rounded-[22px] p-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="text-[15px] font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <span className="sci-panel-letter text-slate-900 dark:text-white">d</span>
+              <span className="sci-panel-letter text-slate-900 dark:text-white">e</span>
               <Coffee className="w-4 h-4 text-[#00A087]" />
               科研人消费换算尺
             </div>
@@ -1074,7 +1235,14 @@ export function StatsInsightsSection({
                                 : 'text-blue-500'
                           }`}
                         >
-                          {isExp ? `-${formatMoney(tx.amountCents)}` : isInc ? `+${formatMoney(tx.amountCents)}` : formatMoney(tx.amountCents)}
+                          {maskAmount(
+                            isExp
+                              ? `-${formatMoney(tx.amountCents)}`
+                              : isInc
+                                ? `+${formatMoney(tx.amountCents)}`
+                                : formatMoney(tx.amountCents),
+                            hideAmounts
+                          )}
                         </span>
                         <ChevronRight className="w-4 h-4 text-slate-300" />
                       </div>
@@ -1141,7 +1309,75 @@ export function StatsInsightsSection({
                               : 'text-slate-900 dark:text-white'
                         }`}
                       >
-                        {effInc > 0 ? `+${formatMoney(effInc)}` : formatMoney(effExp)}
+                        {maskAmount(
+                          effInc > 0 ? `+${formatMoney(effInc)}` : formatMoney(effExp),
+                          hideAmounts
+                        )}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-300" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- 商户 / 品牌 详细账单抽屉 ---------- */}
+      {selectedMerchant && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center pt-12">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl p-5 safe-pb max-h-[82dvh] flex flex-col shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="min-w-0">
+                <div className="text-base font-extrabold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                  <Store className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span className="truncate">{selectedMerchant} · 消费明细</span>
+                </div>
+                {selectedMerchantStat && (
+                  <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                    共 {selectedMerchantStat.count} 笔 · 净支出{' '}
+                    {maskAmount(formatMoney(selectedMerchantStat.netExpenseCents), hideAmounts)} · 均单{' '}
+                    {maskAmount(formatMoney(selectedMerchantStat.avgCents), hideAmounts)}
+                  </div>
+                )}
+              </div>
+              <button type="button" onClick={() => setSelectedMerchant(null)} className="p-1.5 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 mt-1">
+              {selectedMerchantTxs.map((tx) => {
+                const catName = formatCategoryDisplayName(tx.categoryId, catMap);
+                const accName = tx.accountId ? (accMap.get(tx.accountId)?.name ?? '账户') : '未联动';
+                const effExp = getEffectiveExpenseCents(tx);
+                return (
+                  <button
+                    key={tx.id}
+                    type="button"
+                    onClick={() => handleTxClick(tx)}
+                    className="w-full py-3 flex items-center justify-between gap-2 text-left active:bg-slate-50 dark:active:bg-slate-800/60"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {tx.note || selectedMerchant}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {tx.date} · {catName} · {accName}
+                        {tx.type === 'refund' ? ' · 退款冲减' : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        className={`text-sm font-bold tabular-nums ${
+                          effExp < 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {maskAmount(
+                          effExp < 0 ? `+${formatMoney(Math.abs(effExp))}` : `-${formatMoney(effExp)}`,
+                          hideAmounts
+                        )}
                       </span>
                       <ChevronRight className="w-4 h-4 text-slate-300" />
                     </div>

@@ -5,6 +5,7 @@ import { MAX_AMOUNT_CENTS } from '../utils/money';
 import { createConsumable } from './consumableService';
 import { createGearItem } from './gearService';
 import { createTransaction, generateId } from './ledgerService';
+import { normalizeMerchantName } from './merchantService';
 
 export const COOLING_DAY_PRESETS = [3, 7, 14, 30] as const;
 
@@ -316,6 +317,7 @@ export async function purchaseWishlistItem(
         categoryId: opts.expenseCategoryId || 'cat_s_shop_online',
         accountId: opts.accountId,
         date: purchaseDate,
+        merchant: normalizeMerchantName(existing.name),
         note: existing.name,
         source: 'manual'
       },

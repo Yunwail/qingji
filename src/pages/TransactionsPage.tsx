@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
-import { ArrowUpDown, ChevronLeft, ChevronRight, Hash, Receipt, Search, Settings, Sparkles, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowUpDown, ChevronLeft, ChevronRight, Hash, Receipt, Search, Settings, Sparkles, SlidersHorizontal, Store, X } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/database';
+import { db, getMerchantAliasRules } from '../db/database';
 import type { Transaction } from '../types';
-import { computeBudgetProgress, computePeriodSummary, computeTagSummaries } from '../services/statsService';
+import { computeBudgetProgress, computeMerchantSummaries, computePeriodSummary, computeTagSummaries } from '../services/statsService';
+import { inferMerchantFromTransaction } from '../services/merchantService';
 import { formatCategoryDisplayName, sortDailyTransactionsByCategory } from '../services/catalogService';
 import { isPendingReimbursement } from '../services/reimburseService';
 import {
@@ -51,10 +52,12 @@ export function TransactionsPage({
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
+  const merchantAliasRules = useLiveQuery(() => getMerchantAliasRules(), []) ?? [];
 
   const [keyword, setKeyword] = useState('');
   const [searchAllMonths, setSearchAllMonths] = useState(false);
   const [filterTag, setFilterTag] = useState('');
+  const [filterMerchant, setFilterMerchant] = useState('');
   const [filterAccountId, setFilterAccountId] = useState('');
   const [filterType, setFilterType] = useState('');
   const [hideAdjustments, setHideAdjustments] = useState(false);
@@ -66,6 +69,14 @@ export function TransactionsPage({
   const activeTagStat = useMemo(
     () => (filterTag ? allTagSummaries.find((s) => s.tag === filterTag) ?? null : null),
     [filterTag, allTagSummaries]
+  );
+  const allMerchantSummaries = useMemo(
+    () => computeMerchantSummaries(transactions, categories, accounts, merchantAliasRules),
+    [transactions, categories, accounts, merchantAliasRules]
+  );
+  const activeMerchantStat = useMemo(
+    () => (filterMerchant ? allMerchantSummaries.find((m) => m.merchant === filterMerchant) ?? null : null),
+    [filterMerchant, allMerchantSummaries]
   );
 
   const pendingReimburseStats = useMemo(() => {
@@ -137,11 +148,15 @@ export function TransactionsPage({
   const filteredTxs = useMemo(() => {
     const rawKw = keyword.trim().toLowerCase();
     const kw = rawKw.startsWith('#') ? rawKw.slice(1) : rawKw;
-    // 选中专项 #标签 时默认跨月展示该事件完整账单
-    const basePool = filterTag || (kw && searchAllMonths) ? transactions : monthTxs;
+    // 选中专项 #标签 或商户筛选时默认跨月展示完整账单
+    const basePool = filterTag || filterMerchant || (kw && searchAllMonths) ? transactions : monthTxs;
     const list = basePool.filter((tx) => {
       if (filterTag && !(tx.tags ?? []).includes(filterTag)) {
         return false;
+      }
+      if (filterMerchant) {
+        const resolved = inferMerchantFromTransaction(tx, categories, accounts, merchantAliasRules);
+        if (resolved !== filterMerchant) return false;
       }
       if (filterAccountId && tx.accountId !== filterAccountId && tx.toAccountId !== filterAccountId) {
         return false;
@@ -156,7 +171,8 @@ export function TransactionsPage({
         const catName = formatCategoryDisplayName(tx.categoryId, catMap);
         const accName = tx.accountId ? (accMap.get(tx.accountId)?.name ?? '') : '';
         const tagText = (tx.tags ?? []).join(' ');
-        const text = `${tx.note} ${catName} ${accName} ${tagText} ${tx.date}`.toLowerCase();
+        const merchantText = tx.merchant ?? '';
+        const text = `${tx.note} ${merchantText} ${catName} ${accName} ${tagText} ${tx.date}`.toLowerCase();
         if (!text.includes(kw)) return false;
       }
       return true;
@@ -475,7 +491,7 @@ export function TransactionsPage({
             type="text"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
-            placeholder="搜索备注、分类、账户或 #标签（如：火锅、#旅行）..."
+            placeholder="搜索备注、商户、分类、账户或 #标签（如：瑞幸、食堂、#旅行）..."
             className="flex-1 min-w-0 bg-transparent text-xs outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
           />
           {keyword && (
@@ -490,7 +506,7 @@ export function TransactionsPage({
           )}
         </div>
 
-        {keyword.trim() && !filterTag && (
+        {keyword.trim() && !filterTag && !filterMerchant && (
           <div className="flex items-center justify-between px-1 text-[11px]">
             <span className="text-slate-500">
               在{searchAllMonths ? '全部月份' : formatMonthLabel(month)}中找到{' '}
@@ -555,6 +571,29 @@ export function TransactionsPage({
               type="button"
               onClick={() => setFilterTag('')}
               className="shrink-0 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-300 text-[11px] font-bold border border-indigo-200 dark:border-indigo-800"
+            >
+              退出筛选
+            </button>
+          </div>
+        )}
+
+        {/* 选中某商户时的跨月汇总卡 */}
+        {activeMerchantStat && (
+          <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-emerald-900 dark:text-emerald-100 flex items-center gap-1.5">
+                <Store className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span className="truncate">{activeMerchantStat.merchant} 消费汇总（全周期 {activeMerchantStat.count} 笔）</span>
+              </div>
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
+                净支出 <strong>{maskAmount(formatMoney(activeMerchantStat.netExpenseCents), hideAmounts)}</strong>
+                {' · '}均单 <strong>{maskAmount(formatMoney(activeMerchantStat.avgCents), hideAmounts)}</strong>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFilterMerchant('')}
+              className="shrink-0 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-300 text-[11px] font-bold border border-emerald-200 dark:border-emerald-800"
             >
               退出筛选
             </button>
@@ -641,6 +680,20 @@ export function TransactionsPage({
                     </div>
                     <div className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1 flex-wrap">
                       <span>{tx.date} · {meta.subtitle}</span>
+                      {tx.merchant && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setFilterMerchant((prev) => (prev === tx.merchant ? '' : tx.merchant!));
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold"
+                        >
+                          <Store className="w-2.5 h-2.5" />
+                          {tx.merchant}
+                        </span>
+                      )}
                       {(tx.tags ?? []).map((t) => (
                         <span
                           key={t}
@@ -723,6 +776,20 @@ export function TransactionsPage({
                                   {meta.subtitle}
                                   {tx.time ? ` · ${tx.time}` : ''}
                                 </span>
+                                {tx.merchant && (
+                                  <span
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setFilterMerchant((prev) => (prev === tx.merchant ? '' : tx.merchant!));
+                                    }}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold"
+                                  >
+                                    <Store className="w-2.5 h-2.5" />
+                                    {tx.merchant}
+                                  </span>
+                                )}
                                 {(tx.tags ?? []).map((t) => (
                                   <span
                                     key={t}

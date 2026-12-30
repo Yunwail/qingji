@@ -276,7 +276,7 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
           continue;
         }
 
-        // 普通交易（支出 / 收入 / 退款 / 转账），同步写入 tags 与待报销进度
+        // 普通交易（支出 / 收入 / 退款 / 转账），同步写入 merchant、tags 与待报销进度
         const createdTx = await createTransaction({
           type: d.kind,
           amountCents: d.amountCents,
@@ -285,6 +285,7 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
           toAccountId: d.kind === 'transfer' ? d.toAccountId : null,
           date: d.date,
           time: d.time,
+          merchant: d.kind === 'expense' || d.kind === 'refund' ? d.merchant : undefined,
           note: d.note,
           tags: d.tags,
           reimburseStage: d.categoryId === REIMBURSE_CATEGORY_ID ? (d.reimburseStage ?? 'unbilled') : undefined,
@@ -739,6 +740,19 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
                       }`}
                     />
                   </div>
+
+                  {(d.kind === 'expense' || d.kind === 'refund') && (
+                    <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+                      <span className="text-[11px] font-semibold text-slate-400 shrink-0">商户/品牌</span>
+                      <input
+                        type="text"
+                        value={d.merchant ?? ''}
+                        onChange={(e) => updateDraft(d.id, { merchant: e.target.value || undefined })}
+                        placeholder="选填：如 食堂 / 瑞幸 / Steam"
+                        className="flex-1 min-w-0 bg-transparent text-xs text-slate-800 dark:text-slate-100 outline-none placeholder:text-slate-400"
+                      />
+                    </div>
+                  )}
 
                   {/* 待报销三段进度联动 */}
                   {isReimburse && (

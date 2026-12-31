@@ -20,11 +20,14 @@ import {
   deleteDrinkResistLog,
   DRINK_PRESETS,
   getNextBedtimeTimestamp,
+  inferFullSugarBaseG,
   resolveCaffeineSettings,
   resolveDrinkHealthInfo,
   saveCustomDrinkPreset,
-  simulateAdditionalDrink
+  simulateAdditionalDrink,
+  updateDrinkLog
 } from './drinkService';
+import { MAX_AMOUNT_CENTS } from '../utils/money';
 import { createConsumable, logConsumableUsage, undoLastConsumableUsage } from './consumableService';
 import { exportBackupJson, restoreBackupJson } from './importExportService';
 
@@ -360,5 +363,135 @@ describe('drinkService 饮料摄入与咖啡因药代动力学引擎', () => {
     // 7. 删除克制记录可正常撤销
     await deleteDrinkResistLog(resist.id, freshDb);
     expect(await getDrinkResistLogs(freshDb)).toHaveLength(0);
+  });
+
+  it('inferFullSugarBaseG 修正非全糖预设甜度基准，入参校验拦截非法日期/时间/金额/账户，且 deleteDrinkLog 回滚消耗品库存', async () => {
+    // 1. 霸王茶姬伯牙绝弦（默认 low / 18g）反推全糖基准约 51g，切全糖显著升糖、切三分糖不被二次打折
+    const boya = DRINK_PRESETS.find((p) => p.id === 'preset_chagee_boya_m')!;
+    const boyaHealth = resolveDrinkHealthInfo(boya);
+    const fullBase = inferFullSugarBaseG(boyaHealth.sugarG, boyaHealth.sugarLevel);
+    expect(fullBase).toBe(51); // Math.round(18 / 0.35)
+
+    const fullBoya = applySugarLevelAdjustment(fullBase, boyaHealth.healthTier, 'full', boya.category);
+    expect(fullBoya.sugarG).toBe(51);
+    expect(fullBoya.healthTier).toBe('unhealthy');
+
+    const lowBoya = applySugarLevelAdjustment(fullBase, boyaHealth.healthTier, 'low', boya.category);
+    expect(lowBoya.sugarG).toBe(18);
+    expect(lowBoya.healthTier).toBe('moderate');
+
+    // 2. createDrinkLog / updateDrinkLog 入参校验与无品牌不污染商户名
+    await expect(
+      createDrinkLog(
+        {
+          name: '测试饮品',
+          category: 'coffee',
+          date: '2026-02-31',
+          time: '10:00',
+          caffeineMg: 100,
+          volumeMl: 300
+        },
+        testDb
+      )
+    ).rejects.toThrow('日期格式无效');
+
+    await expect(
+      createDrinkLog(
+        {
+          name: '测试饮品',
+          category: 'coffee',
+          date: '2026-12-30',
+          time: '25:99',
+          caffeineMg: 100,
+          volumeMl: 300
+        },
+        testDb
+      )
+    ).rejects.toThrow('时间格式无效');
+
+    await expect(
+      createDrinkLog(
+        {
+          name: '测试饮品',
+          category: 'coffee',
+          date: '2026-12-30',
+          time: '10:00',
+          caffeineMg: 100,
+          volumeMl: 300,
+          priceCents: MAX_AMOUNT_CENTS + 1
+        },
+        testDb
+      )
+    ).rejects.toThrow('金额数值无效或超出安全范围');
+
+    await expect(
+      createDrinkLog(
+        {
+          name: '测试饮品',
+          category: 'coffee',
+          date: '2026-12-30',
+          time: '10:00',
+          caffeineMg: 100,
+          volumeMl: 300,
+          priceCents: 1500,
+          syncToLedger: true,
+          accountId: 'acc_not_exist'
+        },
+        testDb
+      )
+    ).rejects.toThrow('活跃扣款账户');
+
+    // 无品牌自定义饮品同步记账时，不得把饮品全名写入 tx.merchant
+    const unbranded = await createDrinkLog(
+      {
+        name: '自制冰滴耶加雪菲',
+        category: 'coffee',
+        date: '2026-12-30',
+        time: '11:00',
+        caffeineMg: 120,
+        volumeMl: 300,
+        priceCents: 1200,
+        syncToLedger: true,
+        accountId: 'acc_wechat'
+      },
+      testDb
+    );
+    const linkedTx = await testDb.transactions.get(unbranded.linkedTransactionId!);
+    expect(linkedTx?.merchant).toBeUndefined();
+
+    await expect(updateDrinkLog(unbranded.id, { time: '99:00' }, testDb)).rejects.toThrow('时间格式无效');
+
+    // 3. 从饮品侧直接删除消耗品同步生成的 DrinkLog，应原子回滚消耗品 usedCount / usageLogs / remainingPercent
+    const cons = await createConsumable(
+      {
+        name: '隅田川浓缩液',
+        categoryLabel: '食品饮品',
+        totalAmountCents: 4000,
+        trackingMode: 'usage',
+        startImmediately: true,
+        purchaseDate: '2026-12-20',
+        totalUnits: 10,
+        caffeineSync: {
+          enabled: true,
+          caffeineMgPerUse: 85,
+          volumeMlPerUse: 250,
+          drinkCategory: 'coffee'
+        }
+      },
+      testDb
+    );
+    await logConsumableUsage(cons.id, { date: '2026-12-30', time: '09:00', count: 2 }, testDb);
+    const afterUse = (await testDb.consumables.get(cons.id))!;
+    expect(afterUse.usedCount).toBe(2);
+    expect(afterUse.remainingPercent).toBe(80);
+    const syncedDrinkId = afterUse.usageLogs[0].linkedDrinkLogId!;
+    expect(syncedDrinkId).toBeTruthy();
+
+    await deleteDrinkLog(syncedDrinkId, testDb);
+    expect(await testDb.drinkLogs.get(syncedDrinkId)).toBeUndefined();
+    const afterRollback = (await testDb.consumables.get(cons.id))!;
+    expect(afterRollback.usedCount).toBe(0);
+    expect(afterRollback.usageLogs).toHaveLength(0);
+    expect(afterRollback.remainingPercent).toBe(100);
   });
 });

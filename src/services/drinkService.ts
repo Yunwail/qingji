@@ -20,10 +20,14 @@ import {
   daysBetween,
   getLocalDateString,
   getLocalTimeString,
+  isValidDateString,
   parseLocalDateParts
 } from '../utils/date';
+import { MAX_AMOUNT_CENTS } from '../utils/money';
 import { createTransaction, generateId } from './ledgerService';
 import { normalizeMerchantName } from './merchantService';
+
+const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export const DRINK_HEALTH_TIER_ORDER: DrinkHealthTier[] = ['clean', 'moderate', 'unhealthy'];
 
@@ -887,6 +891,20 @@ export function resolveDrinkHealthInfo(
 }
 
 /**
+ * 根据已知糖分与对应甜度档位，反推「全糖（100%）」基准游离糖克数。
+ * 避免默认非全糖预设（如霸王茶姬默认 low/18g）切「全糖」不增糖、或切「三分糖」被二次打折。
+ */
+export function inferFullSugarBaseG(sugarG: number, sugarLevel?: DrinkSugarLevel): number {
+  const safeSugar = Number.isFinite(sugarG) ? Math.max(0, sugarG) : 0;
+  if (safeSugar <= 0) return 0;
+  const ratio = sugarLevel ? DRINK_SUGAR_LEVEL_META[sugarLevel]?.ratio ?? 1 : 1;
+  if (ratio > 0) {
+    return Math.round(safeSugar / ratio);
+  }
+  return Math.round(safeSugar);
+}
+
+/**
  * 切换现制饮品糖度（无糖 / 三分糖 / 半糖 / 全糖）时，联动换算游离糖（g）与红/黄/绿健康分级。
  * 对 0g 基准饮品（如黑咖啡）主动加糖时，使用标准糖浆参考克数（8g/16g/26g），避免算出「全糖 0g」。
  */
@@ -1712,29 +1730,18 @@ export async function createDrinkLog(
   const now = Date.now();
   const date = input.date || getLocalDateString(new Date(now));
   const time = input.time || getLocalTimeString(new Date(now));
-  const consumedAt = buildConsumedTimestamp(date, time);
-  const priceCents = Math.max(0, Math.round(input.priceCents ?? 0));
-
-  let linkedTransactionId = input.linkedTransactionId;
-  if (!linkedTransactionId && input.syncToLedger && priceCents > 0) {
-    const accounts = await targetDb.accounts.orderBy('sortOrder').toArray();
-    const targetAccId =
-      input.accountId || accounts.find((a) => !a.isArchived)?.id || 'acc_wechat';
-    const tx = await createTransaction(
-      {
-        type: 'expense',
-        amountCents: priceCents,
-        categoryId: 'cat_s_fun_drink',
-        accountId: targetAccId,
-        date,
-        time,
-        merchant: normalizeMerchantName(input.brand || name),
-        note: input.note?.trim() ? `${name} · ${input.note.trim()}` : name
-      },
-      targetDb
-    );
-    linkedTransactionId = tx.id;
+  if (!isValidDateString(date)) {
+    throw new Error('日期格式无效');
   }
+  if (!TIME_HHMM_RE.test(time)) {
+    throw new Error('时间格式无效');
+  }
+  const rawPrice = input.priceCents ?? 0;
+  if (!Number.isFinite(rawPrice) || rawPrice < 0 || Math.round(rawPrice) > MAX_AMOUNT_CENTS) {
+    throw new Error('金额数值无效或超出安全范围');
+  }
+  const consumedAt = buildConsumedTimestamp(date, time);
+  const priceCents = Math.max(0, Math.round(rawPrice));
 
   const resolvedHealth = resolveDrinkHealthInfo({
     name,
@@ -1745,29 +1752,68 @@ export async function createDrinkLog(
     sugarLevel: input.sugarLevel
   });
 
-  const record: DrinkLog = {
-    id: generateId('drk'),
-    name,
-    brand: input.brand?.trim() || undefined,
-    category: input.category,
-    date,
-    time,
-    consumedAt,
-    caffeineMg: Math.max(0, Math.round(input.caffeineMg)),
-    volumeMl: Math.max(0, Math.round(input.volumeMl)),
-    priceCents,
-    healthTier: resolvedHealth.healthTier,
-    sugarG: resolvedHealth.sugarG,
-    sugarLevel: resolvedHealth.sugarLevel,
-    linkedTransactionId,
-    linkedConsumableId: input.linkedConsumableId,
-    note: input.note?.trim() ?? '',
-    createdAt: now,
-    updatedAt: now
+  const needsLedgerTx = !input.linkedTransactionId && Boolean(input.syncToLedger) && priceCents > 0;
+
+  const runCreate = async (): Promise<DrinkLog> => {
+    let linkedTransactionId = input.linkedTransactionId;
+    if (needsLedgerTx) {
+      const accounts = await targetDb.accounts.orderBy('sortOrder').toArray();
+      const activeAccounts = accounts.filter((a) => !a.isArchived);
+      const targetAcc = input.accountId
+        ? activeAccounts.find((a) => a.id === input.accountId)
+        : activeAccounts[0];
+      if (!targetAcc) {
+        throw new Error('请选择有效的活跃扣款账户');
+      }
+      const tx = await createTransaction(
+        {
+          type: 'expense',
+          amountCents: priceCents,
+          categoryId: 'cat_s_fun_drink',
+          accountId: targetAcc.id,
+          date,
+          time,
+          merchant: input.brand?.trim() ? normalizeMerchantName(input.brand) : undefined,
+          note: input.note?.trim() ? `${name} · ${input.note.trim()}` : name
+        },
+        targetDb
+      );
+      linkedTransactionId = tx.id;
+    }
+
+    const record: DrinkLog = {
+      id: generateId('drk'),
+      name,
+      brand: input.brand?.trim() || undefined,
+      category: input.category,
+      date,
+      time,
+      consumedAt,
+      caffeineMg: Math.max(0, Math.round(input.caffeineMg)),
+      volumeMl: Math.max(0, Math.round(input.volumeMl)),
+      priceCents,
+      healthTier: resolvedHealth.healthTier,
+      sugarG: resolvedHealth.sugarG,
+      sugarLevel: resolvedHealth.sugarLevel,
+      linkedTransactionId,
+      linkedConsumableId: input.linkedConsumableId,
+      note: input.note?.trim() ?? '',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    await targetDb.drinkLogs.add(record);
+    return record;
   };
 
-  await targetDb.drinkLogs.add(record);
-  return record;
+  if (needsLedgerTx) {
+    return targetDb.transaction(
+      'rw',
+      [targetDb.accounts, targetDb.categories, targetDb.transactions, targetDb.ledgerEntries, targetDb.drinkLogs],
+      runCreate
+    );
+  }
+  return runCreate();
 }
 
 export interface UpdateDrinkLogInput {
@@ -1796,6 +1842,17 @@ export async function updateDrinkLog(
   }
   const date = patch.date ?? existing.date;
   const time = patch.time ?? existing.time;
+  if (!isValidDateString(date)) {
+    throw new Error('日期格式无效');
+  }
+  if (!TIME_HHMM_RE.test(time)) {
+    throw new Error('时间格式无效');
+  }
+  if (patch.priceCents !== undefined) {
+    if (!Number.isFinite(patch.priceCents) || patch.priceCents < 0 || Math.round(patch.priceCents) > MAX_AMOUNT_CENTS) {
+      throw new Error('金额数值无效或超出安全范围');
+    }
+  }
   const updated: DrinkLog = {
     ...existing,
     name: patch.name !== undefined ? patch.name.trim() || existing.name : existing.name,
@@ -1817,8 +1874,43 @@ export async function updateDrinkLog(
   return updated;
 }
 
-export async function deleteDrinkLog(id: string, targetDb: QingJiDB = db): Promise<void> {
-  await targetDb.drinkLogs.delete(id);
+export async function deleteDrinkLog(
+  id: string,
+  targetDb: QingJiDB = db,
+  options?: { rollbackConsumable?: boolean }
+): Promise<void> {
+  const shouldRollback = options?.rollbackConsumable !== false;
+  await targetDb.transaction('rw', [targetDb.drinkLogs, targetDb.consumables], async () => {
+    const log = await targetDb.drinkLogs.get(id);
+    await targetDb.drinkLogs.delete(id);
+
+    if (shouldRollback && log?.linkedConsumableId) {
+      const cons = await targetDb.consumables.get(log.linkedConsumableId);
+      if (cons && cons.usageLogs.length > 0) {
+        const matched =
+          cons.usageLogs.find((u) => u.linkedDrinkLogId === log.id) ??
+          cons.usageLogs.find((u) => u.date === log.date && (!u.time || u.time === log.time)) ??
+          cons.usageLogs.find((u) => u.date === log.date);
+        if (matched) {
+          const nextLogs = cons.usageLogs.filter((u) => u.id !== matched.id);
+          const nextCount = Math.max(0, cons.usedCount - matched.count);
+          const nextRemainingPercent =
+            cons.status === 'finished'
+              ? 0
+              : cons.totalUnits && cons.totalUnits > 0
+                ? Math.max(0, Math.min(100, Math.round(((cons.totalUnits - nextCount) / cons.totalUnits) * 100)))
+                : cons.remainingPercent;
+          await targetDb.consumables.put({
+            ...cons,
+            usedCount: nextCount,
+            remainingPercent: nextRemainingPercent,
+            usageLogs: nextLogs,
+            updatedAt: Date.now()
+          });
+        }
+      }
+    }
+  });
 }
 
 // ==================== 用户自定义饮品预设库 CRUD ====================

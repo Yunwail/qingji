@@ -495,7 +495,7 @@ export async function deleteConsumableUsageLog(
     if (!target) return existing;
 
     if (target.linkedDrinkLogId) {
-      await deleteDrinkLog(target.linkedDrinkLogId, targetDb);
+      await deleteDrinkLog(target.linkedDrinkLogId, targetDb, { rollbackConsumable: false });
     }
 
     const nextLogs = existing.usageLogs.filter((l) => l.id !== logId);
@@ -612,7 +612,7 @@ export async function deleteConsumable(id: string, targetDb: QingJiDB = db): Pro
     if (existing) {
       for (const log of existing.usageLogs) {
         if (log.linkedDrinkLogId) {
-          await deleteDrinkLog(log.linkedDrinkLogId, targetDb);
+          await deleteDrinkLog(log.linkedDrinkLogId, targetDb, { rollbackConsumable: false });
         }
       }
     }

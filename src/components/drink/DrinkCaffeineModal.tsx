@@ -39,6 +39,7 @@ import {
   DRINK_SUGAR_LEVEL_ORDER,
   formatClockWithDayHint,
   getFrequentQuickPresets,
+  inferFullSugarBaseG,
   resolveCaffeineSettings,
   resolveDrinkHealthInfo,
   saveCustomDrinkPreset,
@@ -47,7 +48,7 @@ import {
   updateDrinkLog,
   type DrinkPreset
 } from '../../services/drinkService';
-import { logConsumableUsage } from '../../services/consumableService';
+import { finishConsumable, logConsumableUsage } from '../../services/consumableService';
 import { getLocalDateString, getLocalTimeString } from '../../utils/date';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { maskAmount } from '../common/PrivacyEyeButton';
@@ -150,6 +151,8 @@ export function DrinkCaffeineModal({
   const [formAccountId, setFormAccountId] = useState('');
   const [formNote, setFormNote] = useState('');
   const [saving, setSaving] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const formInitialSnapRef = useRef('');
 
   // 打开时若从首页点「+1杯」，直接弹出快捷饮品库
   useEffect(() => {
@@ -548,37 +551,59 @@ export function DrinkCaffeineModal({
   const openFromPreset = (preset: DrinkPreset) => {
     const now = new Date();
     const health = resolveDrinkHealthInfo(preset);
+    const nextDate = getLocalDateString(now);
+    const nextTime = getLocalTimeString(now);
+    const nextPrice = preset.defaultPriceCents > 0 ? centsToYuanString(preset.defaultPriceCents) : '';
+    const nextCaffeine = String(preset.caffeineMg);
+    const nextVol = String(preset.volumeMl);
+    const nextSugar = String(health.sugarG);
     setEditingLog(null);
     setFormIsCustomMode(false);
     setFormName(preset.name);
     setFormBrand(preset.brand ?? '');
     setFormCategory(preset.category);
-    setFormDate(getLocalDateString(now));
-    setFormTime(getLocalTimeString(now));
-    setFormCaffeineMg(String(preset.caffeineMg));
-    setFormVolumeMl(String(preset.volumeMl));
-    setFormPriceYuan(preset.defaultPriceCents > 0 ? centsToYuanString(preset.defaultPriceCents) : '');
+    setFormDate(nextDate);
+    setFormTime(nextTime);
+    setFormCaffeineMg(nextCaffeine);
+    setFormVolumeMl(nextVol);
+    setFormPriceYuan(nextPrice);
     setFormHealthTier(health.healthTier);
-    setFormSugarG(String(health.sugarG));
+    setFormSugarG(nextSugar);
     setFormSugarLevel(health.sugarLevel);
-    setFormBaseSugarG(health.sugarG);
+    setFormBaseSugarG(inferFullSugarBaseG(health.sugarG, health.sugarLevel));
     setFormBaseTier(health.healthTier);
     setFormSyncLedger(preset.defaultPriceCents > 0);
     setFormSaveAsCustom(false);
-    setFormAccountId(activeAccounts[0]?.id ?? 'acc_wechat');
+    setFormAccountId(activeAccounts[0]?.id ?? '');
     setFormNote('');
+    formInitialSnapRef.current = JSON.stringify([
+      preset.name,
+      preset.brand ?? '',
+      preset.category,
+      nextDate,
+      nextTime,
+      nextCaffeine,
+      nextVol,
+      nextPrice,
+      health.healthTier,
+      nextSugar,
+      health.sugarLevel ?? '',
+      ''
+    ]);
     setFormOpen(true);
   };
 
   const openCustomNew = () => {
     const now = new Date();
+    const nextDate = getLocalDateString(now);
+    const nextTime = getLocalTimeString(now);
     setEditingLog(null);
     setFormIsCustomMode(true);
     setFormName('');
     setFormBrand('');
     setFormCategory('coffee');
-    setFormDate(getLocalDateString(now));
-    setFormTime(getLocalTimeString(now));
+    setFormDate(nextDate);
+    setFormTime(nextTime);
     setFormCaffeineMg('100');
     setFormVolumeMl('350');
     setFormPriceYuan('');
@@ -589,8 +614,22 @@ export function DrinkCaffeineModal({
     setFormBaseTier('clean');
     setFormSyncLedger(false);
     setFormSaveAsCustom(true);
-    setFormAccountId(activeAccounts[0]?.id ?? 'acc_wechat');
+    setFormAccountId(activeAccounts[0]?.id ?? '');
     setFormNote('');
+    formInitialSnapRef.current = JSON.stringify([
+      '',
+      '',
+      'coffee',
+      nextDate,
+      nextTime,
+      '100',
+      '350',
+      '',
+      'clean',
+      '0',
+      'none',
+      ''
+    ]);
     setFormOpen(true);
   };
 
@@ -602,64 +641,90 @@ export function DrinkCaffeineModal({
   };
 
   const handleResistDrink = async (swapPresetId?: string) => {
-    const drinkName = formName.trim() || '高糖饮品';
-    const savedSugarG = Math.max(0, Math.round(Number(formSugarG) || 0));
-    let savedPriceCents = 0;
+    if (actionBusy) return;
+    setActionBusy(true);
     try {
-      savedPriceCents = formPriceYuan.trim() ? parseAmountToCents(formPriceYuan) : 0;
-    } catch {
-      savedPriceCents = 0;
-    }
-    const swapPreset = swapPresetId ? DRINK_PRESETS.find((p) => p.id === swapPresetId) : undefined;
-    await addDrinkResistLog({
-      drinkName,
-      savedSugarG,
-      savedPriceCents,
-      replacedWith: swapPreset ? swapPreset.name : '白水 / 纯茶',
-      date: formDate || todayStr
-    });
-    if (swapPreset) {
-      openFromPreset(swapPreset);
-      onToast(
-        `克制成功！少喝 ${savedSugarG}g 糖，已切换为「${swapPreset.name}」`,
-        'success'
-      );
-    } else {
-      setFormOpen(false);
-      onToast(
-        `克制成功！少摄入 ${savedSugarG}g 游离糖${
-          savedPriceCents > 0 && !hideAmounts ? `，省下 ${formatMoney(savedPriceCents)}` : ''
-        }`,
-        'success'
-      );
+      const drinkName = formName.trim() || '高糖饮品';
+      const savedSugarG = Math.max(0, Math.round(Number(formSugarG) || 0));
+      let savedPriceCents = 0;
+      try {
+        savedPriceCents = formPriceYuan.trim() ? parseAmountToCents(formPriceYuan) : 0;
+      } catch {
+        savedPriceCents = 0;
+      }
+      const swapPreset = swapPresetId ? DRINK_PRESETS.find((p) => p.id === swapPresetId) : undefined;
+      await addDrinkResistLog({
+        drinkName,
+        savedSugarG,
+        savedPriceCents,
+        replacedWith: swapPreset ? swapPreset.name : '白水 / 纯茶',
+        date: formDate || todayStr
+      });
+      if (swapPreset) {
+        openFromPreset(swapPreset);
+        onToast(
+          `克制成功！少喝 ${savedSugarG}g 糖，已切换为「${swapPreset.name}」`,
+          'success'
+        );
+      } else {
+        setFormOpen(false);
+        onToast(
+          `克制成功！少摄入 ${savedSugarG}g 游离糖${
+            savedPriceCents > 0 && !hideAmounts ? `，省下 ${formatMoney(savedPriceCents)}` : ''
+          }`,
+          'success'
+        );
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '记录克制失败', 'error');
+    } finally {
+      setActionBusy(false);
     }
   };
 
   const handleQuickResistOneTap = async (label: string, savedSugarG: number, savedPriceCents: number) => {
-    await addDrinkResistLog({
-      drinkName: label,
-      savedSugarG,
-      savedPriceCents,
-      replacedWith: '白水 / 纯茶',
-      date: todayStr
-    });
-    setShowQuickResistBar(false);
-    onToast(
-      `忍住「${label}」+1！少摄入 ${savedSugarG}g 糖${
-        savedPriceCents > 0 && !hideAmounts ? ` · 省 ${formatMoney(savedPriceCents)}` : ''
-      }`,
-      'success'
-    );
+    if (actionBusy) return;
+    setActionBusy(true);
+    try {
+      await addDrinkResistLog({
+        drinkName: label,
+        savedSugarG,
+        savedPriceCents,
+        replacedWith: '白水 / 纯茶',
+        date: todayStr
+      });
+      setShowQuickResistBar(false);
+      onToast(
+        `忍住「${label}」+1！少摄入 ${savedSugarG}g 糖${
+          savedPriceCents > 0 && !hideAmounts ? ` · 省 ${formatMoney(savedPriceCents)}` : ''
+        }`,
+        'success'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '记录克制失败', 'error');
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   const handleQuickUseConsumable = async (item: ConsumableItem) => {
+    if (actionBusy) return;
+    setActionBusy(true);
     try {
-      const { item: updated, syncedCaffeineMg } = await logConsumableUsage(item.id, { count: 1 });
+      const { item: updated, reachedTotalUnits, syncedCaffeineMg } = await logConsumableUsage(item.id, { count: 1 });
       setNowMs(Date.now());
       const remStr = updated.totalUnits ? ` · 剩 ${Math.max(0, updated.totalUnits - updated.usedCount)}/${updated.totalUnits}` : '';
       onToast(`已冲泡「${item.name}」+${syncedCaffeineMg}mg（库存 -1${remStr}）`, 'success');
+      if (reachedTotalUnits && updated.status === 'in_use') {
+        if (window.confirm(`「${item.name}」已用完预设份数，是否标记为已用完？`)) {
+          await finishConsumable(item.id);
+          onToast(`已将「${item.name}」标记为已用完`, 'info');
+        }
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : '同步消耗品打卡失败', 'error');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -671,6 +736,10 @@ export function DrinkCaffeineModal({
 
   const openEditLog = (log: DrinkLog) => {
     const health = resolveDrinkHealthInfo(log);
+    const nextPrice = log.priceCents > 0 ? centsToYuanString(log.priceCents) : '';
+    const nextCaffeine = String(log.caffeineMg);
+    const nextVol = String(log.volumeMl);
+    const nextSugar = String(health.sugarG);
     setEditingLog(log);
     setFormIsCustomMode(false);
     setFormName(log.name);
@@ -678,18 +747,54 @@ export function DrinkCaffeineModal({
     setFormCategory(log.category);
     setFormDate(log.date);
     setFormTime(log.time);
-    setFormCaffeineMg(String(log.caffeineMg));
-    setFormVolumeMl(String(log.volumeMl));
-    setFormPriceYuan(log.priceCents > 0 ? centsToYuanString(log.priceCents) : '');
+    setFormCaffeineMg(nextCaffeine);
+    setFormVolumeMl(nextVol);
+    setFormPriceYuan(nextPrice);
     setFormHealthTier(health.healthTier);
-    setFormSugarG(String(health.sugarG));
+    setFormSugarG(nextSugar);
     setFormSugarLevel(health.sugarLevel);
-    setFormBaseSugarG(health.sugarG);
+    setFormBaseSugarG(inferFullSugarBaseG(health.sugarG, health.sugarLevel));
     setFormBaseTier(health.healthTier);
     setFormSyncLedger(false);
-    setFormAccountId(activeAccounts[0]?.id ?? 'acc_wechat');
+    setFormAccountId(activeAccounts[0]?.id ?? '');
     setFormNote(log.note);
+    formInitialSnapRef.current = JSON.stringify([
+      log.name,
+      log.brand ?? '',
+      log.category,
+      log.date,
+      log.time,
+      nextCaffeine,
+      nextVol,
+      nextPrice,
+      health.healthTier,
+      nextSugar,
+      health.sugarLevel ?? '',
+      log.note
+    ]);
     setFormOpen(true);
+  };
+
+  const requestCloseFormByBackdrop = () => {
+    const currentSnap = JSON.stringify([
+      formName,
+      formBrand,
+      formCategory,
+      formDate,
+      formTime,
+      formCaffeineMg,
+      formVolumeMl,
+      formPriceYuan,
+      formHealthTier,
+      formSugarG,
+      formSugarLevel ?? '',
+      formNote
+    ]);
+    const isDirty = formInitialSnapRef.current !== '' && currentSnap !== formInitialSnapRef.current;
+    if (formIsCustomMode || isDirty) {
+      if (!window.confirm('当前表单有未保存内容，确认放弃并关闭吗？')) return;
+    }
+    setFormOpen(false);
   };
 
   const handleSaveLog = async (e: React.FormEvent) => {
@@ -698,12 +803,24 @@ export function DrinkCaffeineModal({
       onToast('请输入饮品名称', 'error');
       return;
     }
+    let priceCents = 0;
+    try {
+      priceCents = formPriceYuan.trim() ? parseAmountToCents(formPriceYuan) : 0;
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '金额格式无效', 'error');
+      return;
+    }
+    if (!editingLog && formSyncLedger && priceCents > 0) {
+      if (!formAccountId || !activeAccounts.some((a) => a.id === formAccountId)) {
+        onToast('请先选择有效的扣款账户', 'error');
+        return;
+      }
+    }
     setSaving(true);
     try {
       const caffeineMg = Math.max(0, Math.round(Number(formCaffeineMg) || 0));
       const volumeMl = Math.max(0, Math.round(Number(formVolumeMl) || 0));
       const sugarG = Math.max(0, Math.round(Number(formSugarG) || 0));
-      const priceCents = formPriceYuan.trim() ? parseAmountToCents(formPriceYuan) : 0;
 
       if (editingLog) {
         await updateDrinkLog(editingLog.id, {
@@ -770,10 +887,17 @@ export function DrinkCaffeineModal({
   };
 
   const handleDeleteLog = async (log: DrinkLog) => {
-    if (!window.confirm(`确认删除「${log.name}」这条饮品记录？（不会误删已关联的消费账单）`)) return;
-    await deleteDrinkLog(log.id);
-    setNowMs(Date.now());
-    onToast('已删除饮品记录', 'info');
+    const msg = log.linkedConsumableId
+      ? `确认删除「${log.name}」这条饮品记录？将同时恢复对应消耗品库存（不会误删已关联的消费账单）`
+      : `确认删除「${log.name}」这条饮品记录？（不会误删已关联的消费账单）`;
+    if (!window.confirm(msg)) return;
+    try {
+      await deleteDrinkLog(log.id);
+      setNowMs(Date.now());
+      onToast(log.linkedConsumableId ? '已删除饮品记录并恢复消耗品库存' : '已删除饮品记录', 'info');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '删除失败', 'error');
+    }
   };
 
   if (!isOpen) return null;
@@ -1213,6 +1337,7 @@ export function DrinkCaffeineModal({
                               <button
                                 type="button"
                                 onClick={async () => {
+                                  if (!window.confirm(`确认撤销「忍住 ${r.drinkName}」这条克制记录？`)) return;
                                   await deleteDrinkResistLog(r.id);
                                   onToast('已撤销该条克制记录', 'info');
                                 }}
@@ -1284,8 +1409,9 @@ export function DrinkCaffeineModal({
                         <button
                           key={opt.label}
                           type="button"
+                          disabled={actionBusy}
                           onClick={() => void handleQuickResistOneTap(opt.label, opt.sugarG, opt.priceCents)}
-                          className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-left active:scale-95 transition"
+                          className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-left active:scale-95 transition disabled:opacity-50"
                         >
                           <div className="text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate">
                             {opt.label}
@@ -1350,8 +1476,9 @@ export function DrinkCaffeineModal({
                           <button
                             key={item.id}
                             type="button"
+                            disabled={actionBusy}
                             onClick={() => void handleQuickUseConsumable(item)}
-                            className="shrink-0 px-2.5 py-1.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/35 border border-amber-200/70 dark:border-amber-800/60 text-left active:scale-95 transition"
+                            className="shrink-0 px-2.5 py-1.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/35 border border-amber-200/70 dark:border-amber-800/60 text-left active:scale-95 transition disabled:opacity-50"
                           >
                             <div className="text-[11px] font-bold text-amber-900 dark:text-amber-200 max-w-[140px] truncate">
                               ☕ {item.name}
@@ -2110,7 +2237,7 @@ export function DrinkCaffeineModal({
           className="fixed inset-0 z-[56] bg-black/55 flex items-end sm:items-center justify-center pt-10"
           onClick={(e) => {
             e.stopPropagation();
-            setFormOpen(false);
+            requestCloseFormByBackdrop();
           }}
         >
           <form
@@ -2151,7 +2278,7 @@ export function DrinkCaffeineModal({
                     {formSimulation.projectedSafeSleepAtMs
                       ? `预计 ${formatClockWithDayHint(formSimulation.projectedSafeSleepAtMs, nowMs)} 降至安睡阈值以下`
                       : '不会影响正常入睡'}
-                    {formSimulation.exceedsDailyLimit ? ` · 今日累计将达 ${formSimulation.projectedDailyMg}mg (超400mg)` : ''}
+                    {formSimulation.exceedsDailyLimit ? ` · 今日累计将达 ${formSimulation.projectedDailyMg}mg (超${settings.dailyLimitMg}mg)` : ''}
                   </div>
                 </div>
               </div>
@@ -2227,7 +2354,7 @@ export function DrinkCaffeineModal({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setFormCaffeineMg(String((Number(formCaffeineMg) || 0) + 65))}
+                      onClick={() => setFormCaffeineMg(String(Math.min(1000, (Number(formCaffeineMg) || 0) + 65)))}
                       className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500"
                     >
                       +1份浓缩
@@ -2329,7 +2456,26 @@ export function DrinkCaffeineModal({
                       min={0}
                       max={200}
                       value={formSugarG}
-                      onChange={(e) => setFormSugarG(e.target.value)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setFormSugarG(raw);
+                        if (raw.trim() !== '') {
+                          const val = Number(raw);
+                          if (Number.isFinite(val) && val >= 0) {
+                            const rounded = Math.round(val);
+                            setFormBaseSugarG(inferFullSugarBaseG(rounded, formSugarLevel));
+                            if (rounded >= 24) {
+                              setFormHealthTier('unhealthy');
+                            } else if (rounded > 0) {
+                              setFormHealthTier('moderate');
+                            } else {
+                              setFormHealthTier(
+                                formCategory === 'milk_tea' || formCategory === 'soda_bottled' ? 'moderate' : 'clean'
+                              );
+                            }
+                          }
+                        }
+                      }}
                       className="mt-1 w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
                     />
                   </div>
@@ -2350,7 +2496,12 @@ export function DrinkCaffeineModal({
                       className="mt-1 w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
                     />
                   </div>
-                  {!editingLog && (
+                  {editingLog?.linkedTransactionId && (
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                    该记录已关联消费账单，修改此处金额或日期不会自动改动原账单；如需改账请前往「明细」编辑对应流水。
+                  </div>
+                )}
+                {!editingLog && (
                     <div>
                       <label className="text-[11px] font-semibold text-slate-500">扣款账户</label>
                       <select
@@ -2368,6 +2519,11 @@ export function DrinkCaffeineModal({
                     </div>
                   )}
                 </div>
+                {editingLog?.linkedTransactionId && (
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                    该记录已关联消费账单，修改此处金额或日期不会自动改动原账单；如需改账请前往「明细」编辑对应流水。
+                  </div>
+                )}
                 {!editingLog && (
                   <>
                     <label className="flex items-center justify-between text-xs cursor-pointer">
@@ -2426,22 +2582,25 @@ export function DrinkCaffeineModal({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
+                        disabled={actionBusy}
                         onClick={() => void handleResistDrink()}
-                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold active:scale-95 transition"
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold active:scale-95 transition disabled:opacity-50"
                       >
                         忍住了不喝
                       </button>
                       <button
                         type="button"
+                        disabled={actionBusy}
                         onClick={() => void handleResistDrink('preset_coke_zero_500')}
-                        className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[11px] font-bold active:scale-95 transition"
+                        className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[11px] font-bold active:scale-95 transition disabled:opacity-50"
                       >
                         改喝无糖可乐(黄灯)
                       </button>
                       <button
                         type="button"
+                        disabled={actionBusy}
                         onClick={() => void handleResistDrink('preset_oriental_leaf_500')}
-                        className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold active:scale-95 transition"
+                        className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold active:scale-95 transition disabled:opacity-50"
                       >
                         改喝东方树叶(绿灯)
                       </button>

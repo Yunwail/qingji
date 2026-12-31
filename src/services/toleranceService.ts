@@ -706,13 +706,15 @@ export function computeClearanceHoursForDose(
   thresholdMg: number,
   halfLifeHours = 5.0
 ): number {
-  if (doseMg <= 0 || thresholdMg <= 0) return 0;
+  if (doseMg <= 0) return 0;
+  const effectiveThreshold = thresholdMg <= 0 ? 1 : thresholdMg;
+  if (doseMg <= effectiveThreshold) return 0;
   // 先求峰值时间 t_max = ln(ka/ke) / (ka - ke)
   const ke = Math.LN2 / Math.max(1.0, Math.min(15.0, halfLifeHours));
   const ka = CAFFEINE_KA_PER_HOUR;
   const tPeak = Math.log(ka / ke) / (ka - ke);
   const peakMg = computeSingleDoseCaffeineMg(doseMg, tPeak, halfLifeHours);
-  if (peakMg <= thresholdMg) return 0;
+  if (peakMg <= effectiveThreshold) return 0;
 
   // 在 [tPeak, 48h] 区间单调递减，二分查找精确截断时刻
   let lo = tPeak;
@@ -720,7 +722,7 @@ export function computeClearanceHoursForDose(
   for (let i = 0; i < 32; i += 1) {
     const mid = (lo + hi) / 2;
     const val = computeSingleDoseCaffeineMg(doseMg, mid, halfLifeHours);
-    if (val > thresholdMg) lo = mid;
+    if (val > effectiveThreshold) lo = mid;
     else hi = mid;
   }
   return Math.round(hi * 10) / 10;
@@ -741,10 +743,10 @@ export function computeDrinkCutoffTimetable(params: {
   const freq = getFrequentQuickPresets(drinkLogs, 4).filter((p) => p.caffeineMg > 0);
   const anchorIds = [
     'preset_coke_zero_500',
-    'preset_dongfang_jasmine_500',
-    'preset_chagee_boya',
+    'preset_oriental_leaf_500',
+    'preset_chagee_boya_m',
     'preset_luckin_coconut_latte',
-    'preset_luckin_iced_americano',
+    'preset_luckin_americano',
     'preset_redbull_250'
   ];
   const anchors = anchorIds

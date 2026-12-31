@@ -174,4 +174,30 @@ describe('toleranceService N-of-1 biostatistics & caffeine tolerance engine', ()
     const cokeZero = timetable.find((t) => t.name.includes('无糖可口可乐'));
     expect(cokeZero?.safeAnytime).toBe(true); // 50mg 峰值 < 60mg 阈值
   });
+
+  it('最晚安全截断时刻表默认 6 个锚点全部命中 DRINK_PRESETS，且 thresholdMg=0 不反转成睡前也可', () => {
+    // 1. 无历史饮品时，默认 6 个锚点必须全部命中（包含东方树叶、霸王茶姬伯牙绝弦、瑞幸冰美式等）
+    const defaultTable = computeDrinkCutoffTimetable({
+      drinkLogs: [],
+      toleranceMg: 50,
+      bedtime: '01:00',
+      halfLifeHours: 5.0
+    });
+    expect(defaultTable).toHaveLength(6);
+    expect(defaultTable.some((t) => t.name.includes('东方树叶'))).toBe(true);
+    expect(defaultTable.some((t) => t.name.includes('伯牙绝弦'))).toBe(true);
+    expect(defaultTable.some((t) => t.name.includes('瑞幸 冰美式'))).toBe(true);
+
+    // 2. thresholdMg === 0（最严格安睡线）按 1mg 终点计算，绝不返回 0 导致 safeAnytime=true
+    const hrsZeroThresh = computeClearanceHoursForDose(100, 0, 5.0);
+    expect(hrsZeroThresh).toBeGreaterThan(20);
+
+    const strictTable = computeDrinkCutoffTimetable({
+      drinkLogs: [],
+      toleranceMg: 0,
+      bedtime: '01:00',
+      halfLifeHours: 5.0
+    });
+    expect(strictTable.every((item) => !item.safeAnytime && item.hoursNeeded > 0)).toBe(true);
+  });
 });

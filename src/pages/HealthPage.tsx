@@ -155,7 +155,6 @@ export function HealthPage({
           isDark={isDark}
           onGoSleepTab={() => onChangeSubTab('sleep')}
           onGoCaffeineTab={() => onChangeSubTab('caffeine')}
-          onOpenAIAnalysis={onOpenHealthAI}
           onToast={onToast}
         />
       )}

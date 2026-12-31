@@ -39,7 +39,6 @@ interface ToleranceTabProps {
   isDark: boolean;
   onGoSleepTab: () => void;
   onGoCaffeineTab: () => void;
-  onOpenAIAnalysis?: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
@@ -275,30 +274,35 @@ export function ToleranceTab({
   return (
     <div className="px-4 pt-2 pb-28 space-y-4">
       {/* 顶部样本控制条：剔除干扰因子开关（AI 健康入口已统一收口至页面右上角） */}
-      <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => setExcludeConfounders((v) => !v)}
-          className={`px-3 py-1.5 rounded-2xl text-[11px] font-bold flex items-center gap-1.5 transition ${
-            excludeConfounders
-              ? 'bg-emerald-500 text-white shadow-sm'
-              : 'surface-card text-slate-600 dark:text-slate-300'
-          }`}
-        >
-          <Filter className="w-3.5 h-3.5" />
-          <span>
-            {excludeConfounders ? `已剔除干扰夜 (${activePairs.length}/${allPairs.length})` : `全部样本 (${allPairs.length}晚)`}
-          </span>
-        </button>
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setExcludeConfounders((v) => !v)}
+            className={`px-3 py-1.5 rounded-2xl text-[11px] font-bold flex items-center gap-1.5 transition ${
+              excludeConfounders
+                ? 'bg-emerald-500 text-white shadow-sm'
+                : 'surface-card text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Filter className="w-3.5 h-3.5" />
+            <span>
+              {excludeConfounders ? `已剔除干扰夜 (${activePairs.length}/${allPairs.length})` : `全部样本 (${allPairs.length}晚)`}
+            </span>
+          </button>
 
-        <button
-          type="button"
-          onClick={onGoSleepTab}
-          className="px-3 py-1.5 rounded-2xl surface-card text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 active:scale-95 transition"
-        >
-          <Moon className="w-3.5 h-3.5 text-emerald-500" />
-          <span>补传华为图 2</span>
-        </button>
+          <button
+            type="button"
+            onClick={onGoSleepTab}
+            className="px-3 py-1.5 rounded-2xl surface-card text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 active:scale-95 transition"
+          >
+            <Moon className="w-3.5 h-3.5 text-emerald-500" />
+            <span>补传华为图 2</span>
+          </button>
+        </div>
+        <div className="text-[10px] text-slate-400 px-1">
+          说明：「剔除干扰夜」仅控制散点图与分组展示；个人耐受线 C_tol 始终仅基于无混杂夜拟合。
+        </div>
       </div>
 
       {/* Hero 卡：个人咖啡因安全线 C_tol 反推 */}

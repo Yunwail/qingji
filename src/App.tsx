@@ -97,7 +97,7 @@ export default function App() {
     });
   }, []);
 
-  useModalBackHandler(settingsOpen && !settingsExternalDrawer, closeSettings, 'app_settings_overlay');
+  useModalBackHandler(settingsOpen, closeSettings, 'app_settings_overlay');
   const [invoiceCenterState, setInvoiceCenterState] = useState<{
     open: boolean;
     tab: 'invoices' | 'headers';
@@ -116,45 +116,61 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // O(1) 纯内存 dataRevision 订阅：替换 14 表全量扫描，不拉取发票 Base64，自动覆盖账户/预算/分类/偏好全部变更
+  // O(1) 纯内存 dataRevision 订阅 + 递增版本号防漏传（上传期间新记账绝不被吞）
   const autoBackupTimerRef = useRef<number | null>(null);
-  const pendingCloudSyncRef = useRef(false);
+  const latestRevisionRef = useRef(0);
+  const lastSyncedRevisionRef = useRef(0);
   const cloudSyncRunningRef = useRef(false);
 
   const flushAutoCloudBackup = useCallback(async () => {
-    if (!pendingCloudSyncRef.current || cloudSyncRunningRef.current) return;
+    if (latestRevisionRef.current <= lastSyncedRevisionRef.current || cloudSyncRunningRef.current) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     const conf = await getCloudSyncConfig();
     if (!conf.enabled || !conf.autoBackup || !conf.token.trim()) {
-      pendingCloudSyncRef.current = false;
+      lastSyncedRevisionRef.current = latestRevisionRef.current;
       return;
     }
     if (conf.lastSyncStatus === 'conflict' && conf.conflictVerified === true) {
-      pendingCloudSyncRef.current = false;
+      lastSyncedRevisionRef.current = latestRevisionRef.current;
       setCloudConflict(true);
       return;
     }
+    const targetRev = latestRevisionRef.current;
     cloudSyncRunningRef.current = true;
+    let hitConflict = false;
     try {
       await pushBackupToGitHubGist({ isAuto: true });
-      pendingCloudSyncRef.current = false;
+      lastSyncedRevisionRef.current = Math.max(lastSyncedRevisionRef.current, targetRev);
       setCloudConflict(false);
     } catch (err) {
       if (err instanceof CloudSyncConflictError) {
-        // 检测到云端冲突时清零待同步标记，防止每次切后台/联网反复静默重试
-        pendingCloudSyncRef.current = false;
+        // 检测到云端冲突时对齐版本号，防止每次切后台/联网反复静默重试
+        hitConflict = true;
+        lastSyncedRevisionRef.current = latestRevisionRef.current;
         setCloudConflict(true);
       }
-      // 其他网络类失败保留 pendingCloudSyncRef，待下次恢复网络或变更时自动重试
+      // 其他网络类失败不推进 lastSyncedRevisionRef，待下次恢复网络或变更时自动重试
     } finally {
       cloudSyncRunningRef.current = false;
+      if (
+        !hitConflict &&
+        latestRevisionRef.current > lastSyncedRevisionRef.current &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        if (autoBackupTimerRef.current) {
+          window.clearTimeout(autoBackupTimerRef.current);
+        }
+        autoBackupTimerRef.current = window.setTimeout(() => {
+          void flushAutoCloudBackup();
+        }, 1500);
+      }
     }
   }, []);
 
   useEffect(() => {
     if (!ready) return;
     const unsubscribe = subscribeDataRevision(() => {
-      pendingCloudSyncRef.current = true;
+      latestRevisionRef.current += 1;
       if (autoBackupTimerRef.current) {
         window.clearTimeout(autoBackupTimerRef.current);
       }
@@ -178,7 +194,11 @@ export default function App() {
       void flushAutoCloudBackup();
     };
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden' && pendingCloudSyncRef.current) {
+      if (document.visibilityState === 'hidden' && latestRevisionRef.current > lastSyncedRevisionRef.current) {
+        if (autoBackupTimerRef.current) {
+          window.clearTimeout(autoBackupTimerRef.current);
+          autoBackupTimerRef.current = null;
+        }
         void flushAutoCloudBackup();
       }
     };
@@ -189,6 +209,12 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [ready, flushAutoCloudBackup]);
+
+  const handleDataRestored = useCallback(async () => {
+    const prefs = await getPreferences();
+    setThemeMode(prefs.theme);
+    setHideAmounts(Boolean(prefs.hideAmounts));
+  }, []);
 
   // PWA prompt 模式：发现新版本时柔和提示，绝不在记账途中静默刷新；并在切回前台/联网时主动检查新版本
   const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
@@ -535,6 +561,7 @@ export default function App() {
                       setAssetsSubTab('items');
                     }}
                     onThemeChange={setThemeMode}
+                    onDataRestored={handleDataRestored}
                     onCloudConflictChange={setCloudConflict}
                     onCheckAppUpdate={handleForceCheckUpdate}
                     onToast={(m, v) => showToast(m, v)}

@@ -1,15 +1,31 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ensureDatabaseInitialized, getAIConfig, QingJiDB, saveAIConfig } from '../db/database';
+import {
+  ensureDatabaseInitialized,
+  getAIConfig,
+  getCloudSyncConfig,
+  getCustomDrinkPresets,
+  getDrinkResistLogs,
+  getMerchantAliasRules,
+  QingJiDB,
+  saveAIConfig,
+  saveCloudSyncConfig,
+  saveCustomDrinkPresets,
+  saveDrinkResistLogs,
+  saveMerchantAliasRules
+} from '../db/database';
 import {
   commitImportPreview,
   escapeCsvFormulaText,
   exportBackupJson,
   exportTransactionsCsv,
+  exportTransactionsXlsxBlob,
   parseBillFile,
   restoreBackupJson,
   rollbackImportBatch,
-  validateBackupPayload
+  validateBackupPayload,
+  type ImportPreviewRow
 } from './importExportService';
+import { sha256Hex } from '../utils/checksum';
 import { calibrateAccountBalance, createTransaction, getAccountCurrentBalance } from './ledgerService';
 import { createDebt } from './debtService';
 
@@ -211,5 +227,147 @@ describe('Bill import/export, deduplication, batch rollback & two-stage backup',
     const backup = await exportBackupJson(testDb);
     const restored = await restoreBackupJson(backup, testDb);
     expect(restored.transactions).toBe(6);
+  });
+
+  it('clears optional extension settings keys when restoring an older backup while preserving local AI and Cloud Sync configs', async () => {
+    await saveAIConfig(
+      {
+        presetId: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-chat',
+        supportsVision: false,
+        keyStorageMode: 'local',
+        apiKey: 'sk-local-keep'
+      },
+      testDb
+    );
+    await saveCloudSyncConfig(
+      {
+        enabled: true,
+        autoBackup: true,
+        token: 'ghp-local-keep',
+        gistId: 'gist_keep'
+      },
+      testDb
+    );
+    await saveCustomDrinkPresets(
+      [
+        {
+          id: 'custom_1',
+          name: '自制手冲',
+          category: 'coffee',
+          caffeineMg: 120,
+          volumeMl: 250,
+          defaultPriceCents: 1500,
+          healthTier: 'clean',
+          sugarG: 0,
+          createdAt: Date.now()
+        }
+      ],
+      testDb
+    );
+    await saveDrinkResistLogs(
+      [
+        {
+          id: 'resist_1',
+          date: '2026-12-30',
+          drinkName: '经典可乐',
+          savedSugarG: 35,
+          savedPriceCents: 350,
+          replacedWith: '无糖可乐',
+          createdAt: Date.now()
+        }
+      ],
+      testDb
+    );
+    await saveMerchantAliasRules([{ alias: '瑞幸咖啡(校门)', canonical: '瑞幸', group: 'brand' }], testDb);
+
+    // 构造不含 3 个新可选扩展键的旧版合法备份 JSON
+    const rawBackup = JSON.parse(await exportBackupJson(testDb, { skipMetaWrite: true })) as {
+      schemaVersion: number;
+      appVersion: string;
+      exportedAt: string;
+      data: Record<string, unknown>;
+      checksum: string;
+    };
+    delete rawBackup.data.customDrinkPresets;
+    delete rawBackup.data.drinkResistLogs;
+    delete rawBackup.data.merchantAliasRules;
+    rawBackup.checksum = sha256Hex(JSON.stringify(rawBackup.data));
+
+    await restoreBackupJson(JSON.stringify(rawBackup), testDb);
+
+    expect(await getCustomDrinkPresets(testDb)).toEqual([]);
+    expect(await getDrinkResistLogs(testDb)).toEqual([]);
+    expect(await getMerchantAliasRules(testDb)).toEqual([]);
+    expect((await getAIConfig(testDb)).apiKey).toBe('sk-local-keep');
+    expect((await getCloudSyncConfig(testDb)).token).toBe('ghp-local-keep');
+    expect((await getCloudSyncConfig(testDb)).gistId).toBe('gist_keep');
+  });
+
+  it('rejects commitImportPreview rows with non-existent accountId or invalid date without writing dirty records', async () => {
+    const baseRow: ImportPreviewRow = {
+      rowId: 'r1',
+      platform: 'wechat',
+      date: '2026-12-28',
+      type: 'expense',
+      amountCents: 2500,
+      paymentMethod: '零钱',
+      counterparty: '测试食堂',
+      product: '午饭',
+      statusText: '支付成功',
+      note: '测试脏数据拦截',
+      categoryId: 'cat_s_daily_meals',
+      importHash: 'hash_guard_1',
+      selected: true,
+      isDuplicate: false,
+      possibleManualDuplicate: false
+    };
+
+    // 1. 不存在的账户 ID 必须被拒绝
+    await expect(
+      commitImportPreview('wechat', 'bad_acc.csv', [baseRow], { 零钱: 'acc_missing' }, testDb)
+    ).rejects.toThrow(/不存在/);
+
+    // 2. 非法日期必须被拒绝
+    await expect(
+      commitImportPreview(
+        'wechat',
+        'bad_date.csv',
+        [{ ...baseRow, rowId: 'r2', date: '2026-02-31', importHash: 'hash_guard_2' }],
+        { 零钱: 'acc_wechat' },
+        testDb
+      )
+    ).rejects.toThrow(/日期格式无效/);
+
+    // 数据库应完全干净（零脏写入）
+    expect(await testDb.transactions.count()).toBe(0);
+    expect(await testDb.ledgerEntries.count()).toBe(0);
+    expect(await testDb.importBatches.count()).toBe(0);
+  });
+
+  it('exports XLSX category column in parent/child format matching CSV export', async () => {
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 2850,
+        categoryId: 'cat_s_daily_meals',
+        accountId: 'acc_wechat',
+        date: '2026-12-30',
+        note: '导出格式一致性测试'
+      },
+      testDb
+    );
+
+    const csv = await exportTransactionsCsv({}, testDb);
+    expect(csv).toContain('日常支出/三餐');
+
+    const blob = await exportTransactionsXlsxBlob({}, testDb);
+    const XLSX = await import('xlsx');
+    const wb = XLSX.read(await blob.arrayBuffer(), { type: 'array' });
+    const firstSheet = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]['分类']).toBe('日常支出/三餐');
   });
 });

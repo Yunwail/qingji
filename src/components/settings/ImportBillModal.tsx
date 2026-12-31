@@ -37,6 +37,8 @@ export function ImportBillModal({ isOpen, onClose, onToast }: ImportBillModalPro
   const [paymentMap, setPaymentMap] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const [calibrationNotice, setCalibrationNotice] = useState<string[]>([]);
   const [visibleLimit, setVisibleLimit] = useState(80);
   const [rowFilter, setRowFilter] = useState<'all' | 'selected' | 'duplicate'>('all');
 
@@ -77,6 +79,24 @@ export function ImportBillModal({ isOpen, onClose, onToast }: ImportBillModalPro
   };
 
   const selectedRows = rows.filter((r) => r.selected);
+  const selectedSummary = selectedRows.reduce(
+    (acc, r) => {
+      if (r.type === 'expense') {
+        acc.expenseNetCents += r.amountCents;
+        acc.hasExpense = true;
+      } else if (r.type === 'refund') {
+        acc.expenseNetCents -= r.amountCents;
+        acc.hasExpense = true;
+      } else if (r.type === 'income') {
+        acc.incomeCents += r.amountCents;
+        acc.hasIncome = true;
+      } else if (r.type === 'transfer') {
+        acc.transferCount += 1;
+      }
+      return acc;
+    },
+    { expenseNetCents: 0, hasExpense: false, incomeCents: 0, hasIncome: false, transferCount: 0 }
+  );
 
   const handleCommit = async () => {
     if (!preview) return;
@@ -85,7 +105,7 @@ export function ImportBillModal({ isOpen, onClose, onToast }: ImportBillModalPro
       const result = await commitImportPreview(preview.platform, preview.fileName, rows, paymentMap);
       onToast(`已导入 ${result.batch.importedCount} 条账单（跳过 ${result.batch.skippedCount} 条）`, 'success');
       if (result.calibrationWarnings.length > 0) {
-        window.alert(result.calibrationWarnings.join('\n\n'));
+        setCalibrationNotice(result.calibrationWarnings);
       }
       setPreview(null);
       setRows([]);
@@ -97,12 +117,16 @@ export function ImportBillModal({ isOpen, onClose, onToast }: ImportBillModalPro
   };
 
   const handleRollback = async (batchId: string, fileName: string) => {
+    if (rollingBackId) return;
     if (!window.confirm(`确认撤销整批导入「${fileName}」并回滚关联账户余额？`)) return;
+    setRollingBackId(batchId);
     try {
       const count = await rollbackImportBatch(batchId);
       onToast(`已撤销导入批次，共移除 ${count} 条流水`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '撤销失败', 'error');
+    } finally {
+      setRollingBackId(null);
     }
   };
 
@@ -120,6 +144,29 @@ export function ImportBillModal({ isOpen, onClose, onToast }: ImportBillModalPro
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+        {calibrationNotice.length > 0 && (
+          <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 p-3.5 space-y-1.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                <span>余额校准日期提示（请核对账户余额）</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCalibrationNotice([])}
+                className="p-0.5 text-amber-600 dark:text-amber-300 shrink-0"
+                aria-label="关闭提示"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1 text-[11px] text-amber-800/90 dark:text-amber-200/90 leading-relaxed">
+              {calibrationNotice.map((msg, i) => (
+                <p key={i}>{msg}</p>
+              ))}
+            </div>
+          </div>
+        )}
         {!preview ? (
           <>
             {/* 上传引导卡 */}
@@ -149,6 +196,7 @@ export function ImportBillModal({ isOpen, onClose, onToast }: ImportBillModalPro
                 </span>
                 <input
                   type="file"
+                  accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   className="hidden"
                   onChange={(e) => {
                     void handleFileChange(e.target.files?.[0]);
@@ -179,11 +227,12 @@ export function ImportBillModal({ isOpen, onClose, onToast }: ImportBillModalPro
                     </div>
                     <button
                       type="button"
+                      disabled={Boolean(rollingBackId)}
                       onClick={() => void handleRollback(b.id, b.fileName)}
-                      className="shrink-0 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center gap-1"
+                      className="shrink-0 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center gap-1 disabled:opacity-50"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      撤销
+                      {rollingBackId === b.id ? '撤销中...' : '撤销'}
                     </button>
                   </div>
                 ))
@@ -408,11 +457,27 @@ export function ImportBillModal({ isOpen, onClose, onToast }: ImportBillModalPro
 
       {preview && (
         <div className="safe-pb bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
-          <div className="text-xs text-slate-500">
-            将导入 <span className="font-bold text-slate-900 dark:text-white">{selectedRows.length}</span> 笔 ·{' '}
-            <span className="font-bold text-emerald-600">
-              {formatMoney(selectedRows.reduce((s, r) => s + r.amountCents, 0))}
-            </span>
+          <div className="text-xs text-slate-500 min-w-0 space-y-0.5">
+            <div>
+              将导入 <span className="font-bold text-slate-900 dark:text-white">{selectedRows.length}</span> 笔
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
+              {selectedSummary.hasExpense && (
+                <span>
+                  净支 <span className="font-bold text-rose-600">{formatMoney(selectedSummary.expenseNetCents)}</span>
+                </span>
+              )}
+              {selectedSummary.hasIncome && (
+                <span>
+                  收入 <span className="font-bold text-emerald-600">{formatMoney(selectedSummary.incomeCents)}</span>
+                </span>
+              )}
+              {selectedSummary.transferCount > 0 && (
+                <span>
+                  转账 <span className="font-bold text-blue-600">{selectedSummary.transferCount} 笔</span>
+                </span>
+              )}
+            </div>
           </div>
           <button
             type="button"

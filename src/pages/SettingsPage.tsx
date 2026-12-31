@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -92,6 +92,7 @@ interface SettingsPageProps {
   onOpenFixedPlans: () => void;
   onOpenConsumables: () => void;
   onThemeChange: (theme: ThemeMode) => void;
+  onDataRestored?: () => void | Promise<void>;
   onCloudConflictChange?: (hasConflict: boolean) => void;
   onCheckAppUpdate?: () => void | Promise<void>;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
@@ -111,21 +112,27 @@ export function SettingsPage({
   onOpenFixedPlans,
   onOpenConsumables,
   onThemeChange,
+  onDataRestored,
   onCloudConflictChange,
   onCheckAppUpdate,
   onToast
 }: SettingsPageProps) {
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
-  const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
-  const invoices = useLiveQuery(() => db.invoices.toArray(), []) ?? [];
-  const invoiceHeaders = useLiveQuery(() => db.invoiceHeaders.toArray(), []) ?? [];
+  const txCount = useLiveQuery(() => db.transactions.count(), []) ?? 0;
+  const monthTransactions =
+    useLiveQuery(
+      () => db.transactions.where('date').between(`${month}-01`, `${month}-31`, true, true).toArray(),
+      [month]
+    ) ?? [];
+  const invoiceCount = useLiveQuery(() => db.invoices.count(), []) ?? 0;
+  const invoiceHeaderCount = useLiveQuery(() => db.invoiceHeaders.count(), []) ?? 0;
   const fixedPlans = useLiveQuery(() => db.fixedPlans.toArray(), []) ?? [];
   const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
   const gearItems = useLiveQuery(() => db.gearItems.toArray(), []) ?? [];
-  const fixedPlanSummary = computeFixedPlanSummary(fixedPlans);
-  const consumableOverview = computeConsumablesOverview(consumables);
-  const gearOverview = computeGearOverview(gearItems);
+  const fixedPlanSummary = useMemo(() => computeFixedPlanSummary(fixedPlans), [fixedPlans]);
+  const consumableOverview = useMemo(() => computeConsumablesOverview(consumables), [consumables]);
+  const gearOverview = useMemo(() => computeGearOverview(gearItems), [gearItems]);
   const prefs = useLiveQuery(() => getPreferences(), []);
   const cloudConfig = useLiveQuery(() => getCloudSyncConfig(), []);
   const merchantRules = useLiveQuery(() => getMerchantAliasRules(), []) ?? [];
@@ -159,7 +166,15 @@ export function SettingsPage({
   // ---------- 预算抽屉状态 ----------
   const [budgetScope, setBudgetScope] = useState<'default' | 'month'>('default');
   const budgetTargetMonth = budgetScope === 'default' ? 'default' : month;
-  const budgetProgress = computeBudgetProgress(month, transactions, budgets, categories);
+  const budgetProgress = useMemo(
+    () => computeBudgetProgress(month, monthTransactions, budgets, categories),
+    [month, monthTransactions, budgets, categories]
+  );
+  const currentBudgetMap = useMemo(
+    () => new Map(budgets.filter((b) => b.month === budgetTargetMonth).map((b) => [b.categoryId, b.amountCents])),
+    [budgets, budgetTargetMonth]
+  );
+  const [restoringJson, setRestoringJson] = useState(false);
 
   // ---------- 分类抽屉状态 ----------
   const [catTab, setCatTab] = useState<CategoryType>('expense');
@@ -186,7 +201,7 @@ export function SettingsPage({
 
   const needsBackupReminder = (() => {
     if (!prefs) return false;
-    if (transactions.length === 0) return false;
+    if (txCount === 0) return false;
     // 若已启用 GitHub 自动云备份且 7 天内成功同步过，不打扰用户
     if (
       cloudConfig?.enabled &&
@@ -199,7 +214,7 @@ export function SettingsPage({
     }
     if (!prefs.lastBackupAt) return true;
     const daysSince = (Date.now() - prefs.lastBackupAt) / 86_400_000;
-    return daysSince >= 30 || transactions.length - prefs.lastBackupTxCount >= 30;
+    return daysSince >= 30 || txCount - prefs.lastBackupTxCount >= 30;
   })();
 
   const formatSyncTime = (ts: number | null) => {
@@ -319,6 +334,7 @@ export function SettingsPage({
       const refreshed = await getCloudSyncConfig();
       setCloudForm(refreshed);
       onCloudConflictChange?.(refreshed.lastSyncStatus === 'conflict');
+      await onDataRestored?.();
       onToast(`云端恢复成功：${stats.accounts} 个账户，${stats.transactions} 条流水，${stats.debts} 笔借贷`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '云端恢复失败', 'error');
@@ -330,6 +346,8 @@ export function SettingsPage({
   const handleSaveBudget = async (categoryId: string, rawValue: string) => {
     try {
       const cents = rawValue.trim() ? parseAmountToCents(rawValue) : 0;
+      const prevCents = currentBudgetMap.get(categoryId) ?? 0;
+      if (cents === prevCents) return;
       await upsertBudget(budgetTargetMonth, categoryId, cents);
       onToast(cents > 0 ? '预算已更新' : '预算已清除', 'success');
     } catch (err) {
@@ -391,16 +409,20 @@ export function SettingsPage({
   };
 
   const handleRestoreJson = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || restoringJson) return;
     if (!window.confirm('恢复备份将替换当前全部账目数据（先完整校验，校验失败不改动现有数据）。确认继续？')) {
       return;
     }
+    setRestoringJson(true);
     try {
       const raw = await file.text();
       const stats = await restoreBackupJson(raw);
+      await onDataRestored?.();
       onToast(`恢复成功：${stats.accounts} 个账户，${stats.transactions} 条流水，${stats.debts} 笔借贷`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '备份恢复失败', 'error');
+    } finally {
+      setRestoringJson(false);
     }
   };
 
@@ -429,10 +451,6 @@ export function SettingsPage({
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
-
-  const currentBudgetMap = new Map(
-    budgets.filter((b) => b.month === budgetTargetMonth).map((b) => [b.categoryId, b.amountCents])
-  );
 
   return (
     <div className="px-4 pt-3 pb-24 space-y-4">
@@ -589,7 +607,7 @@ export function SettingsPage({
             <div>
               <div className="text-sm font-bold text-slate-900 dark:text-white">发票管理与抬头</div>
               <div className="text-xs text-slate-400">
-                已存 {invoices.length} 张发票 · {invoiceHeaders.length} 个开票抬头（一键复制税号/定位账单）
+                已存 {invoiceCount} 张发票 · {invoiceHeaderCount} 个开票抬头（一键复制税号/定位账单）
               </div>
             </div>
           </div>
@@ -678,7 +696,7 @@ export function SettingsPage({
         </div>
 
         <div className="text-xs text-slate-400 flex items-center justify-between">
-          <span>本地已存 {transactions.length} 条流水</span>
+          <span>本地已存 {txCount} 条流水</span>
           <span>占用 {formatBytes(storageHealth?.usageBytes ?? null)}</span>
         </div>
 
@@ -692,11 +710,16 @@ export function SettingsPage({
             导出 JSON 备份
           </button>
 
-          <label className="py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
-            <Upload className="w-4 h-4" />
-            从 JSON 恢复
+          <label
+            className={`py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 ${
+              restoringJson ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+            }`}
+          >
+            {restoringJson ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+            {restoringJson ? '正在恢复...' : '从 JSON 恢复'}
             <input
               type="file"
+              disabled={restoringJson}
               accept=".json,application/json"
               className="hidden"
               onChange={(e) => {

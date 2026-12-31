@@ -20,7 +20,7 @@ import type {
 } from '../types';
 import { sha256Hex } from '../utils/checksum';
 import { getLocalDateString, isValidDateString } from '../utils/date';
-import { centsToYuanString, parseAmountToCents } from '../utils/money';
+import { centsToYuanString, MAX_AMOUNT_CENTS, parseAmountToCents } from '../utils/money';
 import { buildLedgerEntriesForTransaction, generateId, getLatestAdjustmentDate } from './ledgerService';
 import { normalizeMerchantName } from './merchantService';
 
@@ -182,7 +182,9 @@ export function suggestAccountForPaymentMethod(
   }
 
   const defaultByPlatform = active.find((a) => a.subType === platform);
-  return defaultByPlatform?.id ?? active[0]?.id ?? 'acc_wechat';
+  if (defaultByPlatform) return defaultByPlatform.id;
+  const wechatAcc = active.find((a) => a.subType === 'wechat');
+  return wechatAcc?.id ?? active[0]?.id ?? '';
 }
 
 /**
@@ -567,20 +569,36 @@ export async function commitImportPreview(
   const now = Date.now();
   const batchId = generateId('batch');
 
-  // 事务外先检查是否存在早于对应账户最近校准日期的记录
+  const allAccounts = await targetDb.accounts.toArray();
+  const accountIdSet = new Set(allAccounts.map((a) => a.id));
+
+  // 事务外先完成全量合法性校验（日期、金额范围、账户外键）并检查是否早于最近校准日期
   const usedAccountIds = new Set<string>();
   const earliestDateByAcc = new Map<string, string>();
   for (const row of selectedRows) {
+    const label = row.note?.trim() || row.date || '未知记录';
+    if (!isValidDateString(row.date)) {
+      throw new Error(`导入记录「${label}」日期格式无效（${row.date}）`);
+    }
+    if (!Number.isInteger(row.amountCents) || row.amountCents <= 0 || row.amountCents > MAX_AMOUNT_CENTS) {
+      throw new Error(`导入记录「${label}」（${row.date}）金额无效或超出安全范围`);
+    }
     const accId = paymentAccountMap[row.paymentMethod];
     if (!accId) {
       throw new Error(`支付方式「${row.paymentMethod}」尚未映射本地账户`);
     }
+    if (!accountIdSet.has(accId)) {
+      throw new Error(`导入记录「${label}」（${row.date}）映射的本地账户不存在，请重新选择`);
+    }
     if (row.type === 'transfer') {
       if (!row.toAccountId) {
-        throw new Error(`转账记录「${row.note}」未选择转入账户`);
+        throw new Error(`转账记录「${label}」（${row.date}）未选择转入账户`);
+      }
+      if (!accountIdSet.has(row.toAccountId)) {
+        throw new Error(`转账记录「${label}」（${row.date}）的转入账户不存在，请重新选择`);
       }
       if (row.toAccountId === accId) {
-        throw new Error(`转账记录「${row.note}」转出与转入账户不能相同`);
+        throw new Error(`转账记录「${label}」（${row.date}）转出与转入账户不能相同`);
       }
     }
     usedAccountIds.add(accId);
@@ -759,7 +777,14 @@ export async function exportTransactionsXlsxBlob(
     targetDb.categories.toArray()
   ]);
   const accMap = new Map(accounts.map((a) => [a.id, a.name]));
-  const catMap = new Map(categories.map((c) => [c.id, c.name]));
+  const catMap = new Map(categories.map((c) => [c.id, c]));
+  const formatCat = (cid?: string) => {
+    if (!cid) return '';
+    const c = catMap.get(cid);
+    if (!c) return '';
+    const p = c.parentId ? catMap.get(c.parentId) : undefined;
+    return p && p.name !== c.name ? `${p.name}/${c.name}` : c.name;
+  };
 
   const filtered = options?.month
     ? txs.filter((t) => t.date.startsWith(options.month!))
@@ -771,7 +796,7 @@ export async function exportTransactionsXlsxBlob(
     时间: tx.time ?? '',
     类型: TX_TYPE_LABELS[tx.type] ?? tx.type,
     '金额(元)': Number(centsToYuanString(tx.amountCents)),
-    分类: tx.categoryId ? (catMap.get(tx.categoryId) ?? '') : '',
+    分类: formatCat(tx.categoryId),
     账户: tx.accountId ? (accMap.get(tx.accountId) ?? '') : '不联动账户',
     转入账户: tx.toAccountId ? (accMap.get(tx.toAccountId) ?? '') : '',
     '商户/品牌': tx.merchant ?? '',
@@ -1077,7 +1102,9 @@ const BackupDataSchema = z.object({
             enabled: z.boolean(),
             caffeineMgPerUse: z.number().nonnegative(),
             volumeMlPerUse: z.number().int().nonnegative(),
-            drinkCategory: z.enum(['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free'])
+            drinkCategory: z.enum(['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy', 'caffeine_free']),
+            healthTier: z.enum(['clean', 'moderate', 'unhealthy']).optional(),
+            sugarG: z.number().nonnegative().optional()
           })
           .optional(),
         transactionId: z.string().optional(),
@@ -1596,15 +1623,9 @@ export async function restoreBackupJson(
         if (data.preferences) {
           await targetDb.settings.put({ key: 'preferences', value: data.preferences });
         }
-        if (data.customDrinkPresets) {
-          await targetDb.settings.put({ key: 'customDrinkPresets', value: data.customDrinkPresets });
-        }
-        if (data.drinkResistLogs) {
-          await targetDb.settings.put({ key: 'drinkResistLogs', value: data.drinkResistLogs });
-        }
-        if (data.merchantAliasRules) {
-          await targetDb.settings.put({ key: 'merchantAliasRules', value: data.merchantAliasRules });
-        }
+        await targetDb.settings.put({ key: 'customDrinkPresets', value: data.customDrinkPresets ?? [] });
+        await targetDb.settings.put({ key: 'drinkResistLogs', value: data.drinkResistLogs ?? [] });
+        await targetDb.settings.put({ key: 'merchantAliasRules', value: data.merchantAliasRules ?? [] });
       }
     );
   }, targetDb);
@@ -1628,7 +1649,7 @@ export function triggerFileDownload(content: string | Blob, fileName: string, mi
   setTimeout(() => {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-  }, 200);
+  }, 10_000);
 }
 
 export function buildExportFileName(prefix: string, ext: string): string {

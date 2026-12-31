@@ -63,10 +63,14 @@ async function resolveRemoteBackupChecksum(remote: GitHubGistResponse): Promise<
   // 超大备份（>1MB）时 GitHub 返回 truncated: true，从 raw_url 拉取完整文件再核验 checksum
   if (fileObj.truncated && fileObj.raw_url) {
     try {
-      const rawRes = await fetchWithTimeout(fileObj.raw_url, {
-        method: 'GET',
-        cache: 'no-store'
-      });
+      const rawRes = await fetchWithTimeout(
+        fileObj.raw_url,
+        {
+          method: 'GET',
+          cache: 'no-store'
+        },
+        45_000
+      );
       if (rawRes.ok) {
         const fullText = await rawRes.text();
         return extractBackupChecksum(fullText);
@@ -110,9 +114,10 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 20_0
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('GitHub 请求超时（20秒），请检查网络连接');
+      throw new Error(`GitHub 请求超时（${Math.round(timeoutMs / 1000)}秒），请检查网络连接`);
     }
-    throw new Error('无法连接 GitHub API，请检查网络环境');
+    const detail = err instanceof Error && err.message ? `（${err.message.slice(0, 80)}）` : '';
+    throw new Error(`无法连接 GitHub API，请检查网络环境${detail}`);
   } finally {
     clearTimeout(timer);
   }
@@ -127,19 +132,29 @@ async function parseGitHubError(res: Response): Promise<string> {
 }
 
 /**
- * 扫描当前用户 Gists，自动寻找已有的私有备份 Gist（换新手机无需手动记录 gistId）。
+ * 扫描当前用户 Gists（支持分页遍历 page=1..10），自动寻找已有的私有备份 Gist（换新手机无需手动记录 gistId）。
  */
 export async function findExistingBackupGist(token: string): Promise<GitHubGistResponse | null> {
-  const res = await fetchWithTimeout(`${GITHUB_API_BASE}/gists?per_page=100`, {
-    method: 'GET',
-    headers: buildHeaders(token)
-  });
-  if (!res.ok) {
-    throw new Error(await parseGitHubError(res));
+  for (let page = 1; page <= 10; page += 1) {
+    const res = await fetchWithTimeout(`${GITHUB_API_BASE}/gists?per_page=100&page=${page}`, {
+      method: 'GET',
+      headers: buildHeaders(token),
+      cache: 'no-store'
+    });
+    if (!res.ok) {
+      throw new Error(await parseGitHubError(res));
+    }
+    const list = (await res.json()) as GitHubGistResponse[];
+    const matched = list.find((g) => g.files && Boolean(g.files[CLOUD_GIST_FILENAME]));
+    if (matched) return matched;
+
+    const linkHeader = res.headers.get('link') ?? '';
+    const hasNext = linkHeader ? /rel="next"/i.test(linkHeader) : list.length >= 100;
+    if (list.length < 100 || !hasNext) {
+      break;
+    }
   }
-  const list = (await res.json()) as GitHubGistResponse[];
-  const matched = list.find((g) => g.files && Boolean(g.files[CLOUD_GIST_FILENAME]));
-  return matched ?? null;
+  return null;
 }
 
 /**
@@ -277,17 +292,8 @@ export async function pushBackupToGitHubGist(
       }
     }
 
-    // 乐观锁冲突预检：If-None-Match (304 零响应体放行) + updated_at 二次校验 + 内容 checksum 防误报自愈
-    const shouldPreflight =
-      Boolean(gistId) &&
-      !options.force &&
-      Boolean(
-        config.lastRemoteEtag ||
-          config.lastRemoteUpdatedAt ||
-          config.lastPushedChecksum ||
-          config.inFlightPushChecksum ||
-          config.lastSyncStatus === 'conflict'
-      );
+    // 乐观锁冲突预检：只要目标 Gist 已存在且非强制覆盖，一律执行 preflight（彻底杜绝新设备/缺失基线覆盖云端备份）
+    const shouldPreflight = Boolean(gistId) && !options.force;
 
     if (shouldPreflight) {
       const checkHeaders = buildHeaders(token);
@@ -310,29 +316,35 @@ export async function pushBackupToGitHubGist(
       } else {
         const remote = (await checkRes.json()) as GitHubGistResponse;
         const remoteEtag = checkRes.headers.get('etag') ?? undefined;
-        const remoteChanged = config.lastRemoteUpdatedAt
-          ? Boolean(remote.updated_at && remote.updated_at !== config.lastRemoteUpdatedAt)
-          : config.lastRemoteEtag
-            ? Boolean(remoteEtag && remoteEtag !== config.lastRemoteEtag)
-            : config.lastSyncStatus === 'conflict';
+        const hasBaseline = Boolean(config.lastRemoteUpdatedAt || config.lastRemoteEtag);
+        const remoteChanged = !hasBaseline
+          ? true
+          : config.lastRemoteUpdatedAt
+            ? Boolean(remote.updated_at && remote.updated_at !== config.lastRemoteUpdatedAt)
+            : Boolean(remoteEtag && remoteEtag !== config.lastRemoteEtag);
 
         if (remoteChanged) {
-          // 内容级防误报核验：比对远端备份 checksum 与本机上次成功推送 / 弱网在途推送的 checksum
-          const remoteChecksum = await resolveRemoteBackupChecksum(remote);
+          // 内容级防误报核验：比对远端备份 checksum 与本机已知校验和 / 本次待推送校验和
+          const hasFilesObj = remote.files !== undefined;
+          const remoteFileObj = remote.files?.[CLOUD_GIST_FILENAME];
+          const isRemoteFileEmpty =
+            hasFilesObj &&
+            (!remoteFileObj || (!remoteFileObj.truncated && !(remoteFileObj.content ?? '').trim()));
+          const remoteChecksum = isRemoteFileEmpty ? undefined : await resolveRemoteBackupChecksum(remote);
           const knownSelfChecksums = new Set(
-            [config.lastPushedChecksum, config.inFlightPushChecksum].filter(
+            [config.lastPushedChecksum, config.inFlightPushChecksum, payloadChecksum].filter(
               (v): v is string => typeof v === 'string' && v.length > 0
             )
           );
           const isSelfWritten = Boolean(remoteChecksum && knownSelfChecksums.has(remoteChecksum));
 
-          if (isSelfWritten) {
-            // 确认为本机已落盘的同一份备份：静默对齐远端元数据并放行本次 PATCH，不报冲突
+          if (isRemoteFileEmpty || isSelfWritten) {
+            // 远端文件为空或确认为本机一致内容：静默对齐远端元数据并放行本次 PATCH，不报冲突
             await saveCloudSyncConfig(
               {
                 lastRemoteEtag: remoteEtag,
                 lastRemoteUpdatedAt: remote.updated_at,
-                lastPushedChecksum: remoteChecksum,
+                lastPushedChecksum: remoteChecksum ?? config.lastPushedChecksum,
                 inFlightPushChecksum: undefined,
                 conflictRemoteUpdatedAt: undefined,
                 conflictVerified: undefined
@@ -368,18 +380,22 @@ export async function pushBackupToGitHubGist(
     let nextRemoteUpdatedAt: string | undefined;
 
     if (gistId) {
-      res = await fetchWithTimeout(`${GITHUB_API_BASE}/gists/${encodeURIComponent(gistId)}`, {
-        method: 'PATCH',
-        headers: buildHeaders(token),
-        body: JSON.stringify({
-          description: CLOUD_GIST_DESCRIPTION,
-          files: {
-            [CLOUD_GIST_FILENAME]: {
-              content: jsonContent
+      res = await fetchWithTimeout(
+        `${GITHUB_API_BASE}/gists/${encodeURIComponent(gistId)}`,
+        {
+          method: 'PATCH',
+          headers: buildHeaders(token),
+          body: JSON.stringify({
+            description: CLOUD_GIST_DESCRIPTION,
+            files: {
+              [CLOUD_GIST_FILENAME]: {
+                content: jsonContent
+              }
             }
-          }
-        })
-      });
+          })
+        },
+        45_000
+      );
 
       // 若旧 gistId 已被用户在 GitHub 删除（404），重新创建一个私有 Gist
       if (res.status === 404) {
@@ -396,19 +412,23 @@ export async function pushBackupToGitHubGist(
 
     if (!gistId) {
       createdNew = true;
-      res = await fetchWithTimeout(`${GITHUB_API_BASE}/gists`, {
-        method: 'POST',
-        headers: buildHeaders(token),
-        body: JSON.stringify({
-          description: CLOUD_GIST_DESCRIPTION,
-          public: false,
-          files: {
-            [CLOUD_GIST_FILENAME]: {
-              content: jsonContent
+      res = await fetchWithTimeout(
+        `${GITHUB_API_BASE}/gists`,
+        {
+          method: 'POST',
+          headers: buildHeaders(token),
+          body: JSON.stringify({
+            description: CLOUD_GIST_DESCRIPTION,
+            public: false,
+            files: {
+              [CLOUD_GIST_FILENAME]: {
+                content: jsonContent
+              }
             }
-          }
-        })
-      });
+          })
+        },
+        45_000
+      );
       if (!res.ok) {
         throw new Error(await parseGitHubError(res));
       }
@@ -512,10 +532,14 @@ export async function pullBackupFromGitHubGist(
   let rawJson = fileObj.content ?? '';
   // 超大备份（>1MB）时 GitHub 会标记 truncated: true，需要从 raw_url 拉完整文件
   if (fileObj.truncated && fileObj.raw_url) {
-    const rawRes = await fetchWithTimeout(fileObj.raw_url, {
-      method: 'GET',
-      cache: 'no-store'
-    });
+    const rawRes = await fetchWithTimeout(
+      fileObj.raw_url,
+      {
+        method: 'GET',
+        cache: 'no-store'
+      },
+      45_000
+    );
     if (!rawRes.ok) {
       throw new Error('下载完整云端备份文件失败');
     }

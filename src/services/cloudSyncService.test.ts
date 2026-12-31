@@ -16,8 +16,10 @@ import { emergencyDumpAllTablesJson, exportBackupJson, restoreBackupJson } from 
 import {
   CLOUD_GIST_FILENAME,
   CloudSyncConflictError,
+  findExistingBackupGist,
   pullBackupFromGitHubGist,
-  pushBackupToGitHubGist
+  pushBackupToGitHubGist,
+  testAndDiscoverCloudBackup
 } from './cloudSyncService';
 
 const flushTicks = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
@@ -480,5 +482,138 @@ describe('GitHub private Gist cloud backup & restore', () => {
     simulateMissingUpdatedAtOnPatch = false;
     await pushBackupToGitHubGist({ isAuto: true }, testDb);
     expect(patchCount).toBe(5);
+  });
+
+  it('blocks a fresh device without baseline from overwriting an existing remote Gist until force=true', async () => {
+    await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 1500,
+        categoryId: 'cat_s_daily_meals',
+        accountId: 'acc_wechat',
+        date: '2026-12-30',
+        note: '新设备本地记一笔'
+      },
+      testDb
+    );
+
+    const remoteBackupJson = JSON.stringify({
+      schemaVersion: 1,
+      appVersion: '1.0.0',
+      exportedAt: '2026-12-29T12:00:00Z',
+      data: { transactions: [] },
+      checksum: 'other_device_remote_checksum_abcdef123456'
+    });
+
+    let patchCount = 0;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (url.includes('/gists?per_page=100') && method === 'GET') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'gist_existing_years',
+              public: false,
+              updated_at: '2026-12-29T12:00:00Z',
+              files: { [CLOUD_GIST_FILENAME]: { filename: CLOUD_GIST_FILENAME } }
+            }
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/gists/gist_existing_years') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 'gist_existing_years',
+            public: false,
+            updated_at: '2026-12-29T12:00:00Z',
+            files: {
+              [CLOUD_GIST_FILENAME]: {
+                filename: CLOUD_GIST_FILENAME,
+                content: remoteBackupJson,
+                truncated: false
+              }
+            }
+          }),
+          { status: 200, headers: { etag: 'W/"etag-old-device"' } }
+        );
+      }
+      if (url.endsWith('/gists/gist_existing_years') && method === 'PATCH') {
+        patchCount += 1;
+        return new Response(
+          JSON.stringify({ id: 'gist_existing_years', public: false, updated_at: '2026-12-30T10:00:00Z' }),
+          { status: 200, headers: { etag: 'W/"etag-forced"' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 新设备仅输入 Token 探测到了已有 Gist（未写入任何基线）
+    const discovered = await testAndDiscoverCloudBackup('ghp_new_device', testDb);
+    expect(discovered.foundGistId).toBe('gist_existing_years');
+    const confBefore = await getCloudSyncConfig(testDb);
+    expect(confBefore.lastRemoteEtag).toBeUndefined();
+    expect(confBefore.lastRemoteUpdatedAt).toBeUndefined();
+    expect(confBefore.lastPushedChecksum).toBeUndefined();
+
+    // 直接推送必须被 preflight 拦下，绝不能覆盖旧设备数据
+    await expect(pushBackupToGitHubGist({ isAuto: false }, testDb)).rejects.toBeInstanceOf(CloudSyncConflictError);
+    expect(patchCount).toBe(0);
+    const confAfterConflict = await getCloudSyncConfig(testDb);
+    expect(confAfterConflict.lastSyncStatus).toBe('conflict');
+    expect(confAfterConflict.conflictVerified).toBe(true);
+    expect(confAfterConflict.conflictRemoteUpdatedAt).toBe('2026-12-29T12:00:00Z');
+
+    // 显式 force: true 后允许覆盖并清除冲突标记
+    await pushBackupToGitHubGist({ isAuto: false, force: true }, testDb);
+    expect(patchCount).toBe(1);
+    const confResolved = await getCloudSyncConfig(testDb);
+    expect(confResolved.lastSyncStatus).toBe('success');
+    expect(confResolved.conflictVerified).toBeUndefined();
+  });
+
+  it('paginates through GitHub Gist list to discover backup gist on page 2', async () => {
+    const requestedPages: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (url.includes('/gists?per_page=100') && method === 'GET') {
+        requestedPages.push(url);
+        if (url.includes('&page=1')) {
+          const page1 = Array.from({ length: 100 }, (_, i) => ({
+            id: `gist_other_${i}`,
+            public: false,
+            files: { [`note_${i}.md`]: { filename: `note_${i}.md` } }
+          }));
+          return new Response(JSON.stringify(page1), {
+            status: 200,
+            headers: {
+              link: '<https://api.github.com/gists?per_page=100&page=2>; rel="next"'
+            }
+          });
+        }
+        if (url.includes('&page=2')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'gist_page2_backup',
+                public: false,
+                updated_at: '2026-12-30T09:00:00Z',
+                files: { [CLOUD_GIST_FILENAME]: { filename: CLOUD_GIST_FILENAME } }
+              }
+            ]),
+            { status: 200 }
+          );
+        }
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const found = await findExistingBackupGist('ghp_many_gists_token');
+    expect(found?.id).toBe('gist_page2_backup');
+    expect(requestedPages).toHaveLength(2);
+    expect(requestedPages[0]).toContain('page=1');
+    expect(requestedPages[1]).toContain('page=2');
   });
 });

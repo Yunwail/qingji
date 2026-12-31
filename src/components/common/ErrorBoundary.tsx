@@ -54,8 +54,26 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     this.setState({ hasError: false, error: null, exporting: false, exportStatus: null });
   };
 
-  private handleReloadLatest = (): void => {
-    window.location.reload();
+  private handleReloadLatest = async (): Promise<void> => {
+    if (!isChunkLoadError(this.state.error)) {
+      window.location.reload();
+      return;
+    }
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((reg) => reg.unregister().catch(() => false)));
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)));
+      }
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('_r', String(Date.now()));
+      window.location.replace(nextUrl.toString());
+    } catch {
+      window.location.reload();
+    }
   };
 
   private handleEmergencyExport = async (): Promise<void> => {
@@ -118,7 +136,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         setTimeout(() => {
           document.body.removeChild(a);
           URL.revokeObjectURL(url);
-        }, 200);
+        }, 10_000);
         this.setState({
           exporting: false,
           exportStatus: '已通过离线直出模式抢救导出 qingji-emergency-dump.json'

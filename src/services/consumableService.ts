@@ -81,10 +81,11 @@ export function computeConsumableMetrics(
     usedDays = diff < 0 ? 0 : diff + 1;
   }
 
-  const costPerDayCents = usedDays > 0 ? Math.round(item.totalAmountCents / usedDays) : null;
-  const costPerUseCents = item.usedCount > 0 ? Math.round(item.totalAmountCents / item.usedCount) : null;
+  const hasCost = item.totalAmountCents > 0;
+  const costPerDayCents = hasCost && usedDays > 0 ? Math.round(item.totalAmountCents / usedDays) : null;
+  const costPerUseCents = hasCost && item.usedCount > 0 ? Math.round(item.totalAmountCents / item.usedCount) : null;
   const plannedUnitCostCents =
-    item.totalUnits && item.totalUnits > 0 ? Math.round(item.totalAmountCents / item.totalUnits) : null;
+    hasCost && item.totalUnits && item.totalUnits > 0 ? Math.round(item.totalAmountCents / item.totalUnits) : null;
   const remainingUnits =
     item.totalUnits && item.totalUnits > 0 ? Math.max(0, item.totalUnits - item.usedCount) : null;
   const unitProgressPercent =
@@ -107,12 +108,12 @@ export function computeConsumableMetrics(
       estimatedTotalDays = Math.max(usedDays + 1, Math.round(usedDays / consumedRatio));
       estimatedRemainingDays = Math.max(1, estimatedTotalDays - usedDays);
       estimatedFinishDate = addDaysToDateString(todayStr, estimatedRemainingDays);
-      estimatedFinalCostPerDayCents = Math.round(item.totalAmountCents / estimatedTotalDays);
+      estimatedFinalCostPerDayCents = hasCost ? Math.round(item.totalAmountCents / estimatedTotalDays) : null;
     }
     if (item.usedCount > 0) {
       estimatedTotalUses = Math.max(item.usedCount + 1, Math.round(item.usedCount / consumedRatio));
       estimatedRemainingUses = Math.max(1, estimatedTotalUses - item.usedCount);
-      estimatedFinalCostPerUseCents = Math.round(item.totalAmountCents / estimatedTotalUses);
+      estimatedFinalCostPerUseCents = hasCost ? Math.round(item.totalAmountCents / estimatedTotalUses) : null;
     }
   }
 
@@ -120,7 +121,7 @@ export function computeConsumableMetrics(
   let habitCostPerUseCents: number | null = null;
   if (usedDays > 0 && item.habitUsesPerWeek && item.habitUsesPerWeek > 0) {
     habitEstimatedUses = Math.max(1, Math.round((usedDays * item.habitUsesPerWeek) / 7));
-    habitCostPerUseCents = Math.round(item.totalAmountCents / habitEstimatedUses);
+    habitCostPerUseCents = hasCost ? Math.round(item.totalAmountCents / habitEstimatedUses) : null;
   }
 
   let daysUntilExpiry: number | null = null;
@@ -241,8 +242,8 @@ export async function createConsumable(
 ): Promise<ConsumableItem> {
   const name = input.name.trim();
   if (!name) throw new Error('请填写消耗品名称');
-  if (!Number.isSafeInteger(input.totalAmountCents) || input.totalAmountCents <= 0 || input.totalAmountCents > MAX_AMOUNT_CENTS) {
-    throw new Error('总金额必须大于 0');
+  if (!Number.isSafeInteger(input.totalAmountCents) || input.totalAmountCents < 0 || input.totalAmountCents > MAX_AMOUNT_CENTS) {
+    throw new Error('总金额不能为负数且需在安全范围内');
   }
   if (!isValidDateString(input.purchaseDate)) {
     throw new Error(`购买日期格式无效: ${input.purchaseDate}`);
@@ -263,6 +264,9 @@ export async function createConsumable(
     async () => {
       let transactionId: string | undefined = input.existingTransactionId;
       if (!transactionId && input.syncTransaction) {
+        if (input.totalAmountCents <= 0) {
+          throw new Error('同步记账时总金额必须大于 0');
+        }
         if (!input.accountId || !input.expenseCategoryId) {
           throw new Error('勾选同步记账时请选择付款账户与支出分类');
         }
@@ -373,8 +377,8 @@ export async function updateConsumable(
   };
 
   if (!next.name) throw new Error('物品名称不能为空');
-  if (!Number.isSafeInteger(next.totalAmountCents) || next.totalAmountCents <= 0 || next.totalAmountCents > MAX_AMOUNT_CENTS) {
-    throw new Error('总金额必须大于 0 且在安全范围内');
+  if (!Number.isSafeInteger(next.totalAmountCents) || next.totalAmountCents < 0 || next.totalAmountCents > MAX_AMOUNT_CENTS) {
+    throw new Error('总金额不能为负数且需在安全范围内');
   }
   await targetDb.consumables.put(next);
   return next;

@@ -56,6 +56,14 @@ describe('careRoutineService (laundry / underwear / socks interval tracker)', ()
     await restoreBackupJson(json, testDb);
     expect(await testDb.careRoutines.count()).toBe(4);
 
+    // 未来日期文案、NaN 周期与非法时间校验
+    const futureItem = await checkInCareRoutine('care_underwear', { date: '2026-10-10', time: '09:00' }, testDb);
+    const futureSt = computeCareRoutineStatus(futureItem, nowMs);
+    expect(futureSt.elapsedLabel).toBe('计划于 10-10 09:00');
+
+    await expect(createCareRoutine({ name: '非法周期', intervalDays: Number.NaN }, testDb)).rejects.toThrow();
+    await expect(checkInCareRoutine('care_underwear', { date: '2026-10-04', time: '25:00' }, testDb)).rejects.toThrow('时间格式无效');
+
     await testDb.delete();
   });
 });

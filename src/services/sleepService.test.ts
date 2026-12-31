@@ -312,4 +312,112 @@ describe('sleepService & Huawei Image 2 calibration logic', () => {
 
     await testDb.delete();
   });
+
+  it('enforces single-record-per-day on date change, validates time/HR/SpO2, and resolves cross-year leap day', async () => {
+    // 1. 跨年闰日解析（2025-01-05 解析「2月29日」应回落至 2024-02-29）
+    const leap = parseHuaweiVisionJson('{"date":"2月29日","hours":7,"minutes":15}', '2025-01-05');
+    expect(leap.date).toBe('2024-02-29');
+
+    // 2. 编辑已有记录改到冲突日期必须抛错
+    const testDb = new QingJiDB(`test_sleep_guard_${Date.now()}_${Math.random()}`);
+    await ensureDatabaseInitialized(testDb);
+    const r1 = await upsertSleepRecord(
+      {
+        date: '2026-12-28',
+        fallAsleepTime: '00:30',
+        wakeUpTime: '07:30',
+        totalSleepMinutes: 420,
+        deepPct: 24,
+        lightPct: 58,
+        remPct: 18,
+        awakeCount: 0
+      },
+      testDb
+    );
+    await upsertSleepRecord(
+      {
+        date: '2026-12-29',
+        fallAsleepTime: '01:00',
+        wakeUpTime: '08:00',
+        totalSleepMinutes: 420,
+        deepPct: 22,
+        lightPct: 60,
+        remPct: 18,
+        awakeCount: 1
+      },
+      testDb
+    );
+
+    await expect(
+      upsertSleepRecord(
+        {
+          id: r1.id,
+          date: '2026-12-29',
+          fallAsleepTime: '00:30',
+          wakeUpTime: '07:30',
+          totalSleepMinutes: 420,
+          deepPct: 24,
+          lightPct: 58,
+          remPct: 18,
+          awakeCount: 0
+        },
+        testDb
+      )
+    ).rejects.toThrow('已有睡眠记录');
+
+    // 3. 非法时间与心率/血氧倒挂拦截
+    await expect(
+      upsertSleepRecord(
+        {
+          date: '2026-12-30',
+          fallAsleepTime: '25:00',
+          wakeUpTime: '08:00',
+          totalSleepMinutes: 420,
+          deepPct: 22,
+          lightPct: 60,
+          remPct: 18,
+          awakeCount: 0
+        },
+        testDb
+      )
+    ).rejects.toThrow('时间格式无效');
+
+    await expect(
+      upsertSleepRecord(
+        {
+          date: '2026-12-30',
+          fallAsleepTime: '00:30',
+          wakeUpTime: '08:00',
+          totalSleepMinutes: 420,
+          deepPct: 22,
+          lightPct: 60,
+          remPct: 18,
+          awakeCount: 0,
+          minHr: 80,
+          maxHr: 60
+        },
+        testDb
+      )
+    ).rejects.toThrow('最低心率不能高于最高心率');
+
+    await expect(
+      upsertSleepRecord(
+        {
+          date: '2026-12-30',
+          fallAsleepTime: '00:30',
+          wakeUpTime: '08:00',
+          totalSleepMinutes: 420,
+          deepPct: 22,
+          lightPct: 60,
+          remPct: 18,
+          awakeCount: 0,
+          minSpo2: 99,
+          maxSpo2: 95
+        },
+        testDb
+      )
+    ).rejects.toThrow('最低血氧不能高于最高血氧');
+
+    await testDb.delete();
+  });
 });

@@ -137,6 +137,8 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
   const [drafts, setDrafts] = useState<SleepDraft[]>([]);
   const [activeDraftIdx, setActiveDraftIdx] = useState(0);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [reclassifying, setReclassifying] = useState(false);
+  const [showAllRecords, setShowAllRecords] = useState(false);
 
   // 详情 / 编辑弹窗
   const [detailRecord, setDetailRecord] = useState<SleepRecord | null>(null);
@@ -388,7 +390,7 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
     };
   }, [detailRecord, isDark]);
 
-  // 批量 / 单张上传华为睡眠图 2
+  // 批量 / 单张上传华为睡眠图 2（单张异常隔离，避免一张失败阻断整批）
   const handleSelectImages = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
@@ -397,20 +399,36 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
     try {
       const aiConfig = await getAIConfig();
       const parsedDrafts: SleepDraft[] = [];
+      const failedNames: string[] = [];
 
       for (let i = 0; i < files.length; i += 1) {
         setParsingStatus({ active: true, current: i + 1, total: files.length });
-        const draft = await parseHuaweiImage2DualEngine({
-          file: files[i],
-          aiConfig,
-          personalMinHrBaseline: hrBaseline.baselineMinHr ?? undefined
-        });
-        parsedDrafts.push(draft);
+        try {
+          const draft = await parseHuaweiImage2DualEngine({
+            file: files[i],
+            aiConfig,
+            personalMinHrBaseline: hrBaseline.baselineMinHr ?? undefined
+          });
+          parsedDrafts.push(draft);
+        } catch {
+          failedNames.push(files[i].name || `第${i + 1}张`);
+        }
       }
 
-      setEditingRecordId(null);
-      setDrafts(parsedDrafts);
-      setActiveDraftIdx(0);
+      if (parsedDrafts.length > 0) {
+        setEditingRecordId(null);
+        setDrafts(parsedDrafts);
+        setActiveDraftIdx(0);
+      }
+      if (failedNames.length > 0) {
+        const namePreview = failedNames.slice(0, 2).join('、') + (failedNames.length > 2 ? ' 等' : '');
+        onToast(
+          parsedDrafts.length > 0
+            ? `有 ${failedNames.length} 张截图解析失败（${namePreview}），其余已载入`
+            : `${failedNames.length} 张截图均解析失败（${namePreview}），请检查图片清晰度`,
+          'error'
+        );
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : '睡眠截图解析失败', 'error');
     } finally {
@@ -895,19 +913,28 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
               {sleepRecords.some((r) => (r.hrSeries?.length ?? 0) >= 8) && (
                 <button
                   type="button"
+                  disabled={reclassifying}
                   onClick={async () => {
-                    const res = await reclassifyAllStoredSleepRecords();
-                    onToast(
-                      res.updated > 0
-                        ? `已重算 ${res.checked} 晚心率曲线，更新 ${res.updated} 晚分型`
-                        : `已核验 ${res.checked} 晚心率曲线，分型均为最新`,
-                      'success'
-                    );
+                    if (reclassifying) return;
+                    setReclassifying(true);
+                    try {
+                      const res = await reclassifyAllStoredSleepRecords();
+                      onToast(
+                        res.updated > 0
+                          ? `已重算 ${res.checked} 晚心率曲线，更新 ${res.updated} 晚分型`
+                          : `已核验 ${res.checked} 晚心率曲线，分型均为最新`,
+                        'success'
+                      );
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : '重算心率分型失败', 'error');
+                    } finally {
+                      setReclassifying(false);
+                    }
                   }}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300 active:scale-95 transition"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300 active:scale-95 transition disabled:opacity-50"
                 >
-                  <RefreshCw className="w-3 h-3" />
-                  重算分型
+                  <RefreshCw className={`w-3 h-3 ${reclassifying ? 'animate-spin' : ''}`} />
+                  {reclassifying ? '重算中...' : '重算分型'}
                 </button>
               )}
               <span className="text-[10px] text-slate-400">点行看曲线</span>
@@ -926,7 +953,7 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {sleepRecords.slice(0, 30).map((rec) => {
+                {(showAllRecords ? sleepRecords : sleepRecords.slice(0, 30)).map((rec) => {
                   const curveInfo = rec.hrCurveType ? HR_CURVE_META[rec.hrCurveType] : null;
                   const shortCurve = curveInfo?.shortLabel ?? '--';
                   return (
@@ -961,6 +988,15 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
               </tbody>
             </table>
           </div>
+          {sleepRecords.length > 30 && (
+            <button
+              type="button"
+              onClick={() => setShowAllRecords((v) => !v)}
+              className="w-full py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-[11px] font-bold text-slate-500 hover:text-slate-700 dark:text-slate-400"
+            >
+              {showAllRecords ? '收起历史档案（仅展示最近 30 晚）' : `展开全部 ${sleepRecords.length} 晚睡眠档案`}
+            </button>
+          )}
         </div>
       )}
 
@@ -1295,7 +1331,13 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
                       <button
                         key={curveKey}
                         type="button"
-                        onClick={() => updateActiveDraft({ hrCurveType: curveKey })}
+                        onClick={() =>
+                          updateActiveDraft({
+                            hrCurveType: curveKey,
+                            hrCurveReason: '用户手动确认心率恢复曲线分型',
+                            hrCurveMismatchHint: undefined
+                          })
+                        }
                         className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition ${
                           active
                             ? 'text-white border-transparent shadow-sm'
@@ -1376,8 +1418,14 @@ export function SleepTab({ isDark, onOpenAISettings, onToast }: SleepTabProps) {
 
       {/* ==================== 单晚睡眠 & 心率曲线详情弹窗 ==================== */}
       {detailRecord && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center">
-          <div className="w-full max-w-lg max-h-[88vh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl">
+        <div
+          onClick={() => setDetailRecord(null)}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[88vh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+          >
             <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <div className="text-sm font-extrabold text-slate-900 dark:text-white">

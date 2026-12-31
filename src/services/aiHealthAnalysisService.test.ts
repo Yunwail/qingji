@@ -102,4 +102,49 @@ describe('aiHealthAnalysisService', () => {
     expect(localReply).toContain('睡眠与夜间心率');
     expect(localReply).toContain('补剂与家庭药箱');
   });
+
+  it('filters recent 30-day caffeinated drinks accurately without pollution from older records', () => {
+    const oldDrink: DrinkLog = {
+      id: 'd_old',
+      name: '超期45天前浓美式',
+      category: 'coffee',
+      date: '2026-09-01',
+      time: '20:30',
+      consumedAt: buildConsumedTimestamp('2026-09-01', '20:30'),
+      caffeineMg: 220,
+      volumeMl: 480,
+      priceCents: 1500,
+      note: '',
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+    const recentDrink: DrinkLog = {
+      id: 'd_recent',
+      name: '瑞幸冰美式',
+      category: 'coffee',
+      date: '2026-10-25',
+      time: '10:00',
+      consumedAt: buildConsumedTimestamp('2026-10-25', '10:00'),
+      caffeineMg: 180,
+      volumeMl: 480,
+      priceCents: 990,
+      note: '',
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+
+    const summary = buildHealthContextSummary({
+      drinkLogs: [oldDrink, recentDrink],
+      sleepRecords: [],
+      consumables: [],
+      nowMs: buildConsumedTimestamp('2026-10-28', '12:00')
+    });
+
+    const recentLine = summary.contextText
+      .split('\n')
+      .find((line) => line.startsWith('【实时与近30天咖啡因代谢】'))!;
+    expect(recentLine).toContain('瑞幸冰美式');
+    expect(recentLine).not.toContain('超期45天前浓美式');
+    expect(recentLine).toContain('16:00 后饮用 0 次');
+  });
 });

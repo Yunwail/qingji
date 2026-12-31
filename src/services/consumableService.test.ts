@@ -286,4 +286,49 @@ describe('Consumable lifecycle & per-day / per-use cost tracking', () => {
     expect(await testDb.drinkLogs.count()).toBe(0);
     expect(await testDb.transactions.count()).toBe(1);
   });
+
+  it('allows zero-cost gift consumables without ledger sync, preserves in backup, and rejects zero-cost ledger sync', async () => {
+    const gift = await createConsumable(
+      {
+        name: '赠品维生素C',
+        categoryLabel: '维生素补剂',
+        totalAmountCents: 0,
+        trackingMode: 'usage',
+        startImmediately: true,
+        purchaseDate: '2026-12-20',
+        openedDate: '2026-12-20',
+        totalUnits: 30
+      },
+      testDb
+    );
+    expect(gift.totalAmountCents).toBe(0);
+    const m = computeConsumableMetrics(gift, '2026-12-25');
+    expect(m.costPerDayCents).toBeNull();
+    expect(m.costPerUseCents).toBeNull();
+    expect(m.plannedUnitCostCents).toBeNull();
+
+    // 0 元消耗品备份导出与 Zod 恢复必须通过
+    const backup = await exportBackupJson(testDb);
+    await testDb.consumables.clear();
+    await restoreBackupJson(backup, testDb);
+    expect((await testDb.consumables.get(gift.id))?.totalAmountCents).toBe(0);
+
+    // 勾选同步记账但总价为 0 时必须拦截
+    await expect(
+      createConsumable(
+        {
+          name: '无效同步赠品',
+          categoryLabel: '维生素补剂',
+          totalAmountCents: 0,
+          trackingMode: 'usage',
+          startImmediately: true,
+          purchaseDate: '2026-12-20',
+          syncTransaction: true,
+          accountId: 'acc_wechat',
+          expenseCategoryId: 'cat_s_other_med'
+        },
+        testDb
+      )
+    ).rejects.toThrow('同步记账时总金额必须大于 0');
+  });
 });

@@ -973,7 +973,7 @@ const BackupDataSchema = z.object({
         id: z.string().min(1),
         name: z.string().min(1),
         categoryLabel: z.string(),
-        totalAmountCents: z.number().int().positive(),
+        totalAmountCents: z.number().int().nonnegative(),
         trackingMode: z.enum(['daily', 'usage']),
         status: z.enum(['unopened', 'in_use', 'finished']),
         purchaseDate: z.string().refine(isValidDateString, '无效日期'),

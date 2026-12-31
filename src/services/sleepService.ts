@@ -321,13 +321,21 @@ export function parseHuaweiVisionJson(rawText: string, todayStr = getLocalDateSt
       const md = /(\d{1,2})\s*[月/.-]\s*(\d{1,2})/.exec(rawDate);
       if (md) {
         const curYear = Number(todayStr.slice(0, 4));
-        const mm = String(Number(md[1])).padStart(2, '0');
+        const curMonth = Number(todayStr.slice(5, 7));
+        const mmNum = Number(md[1]);
+        const mm = String(mmNum).padStart(2, '0');
         const dd = String(Number(md[2])).padStart(2, '0');
-        const candidate = `${curYear}-${mm}-${dd}`;
+        const targetYear = mmNum > curMonth + 1 ? curYear - 1 : curYear;
+        let candidate = `${targetYear}-${mm}-${dd}`;
+        if (!isValidDateString(candidate) && targetYear === curYear) {
+          // 兼容跨年补传上一年闰日截图（如 2025-01 解析 2月29日 -> 2024-02-29）
+          const prevYearCandidate = `${curYear - 1}-${mm}-${dd}`;
+          if (isValidDateString(prevYearCandidate)) {
+            candidate = prevYearCandidate;
+          }
+        }
         if (isValidDateString(candidate)) {
-          // 若识别出 12 月而当前是 1 月，则归属上一年
-          const curMonth = Number(todayStr.slice(5, 7));
-          date = Number(mm) > curMonth + 1 ? `${curYear - 1}-${mm}-${dd}` : candidate;
+          date = candidate;
         }
       }
     }
@@ -710,6 +718,8 @@ export interface UpsertSleepInput {
   note?: string;
 }
 
+const SLEEP_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 /** 新增或按同日期覆盖更新睡眠记录（保证每天只有一条干净的夜间睡眠主记录） */
 export async function upsertSleepRecord(
   input: UpsertSleepInput,
@@ -718,80 +728,116 @@ export async function upsertSleepRecord(
   if (!isValidDateString(input.date)) {
     throw new Error('请选择有效的睡眠日期');
   }
-  const totalSleepMinutes = Math.max(30, Math.round(input.totalSleepMinutes));
-  const deepPct = Math.min(100, Math.max(0, Math.round(input.deepPct)));
-  const remPct = Math.min(100 - deepPct, Math.max(0, Math.round(input.remPct)));
+  if (!SLEEP_TIME_RE.test(input.fallAsleepTime) || !SLEEP_TIME_RE.test(input.wakeUpTime)) {
+    throw new Error('入睡或醒来时间格式无效（需为 HH:mm）');
+  }
+  if (
+    input.minHr !== undefined &&
+    input.maxHr !== undefined &&
+    Number.isFinite(input.minHr) &&
+    Number.isFinite(input.maxHr) &&
+    input.minHr > input.maxHr
+  ) {
+    throw new Error('最低心率不能高于最高心率');
+  }
+  if (
+    input.minSpo2 !== undefined &&
+    input.maxSpo2 !== undefined &&
+    Number.isFinite(input.minSpo2) &&
+    Number.isFinite(input.maxSpo2) &&
+    input.minSpo2 > input.maxSpo2
+  ) {
+    throw new Error('最低血氧不能高于最高血氧');
+  }
+
+  const safeTotalMin = Number.isFinite(input.totalSleepMinutes) ? input.totalSleepMinutes : 420;
+  const safeDeepPct = Number.isFinite(input.deepPct) ? input.deepPct : 0;
+  const safeRemPct = Number.isFinite(input.remPct) ? input.remPct : 0;
+  const safeAwake = Number.isFinite(input.awakeCount) ? input.awakeCount : 0;
+
+  const totalSleepMinutes = Math.max(30, Math.round(safeTotalMin));
+  const deepPct = Math.min(100, Math.max(0, Math.round(safeDeepPct)));
+  const remPct = Math.min(100 - deepPct, Math.max(0, Math.round(safeRemPct)));
   const lightPct = Math.max(0, 100 - deepPct - remPct);
 
   const deepMinutes = Math.round((totalSleepMinutes * deepPct) / 100);
   const remMinutes = Math.round((totalSleepMinutes * remPct) / 100);
   const lightMinutes = Math.max(0, totalSleepMinutes - deepMinutes - remMinutes);
+  const awakeCount = Math.max(0, Math.round(safeAwake));
 
   const { fallAsleepAt, wakeUpAt } = buildSleepTimestamps(input.date, input.fallAsleepTime, input.wakeUpTime);
   const now = Date.now();
 
-  // 若未传 id，检查同一日期是否已有记录，有则原地更新避免重复
-  let existing: SleepRecord | undefined;
-  if (input.id) {
-    existing = await targetDb.sleepRecords.get(input.id);
-  } else {
-    existing = await targetDb.sleepRecords.where('date').equals(input.date).first();
-  }
+  return targetDb.transaction('rw', [targetDb.sleepRecords], async () => {
+    let existing: SleepRecord | undefined;
+    if (input.id) {
+      existing = await targetDb.sleepRecords.get(input.id);
+      const sameDate = await targetDb.sleepRecords.where('date').equals(input.date).first();
+      if (sameDate && sameDate.id !== existing?.id) {
+        throw new Error(`${input.date} 已有睡眠记录，请先删除或直接编辑当日记录`);
+      }
+    } else {
+      existing = await targetDb.sleepRecords.where('date').equals(input.date).first();
+    }
 
-  const sleepScore =
-    typeof input.sleepScore === 'number' && Number.isFinite(input.sleepScore)
-      ? Math.min(100, Math.max(0, Math.round(input.sleepScore)))
-      : computeObjectiveSleepScore({
-          totalSleepMinutes,
-          deepPct,
-          remPct,
-          awakeCount: Math.max(0, Math.round(input.awakeCount)),
-          deepContinuity: input.deepContinuity
-        });
+    const sleepScore =
+      typeof input.sleepScore === 'number' && Number.isFinite(input.sleepScore)
+        ? Math.min(100, Math.max(0, Math.round(input.sleepScore)))
+        : computeObjectiveSleepScore({
+            totalSleepMinutes,
+            deepPct,
+            remPct,
+            awakeCount,
+            deepContinuity: input.deepContinuity
+          });
 
-  const record: SleepRecord = {
-    id: existing?.id ?? input.id ?? generateId('sleep'),
-    date: input.date,
-    fallAsleepTime: input.fallAsleepTime,
-    wakeUpTime: input.wakeUpTime,
-    fallAsleepAt,
-    wakeUpAt,
-    totalSleepMinutes,
-    deepPct,
-    lightPct,
-    remPct,
-    deepMinutes,
-    lightMinutes,
-    remMinutes,
-    awakeCount: Math.max(0, Math.round(input.awakeCount)),
-    deepContinuity: input.deepContinuity !== undefined ? Math.round(input.deepContinuity) : undefined,
-    sleepScore,
-    minHr: input.minHr,
-    maxHr: input.maxHr,
-    avgHr: input.avgHr,
-    first2hAvgHr: input.first2hAvgHr,
-    deepSleepAvgHr: input.deepSleepAvgHr,
-    remAvgHr: input.remAvgHr,
-    hrNadirOffsetMin: input.hrNadirOffsetMin,
-    hrNadirTime: input.hrNadirTime,
-    hrDipLatencyMin: input.hrDipLatencyMin,
-    hrCurveType: input.hrCurveType,
-    hrCurveReason: input.hrCurveReason?.trim() || undefined,
-    minSpo2: input.minSpo2,
-    maxSpo2: input.maxSpo2,
-    breathingQuality: input.breathingQuality,
-    hrSeries: input.hrSeries,
-    stageSegments: input.stageSegments,
-    confounders: input.confounders && input.confounders.length > 0 ? input.confounders : undefined,
-    subjectiveFeeling: input.subjectiveFeeling,
-    source: input.source ?? existing?.source ?? 'manual',
-    note: (input.note ?? '').trim(),
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now
-  };
+    const record: SleepRecord = {
+      id: existing?.id ?? input.id ?? generateId('sleep'),
+      date: input.date,
+      fallAsleepTime: input.fallAsleepTime,
+      wakeUpTime: input.wakeUpTime,
+      fallAsleepAt,
+      wakeUpAt,
+      totalSleepMinutes,
+      deepPct,
+      lightPct,
+      remPct,
+      deepMinutes,
+      lightMinutes,
+      remMinutes,
+      awakeCount,
+      deepContinuity:
+        input.deepContinuity !== undefined && Number.isFinite(input.deepContinuity)
+          ? Math.round(input.deepContinuity)
+          : undefined,
+      sleepScore,
+      minHr: input.minHr,
+      maxHr: input.maxHr,
+      avgHr: input.avgHr,
+      first2hAvgHr: input.first2hAvgHr,
+      deepSleepAvgHr: input.deepSleepAvgHr,
+      remAvgHr: input.remAvgHr,
+      hrNadirOffsetMin: input.hrNadirOffsetMin,
+      hrNadirTime: input.hrNadirTime,
+      hrDipLatencyMin: input.hrDipLatencyMin,
+      hrCurveType: input.hrCurveType,
+      hrCurveReason: input.hrCurveReason?.trim() || undefined,
+      minSpo2: input.minSpo2,
+      maxSpo2: input.maxSpo2,
+      breathingQuality: input.breathingQuality,
+      hrSeries: input.hrSeries,
+      stageSegments: input.stageSegments,
+      confounders: input.confounders && input.confounders.length > 0 ? input.confounders : undefined,
+      subjectiveFeeling: input.subjectiveFeeling,
+      source: input.source ?? existing?.source ?? 'manual',
+      note: (input.note ?? '').trim(),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now
+    };
 
-  await targetDb.sleepRecords.put(record);
-  return record;
+    await targetDb.sleepRecords.put(record);
+    return record;
+  });
 }
 
 export async function deleteSleepRecord(id: string, targetDb: QingJiDB = db): Promise<void> {

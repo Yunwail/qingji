@@ -228,15 +228,17 @@ export function computeSupplementItemStats(
     }
   }
 
-  // 计算当前连续达标天数（若今天还没打卡但昨天达标，从昨天起顺延，不提前判 0）
+  // 计算当前连续达标天数（解除 30 天截断，按自然日回溯至 openStart，上限 3650 天）
   let currentStreak = 0;
   if (plan.scheduleType === 'daily') {
     const todayDone = (logsByDate.get(todayStr)?.length ?? 0) >= plan.timesPerDay;
     let cursor = todayDone ? todayStr : addDaysToDateString(todayStr, -1);
-    while (cursor >= effectiveStart) {
+    let steps = 0;
+    while (cursor >= openStart && steps < 3650) {
       const done = (logsByDate.get(cursor)?.length ?? 0) >= plan.timesPerDay;
       if (!done) break;
       currentStreak += 1;
+      steps += 1;
       cursor = addDaysToDateString(cursor, -1);
     }
   }
@@ -255,16 +257,25 @@ export function computeSupplementItemStats(
       ? Math.floor(remainingUnits / dailyUnits)
       : baseMetrics.estimatedRemainingDays;
 
-  let costPerDayByPlanCents: number | null = baseMetrics.costPerDayCents;
-  if (!isCountOnly && plan.scheduleType === 'daily' && item.totalUnits && item.totalUnits > 0 && dailyUnits > 0) {
+  let costPerDayByPlanCents: number | null = item.totalAmountCents > 0 ? baseMetrics.costPerDayCents : null;
+  if (
+    item.totalAmountCents > 0 &&
+    !isCountOnly &&
+    plan.scheduleType === 'daily' &&
+    item.totalUnits &&
+    item.totalUnits > 0 &&
+    dailyUnits > 0
+  ) {
     const plannedTotalDays = item.totalUnits / dailyUnits;
     costPerDayByPlanCents = Math.round(item.totalAmountCents / Math.max(1, plannedTotalDays));
   }
 
   const costPerUseCents =
-    totalCheckInTimes > 0
-      ? Math.round(item.totalAmountCents / totalCheckInTimes)
-      : baseMetrics.costPerUseCents;
+    item.totalAmountCents > 0
+      ? totalCheckInTimes > 0
+        ? Math.round(item.totalAmountCents / totalCheckInTimes)
+        : baseMetrics.costPerUseCents
+      : null;
 
   const sortedLogs = [...item.usageLogs].sort((a, b) =>
     a.date === b.date
@@ -442,17 +453,46 @@ export function computeHealthSupplementsOverview(
   const overallAdherence30d =
     validCells.length > 0 ? Math.round((fullDays / validCells.length) * 100) : null;
 
-  // 综合全勤连续天数
+  // 综合全勤连续天数（解除 30 天热力图截断，按自然日逐日回溯至最早 openStart，上限 3650 天）
   let overallStreakDays = 0;
-  if (validCells.length > 0) {
-    const rev = [...validCells].reverse();
-    let idx = 0;
-    if (rev[0]?.date === todayStr && rev[0].level < 2) {
-      idx = 1; // 今天尚未全部打完，看截至昨天的连续纪录
+  if (activeDaily.length > 0) {
+    const dailyMeta = activeDaily.map((item) => {
+      const plan = resolveHealthPlan(item);
+      const openStart = item.openedDate && isValidDateString(item.openedDate) ? item.openedDate : item.purchaseDate;
+      const countByDate = new Map<string, number>();
+      for (const l of item.usageLogs) {
+        countByDate.set(l.date, (countByDate.get(l.date) ?? 0) + 1);
+      }
+      return { openStart, targetTimes: plan.timesPerDay, countByDate };
+    });
+
+    let earliestOpen = todayStr;
+    for (const m of dailyMeta) {
+      if (m.openStart < earliestOpen) earliestOpen = m.openStart;
     }
-    while (idx < rev.length && rev[idx].level === 2) {
+
+    const checkDayFull = (d: string): 'none' | 'full' | 'miss' => {
+      let eligible = 0;
+      let done = 0;
+      for (const m of dailyMeta) {
+        const taken = m.countByDate.get(d) ?? 0;
+        if (d < m.openStart && taken === 0) continue;
+        eligible += 1;
+        if (taken >= m.targetTimes) done += 1;
+      }
+      if (eligible === 0) return 'none';
+      return done >= eligible ? 'full' : 'miss';
+    };
+
+    const todayStatus = checkDayFull(todayStr);
+    let cursor = todayStatus === 'full' ? todayStr : addDaysToDateString(todayStr, -1);
+    let steps = 0;
+    while (cursor >= earliestOpen && steps < 3650) {
+      const status = checkDayFull(cursor);
+      if (status !== 'full') break;
       overallStreakDays += 1;
-      idx += 1;
+      steps += 1;
+      cursor = addDaysToDateString(cursor, -1);
     }
   }
 
@@ -517,7 +557,7 @@ export async function checkInSupplement(
     note?: string;
   } = {},
   targetDb: QingJiDB = db
-): Promise<ConsumableItem> {
+): Promise<{ item: ConsumableItem; reachedTotalUnits: boolean }> {
   const existing = await targetDb.consumables.get(itemId);
   if (!existing) throw new Error('未找到该补剂或药品记录');
   const plan = resolveHealthPlan(existing);
@@ -536,7 +576,7 @@ export async function checkInSupplement(
     },
     targetDb
   );
-  return res.item;
+  return { item: res.item, reachedTotalUnits: res.reachedTotalUnits };
 }
 
 /** 精准删除某一条补剂/药品打卡记录（支持今日及任意历史日期，自动回退库存与联动咖啡因） */
@@ -574,24 +614,36 @@ export async function undoSupplementCheckInForDate(
 export async function checkInAllRemainingToday(
   todayStr: string = getLocalDateString(),
   targetDb: QingJiDB = db
-): Promise<number> {
+): Promise<{ checkedCount: number; reachedItems: Array<{ id: string; name: string }> }> {
   const all = await targetDb.consumables.toArray();
   const activeDaily = all.filter(
     (i) => i.syncToHealth && i.status === 'in_use' && resolveHealthPlan(i).scheduleType === 'daily'
   );
 
   let checkedCount = 0;
+  const reachedItems: Array<{ id: string; name: string }> = [];
+  const reachedIds = new Set<string>();
   const nowTime = getLocalTimeString();
 
   for (const item of activeDaily) {
+    const plan = resolveHealthPlan(item);
     const prog = getDailyDoseProgress(item, todayStr);
     const remainingTimes = Math.max(0, prog.targetTimes - prog.takenTimes);
     for (let k = 0; k < remainingTimes; k += 1) {
-      await checkInSupplement(item.id, { date: todayStr, time: nowTime }, targetDb);
+      const slot = plan.timeSlots[prog.takenTimes + k] ?? plan.timeSlots[0];
+      const { reachedTotalUnits } = await checkInSupplement(
+        item.id,
+        { date: todayStr, time: nowTime, slot },
+        targetDb
+      );
       checkedCount += 1;
+      if (reachedTotalUnits && !reachedIds.has(item.id)) {
+        reachedIds.add(item.id);
+        reachedItems.push({ id: item.id, name: item.name });
+      }
     }
   }
-  return checkedCount;
+  return { checkedCount, reachedItems };
 }
 
 /** 一键批量把已有消耗品勾选同步到「健康 → 补剂/药箱」 */

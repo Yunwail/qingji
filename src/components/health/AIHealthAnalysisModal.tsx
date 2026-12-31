@@ -62,11 +62,31 @@ export function AIHealthAnalysisModal({
   const [loading, setLoading] = useState(false);
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const sessionGenRef = useRef(0);
+
+  const abortOngoingRequest = () => {
+    sessionGenRef.current += 1;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setLoading(false);
+  };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      abortOngoingRequest();
+      return;
+    }
     void getAIConfig().then(setAiConfig);
   }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      abortOngoingRequest();
+    };
+  }, []);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -118,14 +138,19 @@ export function AIHealthAnalysisModal({
       return;
     }
 
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const myGen = sessionGenRef.current;
     setLoading(true);
     try {
       const reply = await askOnlineAIHealthAnalyst({
         config: aiConfig,
         contextText: snapshot.contextText,
         history: messages,
-        question: q
+        question: q,
+        signal: controller.signal
       });
+      if (myGen !== sessionGenRef.current || controller.signal.aborted) return;
       setMessages((prev) => [
         ...prev,
         {
@@ -136,6 +161,7 @@ export function AIHealthAnalysisModal({
         }
       ]);
     } catch (err) {
+      if (myGen !== sessionGenRef.current || controller.signal.aborted) return;
       const errMsg = err instanceof Error ? err.message : 'AI 健康分析请求失败';
       onToast(errMsg, 'error');
       const fallback = generateLocalHealthAnalysis(snapshotInput, q);
@@ -149,7 +175,12 @@ export function AIHealthAnalysisModal({
         }
       ]);
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      if (myGen === sessionGenRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -180,7 +211,11 @@ export function AIHealthAnalysisModal({
           {messages.length > 0 && (
             <button
               type="button"
-              onClick={() => setMessages([])}
+              onClick={() => {
+                if (!window.confirm('确认清空当前健康分析对话？')) return;
+                abortOngoingRequest();
+                setMessages([]);
+              }}
               className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500"
               aria-label="清空对话"
             >

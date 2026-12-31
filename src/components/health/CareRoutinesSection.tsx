@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db/database';
-import type { CareRoutineItem } from '../../types';
+import type { CareRoutineItem, CareRoutineLog } from '../../types';
 import {
   CARE_INTERVAL_PRESETS,
   CARE_ROUTINE_TEMPLATES,
@@ -110,9 +110,15 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
 
   // 详情 & 历史 & 补卡弹窗
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [showAllLogs, setShowAllLogs] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [backfillDate, setBackfillDate] = useState(getLocalDateString());
   const [backfillTime, setBackfillTime] = useState(getLocalTimeString());
   const [backfillNote, setBackfillNote] = useState('');
+
+  useEffect(() => {
+    setShowAllLogs(false);
+  }, [detailId]);
 
   useModalBackHandler(formOpen, () => setFormOpen(false), 'care_form_modal');
   useModalBackHandler(Boolean(detailId) && !formOpen, () => setDetailId(null), 'care_detail_modal');
@@ -133,6 +139,8 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
   );
 
   const handleQuickWash = async (item: CareRoutineItem) => {
+    if (busyId === item.id) return;
+    setBusyId(item.id);
     try {
       const now = new Date();
       await checkInCareRoutine(item.id, {
@@ -143,15 +151,23 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
       onToast(`已打卡「${item.name}」（${getLocalTimeString(now)}）`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '打卡失败', 'error');
+    } finally {
+      setBusyId(null);
     }
   };
 
-  const handleUndoLatest = async (item: CareRoutineItem) => {
-    const latest = item.logs[0];
-    if (!latest) return;
-    await deleteCareRoutineLog(item.id, latest.id);
-    setNowMs(Date.now());
-    onToast(`已撤销「${item.name}」最近一次打卡`, 'info');
+  const handleUndoLatest = async (item: CareRoutineItem, latest: CareRoutineLog | null) => {
+    if (!latest || busyId === item.id) return;
+    setBusyId(item.id);
+    try {
+      await deleteCareRoutineLog(item.id, latest.id);
+      setNowMs(Date.now());
+      onToast(`已撤销「${item.name}」最近一次打卡`, 'info');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '撤销失败', 'error');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const openNewForm = () => {
@@ -199,17 +215,27 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
   };
 
   const handleQuickAddTemplate = async (tpl: (typeof CARE_ROUTINE_TEMPLATES)[number]) => {
-    await createCareRoutine({
-      name: tpl.name,
-      icon: tpl.icon,
-      intervalDays: tpl.intervalDays,
-      note: tpl.note
-    });
-    onToast(`已加入「${tpl.name}」（每 ${tpl.intervalDays} 天提醒）`, 'success');
+    const key = `tpl_${tpl.name}`;
+    if (busyId === key) return;
+    setBusyId(key);
+    try {
+      await createCareRoutine({
+        name: tpl.name,
+        icon: tpl.icon,
+        intervalDays: tpl.intervalDays,
+        note: tpl.note
+      });
+      onToast(`已加入「${tpl.name}」（每 ${tpl.intervalDays} 天提醒）`, 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '添加失败', 'error');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleBackfill = async () => {
-    if (!detailItem) return;
+    if (!detailItem || busyId === detailItem.id) return;
+    setBusyId(detailItem.id);
     try {
       await checkInCareRoutine(detailItem.id, {
         date: backfillDate,
@@ -221,6 +247,8 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
       onToast(`已补记 ${backfillDate} ${backfillTime}「${detailItem.name}」`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '补记失败', 'error');
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -394,8 +422,9 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
                   {isToday && st.lastLog && (
                     <button
                       type="button"
-                      onClick={() => void handleUndoLatest(item)}
-                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-700"
+                      disabled={busyId === item.id}
+                      onClick={() => void handleUndoLatest(item, st.lastLog)}
+                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-700 disabled:opacity-45"
                       aria-label="撤销本次打卡"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
@@ -403,8 +432,9 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
                   )}
                   <button
                     type="button"
+                    disabled={busyId === item.id}
                     onClick={() => void handleQuickWash(item)}
-                    className={`px-3 py-2.5 rounded-2xl text-xs font-extrabold flex items-center gap-1 active:scale-95 transition ${
+                    className={`px-3 py-2.5 rounded-2xl text-xs font-extrabold flex items-center gap-1 active:scale-95 transition disabled:opacity-50 ${
                       isToday
                         ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-400/60'
                         : st.urgency === 'overdue'
@@ -450,8 +480,9 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
               <button
                 key={tpl.name}
                 type="button"
+                disabled={busyId === `tpl_${tpl.name}`}
                 onClick={() => void handleQuickAddTemplate(tpl)}
-                className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 active:scale-95 transition"
+                className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 active:scale-95 transition disabled:opacity-50"
               >
                 <Plus className="w-3 h-3 text-emerald-500" />
                 <span>{tpl.name}</span>
@@ -569,8 +600,14 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
 
       {/* ==================== 详情、补记与历史记录弹窗 ==================== */}
       {detailItem && detailStatus && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center">
-          <div className="w-full max-w-lg max-h-[86vh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl">
+        <div
+          onClick={() => setDetailId(null)}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[86vh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+          >
             <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
@@ -651,8 +688,9 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
                   />
                   <button
                     type="button"
+                    disabled={busyId === detailItem.id}
                     onClick={() => void handleBackfill()}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-500 text-white font-bold shrink-0"
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500 text-white font-bold shrink-0 disabled:opacity-50"
                   >
                     补记
                   </button>
@@ -674,28 +712,44 @@ export function CareRoutinesSection({ onToast }: CareRoutinesSectionProps) {
                 {detailItem.logs.length === 0 ? (
                   <div className="text-xs text-slate-400 py-5 text-center">尚无清洗打卡记录</div>
                 ) : (
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-100 dark:border-slate-800 overflow-hidden">
-                    {detailItem.logs.slice(0, 20).map((log) => (
-                      <div key={log.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                        <div className="font-mono text-slate-700 dark:text-slate-200">
-                          {log.date} {log.time}
-                          {log.note && <span className="font-sans text-slate-400 ml-2">{log.note}</span>}
+                  <>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-100 dark:border-slate-800 overflow-hidden">
+                      {(showAllLogs ? detailItem.logs : detailItem.logs.slice(0, 20)).map((log) => (
+                        <div key={log.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                          <div className="font-mono text-slate-700 dark:text-slate-200">
+                            {log.date} {log.time}
+                            {log.note && <span className="font-sans text-slate-400 ml-2">{log.note}</span>}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!window.confirm(`确认删除 ${log.date} ${log.time} 的清洗记录？`)) return;
+                              try {
+                                await deleteCareRoutineLog(detailItem.id, log.id);
+                                setNowMs(Date.now());
+                                onToast('已删除该条记录', 'info');
+                              } catch (err) {
+                                onToast(err instanceof Error ? err.message : '删除失败', 'error');
+                              }
+                            }}
+                            className="text-slate-400 hover:text-rose-500 p-1"
+                            aria-label="删除记录"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await deleteCareRoutineLog(detailItem.id, log.id);
-                            setNowMs(Date.now());
-                            onToast('已删除该条记录', 'info');
-                          }}
-                          className="text-slate-400 hover:text-rose-500 p-1"
-                          aria-label="删除记录"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                    {detailItem.logs.length > 20 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllLogs((v) => !v)}
+                        className="w-full py-1.5 text-[11px] font-bold text-slate-500 hover:text-slate-700 dark:text-slate-400"
+                      >
+                        {showAllLogs ? '收起历史记录' : `展开全部 ${detailItem.logs.length} 条记录`}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </div>

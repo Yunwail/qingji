@@ -25,7 +25,7 @@ import {
   formatScheduleBadge,
   resolveHealthPlan
 } from './supplementService';
-import { getLocalDateString } from '../utils/date';
+import { addDaysToDateString, getLocalDateString } from '../utils/date';
 
 export interface HealthSnapshotInput {
   drinkLogs: DrinkLog[];
@@ -83,7 +83,10 @@ export function buildHealthContextSummary(input: HealthSnapshotInput): HealthCon
     input.prefs,
     todayStr
   );
-  const recent30Drinks = input.drinkLogs.filter((d) => d.caffeineMg > 0).slice(0, 60);
+  const winStart30 = addDaysToDateString(todayStr, -29);
+  const recent30Drinks = input.drinkLogs
+    .filter((d) => d.caffeineMg > 0 && d.date >= winStart30 && d.date <= todayStr)
+    .sort((a, b) => b.consumedAt - a.consumedAt);
   const lateAfter16Count = recent30Drinks.filter((d) => {
     const hh = Number(d.time.split(':')[0] ?? 0);
     return hh >= 16 || hh < 4;
@@ -287,8 +290,9 @@ export async function askOnlineAIHealthAnalyst(params: {
   contextText: string;
   history: AnalysisChatMessage[];
   question: string;
+  signal?: AbortSignal;
 }): Promise<string> {
-  const { config, contextText, history, question } = params;
+  const { config, contextText, history, question, signal: externalSignal } = params;
   if (!config.apiKey.trim()) {
     throw new Error('尚未配置 AI API Key');
   }
@@ -316,7 +320,18 @@ export async function askOnlineAIHealthAnalyst(params: {
   }));
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 30_000);
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -348,7 +363,10 @@ export async function askOnlineAIHealthAnalyst(params: {
     }
     return reply;
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    if (externalSignal?.aborted) {
+      throw err;
+    }
+    if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
       throw new Error('AI 健康分析请求超时（30秒），请稍后重试');
     }
     if (err instanceof TypeError) {
@@ -357,5 +375,8 @@ export async function askOnlineAIHealthAnalyst(params: {
     throw err;
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }

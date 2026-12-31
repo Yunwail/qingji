@@ -80,7 +80,24 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
   const careOverview = useMemo(() => computeCareRoutinesOverview(careRoutines), [careRoutines]);
   const careAttentionCount = careOverview.overdueCount + careOverview.dueTodayCount;
 
-  const todayStr = getLocalDateString();
+  const [todayStr, setTodayStr] = useState(() => getLocalDateString());
+  useEffect(() => {
+    const syncDate = () => {
+      const next = getLocalDateString();
+      setTodayStr((prev) => (prev === next ? prev : next));
+    };
+    const timer = window.setInterval(syncDate, 60_000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') syncDate();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+  const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
   const syncedItems = useMemo(() => allConsumables.filter((i) => i.syncToHealth), [allConsumables]);
   const unsyncedItems = useMemo(() => {
     return allConsumables
@@ -162,13 +179,14 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
     [syncedItems]
   );
 
-  // 按主时段分组每日计划补剂
+  // 按所有已选时段分组每日计划补剂（多时段如「早 + 晚」在对应分组均可打卡，共享同一今日进度）
   const dailySlotGroups = useMemo(() => {
     const groups: Array<{ slot: SupplementTimeSlot; items: ConsumableItem[] }> = [];
     for (const slot of SUPPLEMENT_TIME_SLOT_ORDER) {
       const matched = activeDailyItems.filter((item) => {
         const slots = resolveHealthPlan(item).timeSlots;
-        return (slots[0] ?? 'any') === slot;
+        if (slots.length === 0) return slot === 'any';
+        return slots.includes(slot);
       });
       if (matched.length > 0) {
         groups.push({ slot, items: matched });
@@ -222,16 +240,33 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
 
   // ==================== 交互操作 ====================
 
-  const handleToggleDailyCheckIn = async (item: ConsumableItem) => {
+  const promptFinishIfReached = async (item: { id: string; name: string }, reachedTotalUnits: boolean) => {
+    if (!reachedTotalUnits) return;
+    if (window.confirm(`「${item.name}」已达预设总数量，是否标记为已用完？`)) {
+      try {
+        await finishConsumable(item.id, todayStr);
+        onToast(`已将「${item.name}」标记为已用完`, 'info');
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : '标记用完失败', 'error');
+      }
+    }
+  };
+
+  const handleToggleDailyCheckIn = async (item: ConsumableItem, slot?: SupplementTimeSlot) => {
+    if (busyItemId === item.id || batchBusy) return;
     const plan = resolveHealthPlan(item);
     const prog = getDailyDoseProgress(item, todayStr);
-
+    setBusyItemId(item.id);
     try {
       if (plan.timesPerDay === 1 && prog.isDone) {
         await undoSupplementCheckInForDate(item.id, todayStr);
         onToast(`已撤销今日「${item.name}」打卡`, 'info');
       } else {
-        await checkInSupplement(item.id, { date: todayStr, time: getLocalTimeString() });
+        const { reachedTotalUnits } = await checkInSupplement(item.id, {
+          date: todayStr,
+          time: getLocalTimeString(),
+          slot
+        });
         const nextTimes = prog.takenTimes + 1;
         onToast(
           nextTimes >= plan.timesPerDay
@@ -239,43 +274,62 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
             : `「${item.name}」已打卡 ${nextTimes}/${plan.timesPerDay} 次`,
           'success'
         );
+        await promptFinishIfReached(item, reachedTotalUnits);
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败', 'error');
+    } finally {
+      setBusyItemId(null);
     }
   };
 
   const handleUndoTodayOne = async (item: ConsumableItem) => {
+    if (busyItemId === item.id || batchBusy) return;
+    setBusyItemId(item.id);
     try {
       await undoSupplementCheckInForDate(item.id, todayStr);
       onToast(`已撤销一次「${item.name}」打卡`, 'info');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '撤销失败', 'error');
+    } finally {
+      setBusyItemId(null);
     }
   };
 
   const handlePrnTake = async (item: ConsumableItem) => {
+    if (busyItemId === item.id || batchBusy) return;
     const plan = resolveHealthPlan(item);
     const verbs = getSupplementVerbMeta(item, plan);
     const nowTime = getLocalTimeString();
+    setBusyItemId(item.id);
     try {
-      await checkInSupplement(item.id, { date: todayStr, time: nowTime });
+      const { reachedTotalUnits } = await checkInSupplement(item.id, { date: todayStr, time: nowTime });
       onToast(`已记录 ${nowTime} ${verbs.actionVerb}「${item.name}」${plan.dosePerTime}${plan.unitName}`, 'success');
+      await promptFinishIfReached(item, reachedTotalUnits);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '记录失败', 'error');
+    } finally {
+      setBusyItemId(null);
     }
   };
 
   const handleCheckInAllRemaining = async () => {
+    if (batchBusy) return;
+    setBatchBusy(true);
     try {
-      const n = await checkInAllRemainingToday(todayStr);
-      if (n > 0) {
-        onToast(`已一键完成今日剩余 ${n} 次打卡！`, 'success');
+      const { checkedCount, reachedItems } = await checkInAllRemainingToday(todayStr);
+      if (checkedCount > 0) {
+        onToast(`已一键完成今日剩余 ${checkedCount} 次打卡！`, 'success');
+        for (const reached of reachedItems) {
+          await promptFinishIfReached(reached, true);
+        }
       } else {
         onToast('今日每日计划已全部完成', 'info');
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : '一键打卡失败', 'error');
+    } finally {
+      setBatchBusy(false);
     }
   };
 
@@ -335,7 +389,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
       setFormCountMode(hasTotal ? 'fixed_total' : 'count_only');
       setFormCountModeTouched(true);
       setFormTotalUnits(hasTotal ? String(prefill.totalUnits) : '');
-      setFormAmountYuan(centsToYuanString(prefill.totalAmountCents));
+      setFormAmountYuan(prefill.totalAmountCents > 0 ? centsToYuanString(prefill.totalAmountCents) : '');
       setFormPurchaseDate(prefill.purchaseDate);
       setFormStartNow(prefill.status !== 'unopened');
       setFormExpiryDate(prefill.expiryDate ?? '');
@@ -355,7 +409,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
       setFormCountMode(hasTotal ? 'fixed_total' : 'count_only');
       setFormCountModeTouched(true);
       setFormTotalUnits(hasTotal ? String(prefill.totalUnits) : '');
-      setFormAmountYuan(centsToYuanString(prefill.totalAmountCents));
+      setFormAmountYuan(prefill.totalAmountCents > 0 ? centsToYuanString(prefill.totalAmountCents) : '');
       setFormPurchaseDate(todayStr);
       setFormStartNow(false); // 补货默认囤货未开封，可随时改
       setFormExpiryDate('');
@@ -403,7 +457,7 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
     }
     setSavingForm(true);
     try {
-      const amountCents = formAmountYuan.trim() ? parseAmountToCents(formAmountYuan) : 100;
+      const amountCents = formAmountYuan.trim() ? parseAmountToCents(formAmountYuan) : 0;
       const totalUnits =
         formCountMode === 'count_only'
           ? undefined
@@ -444,13 +498,13 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
           totalUnits,
           syncToHealth: true,
           healthPlan,
-          syncTransaction: formSyncLedger && Boolean(formAmountYuan.trim()),
+          syncTransaction: formSyncLedger && amountCents > 0,
           accountId: formAccountId,
           expenseCategoryId: 'cat_s_other_med',
           note: formNote
         });
         onToast(
-          formSyncLedger && formAmountYuan.trim()
+          formSyncLedger && amountCents > 0
             ? `已加入药箱、消耗品库并同步记账`
             : `已加入药箱并同步到消耗品库`,
           'success'
@@ -465,16 +519,21 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
   };
 
   const handleBackfillCheckIn = async () => {
-    if (!detailItem) return;
+    if (!detailItem || busyItemId === detailItem.id) return;
+    setBusyItemId(detailItem.id);
     try {
-      await checkInSupplement(detailItem.id, { date: backfillDate, time: backfillTime });
+      const { reachedTotalUnits } = await checkInSupplement(detailItem.id, { date: backfillDate, time: backfillTime });
       onToast(`已补记 ${backfillDate} ${backfillTime} 服用记录`, 'success');
+      await promptFinishIfReached(detailItem, reachedTotalUnits);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '补卡失败', 'error');
+    } finally {
+      setBusyItemId(null);
     }
   };
 
   const handleDeleteSingleLog = async (item: ConsumableItem, log: ConsumableUsageLog) => {
+    if (!window.confirm(`确认删除 ${log.date}${log.time ? ` ${log.time}` : ''} 的打卡记录？`)) return;
     try {
       await deleteSupplementCheckInLog(item.id, log.id);
       onToast(`已删除 ${log.date}${log.time ? ` ${log.time}` : ''} 的打卡记录`, 'info');
@@ -595,11 +654,12 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
               {overview.dailyRemainingToday > 0 && (
                 <button
                   type="button"
+                  disabled={batchBusy}
                   onClick={() => void handleCheckInAllRemaining()}
-                  className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 shrink-0 active:scale-95 transition"
+                  className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 shrink-0 active:scale-95 transition disabled:opacity-50"
                 >
                   <CheckCheck className="w-3.5 h-3.5" />
-                  <span>一键全打</span>
+                  <span>{batchBusy ? '打卡中...' : '一键全打'}</span>
                 </button>
               )}
             </div>
@@ -711,9 +771,10 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                           const plan = resolveHealthPlan(item);
                           const prog = getDailyDoseProgress(item, todayStr);
                           const st = itemStatsMap.get(item.id);
+                          const isBusy = busyItemId === item.id || batchBusy;
                           return (
                             <div
-                              key={item.id}
+                              key={`${slot}_${item.id}`}
                               className="px-4 py-3 flex items-center justify-between gap-3"
                             >
                               <button
@@ -770,8 +831,9 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                                 {plan.timesPerDay > 1 && prog.takenTimes > 0 && (
                                   <button
                                     type="button"
+                                    disabled={isBusy}
                                     onClick={() => void handleUndoTodayOne(item)}
-                                    className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-700"
+                                    className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-700 disabled:opacity-45"
                                     aria-label="撤销一次打卡"
                                   >
                                     <RotateCcw className="w-3.5 h-3.5" />
@@ -779,8 +841,9 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                                 )}
                                 <button
                                   type="button"
-                                  onClick={() => void handleToggleDailyCheckIn(item)}
-                                  className={`w-11 h-11 rounded-2xl font-mono text-xs font-extrabold flex items-center justify-center active:scale-95 transition ${
+                                  disabled={isBusy}
+                                  onClick={() => void handleToggleDailyCheckIn(item, slot)}
+                                  className={`w-11 h-11 rounded-2xl font-mono text-xs font-extrabold flex items-center justify-center active:scale-95 transition disabled:opacity-50 ${
                                     prog.isDone
                                       ? 'bg-emerald-500 text-white shadow-sm'
                                       : prog.takenTimes > 0
@@ -858,8 +921,9 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                             {prog.takenTimes > 0 && (
                               <button
                                 type="button"
+                                disabled={busyItemId === item.id || batchBusy}
                                 onClick={() => void handleUndoTodayOne(item)}
-                                className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400"
+                                className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 disabled:opacity-45"
                                 aria-label="撤销"
                               >
                                 <RotateCcw className="w-3.5 h-3.5" />
@@ -867,8 +931,9 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                             )}
                             <button
                               type="button"
+                              disabled={busyItemId === item.id || batchBusy}
                               onClick={() => void handlePrnTake(item)}
-                              className="px-3 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold active:scale-95 transition"
+                              className="px-3 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold active:scale-95 transition disabled:opacity-50"
                             >
                               + {verbs.actionVerb}
                             </button>
@@ -1141,14 +1206,17 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                           </span>
                         </div>
                         <div className="text-[11px] font-mono text-slate-400 mt-1">
-                          购于 {item.purchaseDate} · {maskAmount(formatMoney(item.totalAmountCents), hideAmounts)}
+                          购于 {item.purchaseDate}
+                          {item.totalAmountCents > 0
+                            ? ` · ${maskAmount(formatMoney(item.totalAmountCents), hideAmounts)}`
+                            : ' · 未计价'}
                           {st?.isCountOnly
                             ? st.costPerUseCents !== null
                               ? ` · 单次 ${maskAmount(formatMoney(st.costPerUseCents), hideAmounts)}`
-                              : st.costPerDayByPlanCents
+                              : st.costPerDayByPlanCents !== null
                                 ? ` · 日均 ${maskAmount(formatMoney(st.costPerDayByPlanCents), hideAmounts)}`
                                 : ''
-                            : st?.costPerDayByPlanCents
+                            : st?.costPerDayByPlanCents !== null && st?.costPerDayByPlanCents !== undefined
                               ? ` · 日均 ${maskAmount(formatMoney(st.costPerDayByPlanCents), hideAmounts)}`
                               : ''}
                         </div>
@@ -1218,11 +1286,20 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                       {item.status === 'unopened' ? (
                         <button
                           type="button"
+                          disabled={busyItemId === item.id}
                           onClick={async () => {
-                            await openConsumable(item.id, todayStr);
-                            onToast(`已开封「${item.name}」，现已加入今日打卡`, 'success');
+                            if (busyItemId === item.id) return;
+                            setBusyItemId(item.id);
+                            try {
+                              await openConsumable(item.id, todayStr);
+                              onToast(`已开封「${item.name}」，现已加入今日打卡`, 'success');
+                            } catch (err) {
+                              onToast(err instanceof Error ? err.message : '开封失败', 'error');
+                            } finally {
+                              setBusyItemId(null);
+                            }
                           }}
-                          className="flex-1 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1"
+                          className="flex-1 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1 disabled:opacity-50"
                         >
                           <Play className="w-3.5 h-3.5" />
                           <span>一键开封启用</span>
@@ -1230,8 +1307,9 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                       ) : item.status === 'in_use' ? (
                         <button
                           type="button"
+                          disabled={busyItemId === item.id || batchBusy}
                           onClick={() => void handlePrnTake(item)}
-                          className="flex-1 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                          className="flex-1 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold disabled:opacity-50"
                         >
                           {st?.isCountOnly && plan.unitName === '次'
                             ? `+ 记录 ${plan.dosePerTime} 次`
@@ -1240,11 +1318,20 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                       ) : (
                         <button
                           type="button"
+                          disabled={busyItemId === item.id}
                           onClick={async () => {
-                            await reopenConsumable(item.id);
-                            onToast(`已恢复「${item.name}」为在服状态`, 'info');
+                            if (busyItemId === item.id) return;
+                            setBusyItemId(item.id);
+                            try {
+                              await reopenConsumable(item.id);
+                              onToast(`已恢复「${item.name}」为在服状态`, 'info');
+                            } catch (err) {
+                              onToast(err instanceof Error ? err.message : '恢复失败', 'error');
+                            } finally {
+                              setBusyItemId(null);
+                            }
                           }}
-                          className="flex-1 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                          className="flex-1 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold disabled:opacity-50"
                         >
                           恢复在服
                         </button>
@@ -1276,8 +1363,14 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
 
       {/* ==================== 弹窗 1：从消耗品一键勾选同步 ==================== */}
       {importOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center">
-          <div className="w-full max-w-lg max-h-[88vh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl">
+        <div
+          onClick={() => setImportOpen(false)}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[88vh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+          >
             <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <div className="text-sm font-extrabold text-slate-900 dark:text-white">
@@ -1718,8 +1811,14 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
 
       {/* ==================== 弹窗 3：单品详情、补卡与历史记录 ==================== */}
       {detailItem && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center">
-          <div className="w-full max-w-lg max-h-[88vh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl">
+        <div
+          onClick={() => setDetailItemId(null)}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[88vh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+          >
             <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
@@ -1893,12 +1992,21 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
                 {detailItem.status === 'in_use' && (
                   <button
                     type="button"
+                    disabled={busyItemId === detailItem.id}
                     onClick={async () => {
-                      await finishConsumable(detailItem.id, todayStr);
-                      setDetailItemId(null);
-                      onToast(`已将「${detailItem.name}」标记为用完`, 'info');
+                      if (busyItemId === detailItem.id) return;
+                      setBusyItemId(detailItem.id);
+                      try {
+                        await finishConsumable(detailItem.id, todayStr);
+                        setDetailItemId(null);
+                        onToast(`已将「${detailItem.name}」标记为用完`, 'info');
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : '标记用完失败', 'error');
+                      } finally {
+                        setBusyItemId(null);
+                      }
                     }}
-                    className="py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1"
+                    className="py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 disabled:opacity-50"
                   >
                     <Archive className="w-3.5 h-3.5" />
                     <span>标为用完</span>

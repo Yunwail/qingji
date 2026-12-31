@@ -112,7 +112,7 @@ describe('supplementService & Consumables-Health bidirectional sync', () => {
     await checkInSupplement(fishOil.id, { date: '2026-10-01', time: '19:30' }, testDb);
     await checkInSupplement(fishOil.id, { date: '2026-10-02', time: '08:30' }, testDb);
     await checkInSupplement(fishOil.id, { date: '2026-10-02', time: '19:30' }, testDb);
-    const fishAfterOne = await checkInSupplement(fishOil.id, { date: '2026-10-03', time: '08:30' }, testDb);
+    const { item: fishAfterOne } = await checkInSupplement(fishOil.id, { date: '2026-10-03', time: '08:30' }, testDb);
 
     expect(fishAfterOne.usedCount).toBe(10); // 5次 × 2粒 = 10粒
     const fishProgToday = getDailyDoseProgress(fishAfterOne, '2026-10-03');
@@ -121,8 +121,8 @@ describe('supplementService & Consumables-Health bidirectional sync', () => {
     expect(fishProgToday.isDone).toBe(false);
 
     // 一键全打今日剩余：应仅补打鱼油第 2 次（不重复打 VD3，不碰 PRN 布洛芬）
-    const batchChecked = await checkInAllRemainingToday('2026-10-03', testDb);
-    expect(batchChecked).toBe(1);
+    const batchRes = await checkInAllRemainingToday('2026-10-03', testDb);
+    expect(batchRes.checkedCount).toBe(1);
 
     // PRN 布洛芬临时吃 1 粒，不影响每日全勤率
     await checkInSupplement(ibuprofen.id, { date: '2026-10-03', time: '16:20' }, testDb);
@@ -218,7 +218,7 @@ describe('supplementService & Consumables-Health bidirectional sync', () => {
 
     await checkInSupplement(eyeDrops.id, { date: '2026-10-01', time: '09:00' }, testDb);
     await checkInSupplement(eyeDrops.id, { date: '2026-10-02', time: '14:30' }, testDb);
-    const after3 = await checkInSupplement(eyeDrops.id, { date: '2026-10-03', time: '21:15' }, testDb);
+    const { item: after3 } = await checkInSupplement(eyeDrops.id, { date: '2026-10-03', time: '21:15' }, testDb);
 
     const stats3 = computeSupplementItemStats(after3, '2026-10-03', 30);
     expect(stats3.isCountOnly).toBe(true);
@@ -262,7 +262,7 @@ describe('supplementService & Consumables-Health bidirectional sync', () => {
       },
       testDb
     );
-    const logged = await checkInSupplement(coffeeSupp.id, { date: '2026-10-03', time: '10:00' }, testDb);
+    const { item: logged } = await checkInSupplement(coffeeSupp.id, { date: '2026-10-03', time: '10:00' }, testDb);
     expect(logged.usageLogs[0].linkedDrinkLogId).toBeTruthy();
     expect(await testDb.drinkLogs.count()).toBe(1);
 
@@ -275,6 +275,92 @@ describe('supplementService & Consumables-Health bidirectional sync', () => {
     // 固定总数切换为「未知总数·只记次数」
     const switched = await updateConsumable(coffeeSupp.id, { totalUnits: undefined }, testDb);
     expect(switched.totalUnits).toBeUndefined();
+
+    await testDb.delete();
+  });
+
+  it('tracks 45-day streak without 30-day truncation and assigns distinct slots on checkInAllRemainingToday', async () => {
+    const testDb = new QingJiDB(`test_supp_streak45_${Date.now()}_${Math.random()}`);
+    await ensureDatabaseInitialized(testDb);
+
+    // 1. 构造连续 45 天打卡记录（2026-10-01 ~ 2026-11-14）
+    const startDate = '2026-10-01';
+    const logs45 = Array.from({ length: 45 }, (_, idx) => {
+      const d = new Date(2026, 9, 1 + idx);
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return {
+        id: `u_${idx}`,
+        date: `${yyyy}-${mm}-${dd}`,
+        time: '08:30',
+        slot: 'morning' as const,
+        count: 1,
+        createdAt: d.getTime()
+      };
+    });
+    const endDate = logs45[44].date; // 2026-11-14
+
+    const longSupp = await createConsumable(
+      {
+        name: '综合维生素',
+        categoryLabel: '维生素补剂',
+        totalAmountCents: 0, // 同时验证 0 元赠品
+        trackingMode: 'usage',
+        startImmediately: true,
+        purchaseDate: startDate,
+        openedDate: startDate,
+        totalUnits: 100,
+        healthPlan: {
+          scheduleType: 'daily',
+          timesPerDay: 1,
+          dosePerTime: 1,
+          unitName: '粒',
+          timeSlots: ['morning']
+        }
+      },
+      testDb
+    );
+    await testDb.consumables.update(longSupp.id, { usedCount: 45, usageLogs: logs45 });
+    const loaded = (await testDb.consumables.get(longSupp.id))!;
+
+    const st = computeSupplementItemStats(loaded, endDate, 30);
+    expect(st.currentStreak).toBe(45);
+    expect(st.costPerDayByPlanCents).toBeNull();
+    expect(st.costPerUseCents).toBeNull();
+
+    const overview = computeHealthSupplementsOverview([loaded], endDate);
+    expect(overview.overallStreakDays).toBe(45);
+
+    // 2. 一键全打对每日 2 次（早 + 晚）分配不同时段，并在达总粒数时报告 reachedItems
+    const dualSlot = await createConsumable(
+      {
+        name: '钙片',
+        categoryLabel: '维生素补剂',
+        totalAmountCents: 5000,
+        trackingMode: 'usage',
+        startImmediately: true,
+        purchaseDate: '2026-12-01',
+        openedDate: '2026-12-01',
+        totalUnits: 2,
+        healthPlan: {
+          scheduleType: 'daily',
+          timesPerDay: 2,
+          dosePerTime: 1,
+          unitName: '片',
+          timeSlots: ['morning', 'evening']
+        }
+      },
+      testDb
+    );
+    const batch = await checkInAllRemainingToday('2026-12-01', testDb);
+    expect(batch.checkedCount).toBeGreaterThanOrEqual(2);
+    expect(batch.reachedItems.some((r) => r.id === dualSlot.id)).toBe(true);
+
+    const dualAfter = (await testDb.consumables.get(dualSlot.id))!;
+    const slotsRecorded = dualAfter.usageLogs.map((l) => l.slot);
+    expect(slotsRecorded).toContain('morning');
+    expect(slotsRecorded).toContain('evening');
 
     await testDb.delete();
   });

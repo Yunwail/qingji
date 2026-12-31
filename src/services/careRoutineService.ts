@@ -103,7 +103,8 @@ export function computeCareRoutineStatus(
     };
   }
 
-  const daysSinceLast = Math.max(0, daysBetween(lastLog.date, todayStr));
+  const rawDaysDiff = daysBetween(lastLog.date, todayStr);
+  const daysSinceLast = Math.max(0, rawDaysDiff);
   const daysRemaining = item.intervalDays - daysSinceLast;
   const overdueDays = Math.max(0, daysSinceLast - item.intervalDays);
 
@@ -112,7 +113,9 @@ export function computeCareRoutineStatus(
   else if (daysRemaining <= 0) urgency = 'due_today';
 
   let elapsedLabel = '';
-  if (daysSinceLast === 0) {
+  if (rawDaysDiff < 0) {
+    elapsedLabel = `计划于 ${lastLog.date.slice(5)} ${lastLog.time}`;
+  } else if (daysSinceLast === 0) {
     const diffMin = Math.max(0, Math.round((nowMs - lastLog.doneAt) / 60_000));
     if (diffMin < 15) elapsedLabel = `今天 ${lastLog.time}（刚刚）`;
     else if (diffMin < 60) elapsedLabel = `今天 ${lastLog.time}（${diffMin} 分钟前）`;
@@ -191,6 +194,8 @@ export function computeCareRoutinesOverview(
 
 // ==================== 数据库读写操作 ====================
 
+const CARE_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 export async function createCareRoutine(
   input: {
     name: string;
@@ -202,6 +207,7 @@ export async function createCareRoutine(
 ): Promise<CareRoutineItem> {
   const name = input.name.trim();
   if (!name) throw new Error('请输入洗护项目名称');
+  if (!Number.isFinite(input.intervalDays)) throw new Error('提醒周期必须为有效数字');
   const intervalDays = Math.max(1, Math.min(365, Math.round(input.intervalDays)));
   const count = await targetDb.careRoutines.count();
   const now = Date.now();
@@ -228,6 +234,9 @@ export async function updateCareRoutine(
 ): Promise<CareRoutineItem> {
   const existing = await targetDb.careRoutines.get(id);
   if (!existing) throw new Error('洗护项目不存在');
+  if (patch.intervalDays !== undefined && !Number.isFinite(patch.intervalDays)) {
+    throw new Error('提醒周期必须为有效数字');
+  }
   const next: CareRoutineItem = {
     ...existing,
     ...patch,
@@ -259,6 +268,7 @@ export async function checkInCareRoutine(
   const date = options.date ?? getLocalDateString();
   const time = options.time ?? getLocalTimeString();
   if (!isValidDateString(date)) throw new Error('日期格式无效');
+  if (!CARE_TIME_RE.test(time)) throw new Error('时间格式无效');
 
   const doneAt = buildDoneAtTimestamp(date, time);
   const log: CareRoutineLog = {

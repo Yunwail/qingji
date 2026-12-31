@@ -137,23 +137,23 @@ export default function App() {
     }
     const targetRev = latestRevisionRef.current;
     cloudSyncRunningRef.current = true;
-    let hitConflict = false;
+    let pushSucceeded = false;
     try {
       await pushBackupToGitHubGist({ isAuto: true });
       lastSyncedRevisionRef.current = Math.max(lastSyncedRevisionRef.current, targetRev);
+      pushSucceeded = true;
       setCloudConflict(false);
     } catch (err) {
       if (err instanceof CloudSyncConflictError) {
         // 检测到云端冲突时对齐版本号，防止每次切后台/联网反复静默重试
-        hitConflict = true;
         lastSyncedRevisionRef.current = latestRevisionRef.current;
         setCloudConflict(true);
       }
-      // 其他网络类失败不推进 lastSyncedRevisionRef，待下次恢复网络或变更时自动重试
+      // 鉴权/限流/网络失败时不立即循环重试，待下次 online、切后台或新记账时触发
     } finally {
       cloudSyncRunningRef.current = false;
       if (
-        !hitConflict &&
+        pushSucceeded &&
         latestRevisionRef.current > lastSyncedRevisionRef.current &&
         (typeof navigator === 'undefined' || navigator.onLine)
       ) {

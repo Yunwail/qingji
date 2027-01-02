@@ -1,4 +1,12 @@
-import type { AIConfig, AppPreferences, ConsumableItem, DrinkLog, DrinkResistLog, SleepRecord } from '../types';
+import type {
+  AIConfig,
+  AppPreferences,
+  ConsumableItem,
+  DailyCheckIn,
+  DrinkLog,
+  DrinkResistLog,
+  SleepRecord
+} from '../types';
 import type { AnalysisChatMessage } from './aiAnalysisService';
 import {
   computeCaffeineRealtimeSnapshot,
@@ -32,6 +40,7 @@ export interface HealthSnapshotInput {
   drinkResistLogs?: DrinkResistLog[];
   sleepRecords: SleepRecord[];
   consumables: ConsumableItem[];
+  dailyCheckIns?: DailyCheckIn[];
   prefs?: Partial<AppPreferences> | null;
   nowMs?: number;
 }
@@ -51,6 +60,9 @@ export interface HealthContextSummary {
     dailySupplementsCount: number;
     adherence30d: number | null;
     alertsCount: number;
+    checkInCount30d: number;
+    avgEnergy14d: number | null;
+    avgMood14d: number | null;
   };
 }
 
@@ -184,6 +196,43 @@ export function buildHealthContextSummary(input: HealthSnapshotInput): HealthCon
       return `  - ${c.name} [${statusTag} · ${formatScheduleBadge(plan)}]: ${adhStr}, ${stockStr}${expStr ? `, ${expStr}` : ''}`;
     });
 
+  // 5. 主观精力与心情微打卡（近 14 / 30 天）
+  const winStart14 = addDaysToDateString(todayStr, -13);
+  const allCheckIns = [...(input.dailyCheckIns ?? [])].sort((a, b) => b.date.localeCompare(a.date));
+  const checkIns14 = allCheckIns.filter((c) => c.date >= winStart14 && c.date <= todayStr);
+  const checkIns30 = allCheckIns.filter((c) => c.date >= winStart30 && c.date <= todayStr);
+
+  const avgScore = (list: DailyCheckIn[], key: 'energyScore' | 'moodScore'): number | null => {
+    if (list.length === 0) return null;
+    return Number((list.reduce((sum, item) => sum + item[key], 0) / list.length).toFixed(2));
+  };
+  const avgEnergy14d = avgScore(checkIns14, 'energyScore');
+  const avgMood14d = avgScore(checkIns14, 'moodScore');
+  const avgEnergy30d = avgScore(checkIns30, 'energyScore');
+  const avgMood30d = avgScore(checkIns30, 'moodScore');
+
+  const tagFreq = new Map<string, number>();
+  for (const ci of checkIns30) {
+    for (const tag of ci.tags ?? []) {
+      tagFreq.set(tag, (tagFreq.get(tag) ?? 0) + 1);
+    }
+  }
+  const topStateTagsStr = Array.from(tagFreq.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([t, cnt]) => `#${t}(${cnt}次)`)
+    .join('、');
+
+  const recentNoteLines = checkIns30
+    .filter((ci) => Boolean(ci.note?.trim()) || (ci.tags && ci.tags.length > 0))
+    .slice(0, 5)
+    .map(
+      (ci) =>
+        `  - ${ci.date}: 精力${ci.energyScore}/5, 心情${ci.moodScore}/5${
+          ci.tags && ci.tags.length > 0 ? `, 标签[${ci.tags.join('/')}]` : ''
+        }${ci.note?.trim() ? `, 微日志「${ci.note.trim()}」` : ''}`
+    );
+
   const lines: string[] = [
     `【当前日期】${todayStr}（目标入睡 ${settings.bedtime}，咖啡因半衰期 t½ = ${settings.halfLifeHours}h，当前安睡警戒线 ${settings.sleepThresholdMg}mg）`,
     `【实时与近30天咖啡因代谢】当前体内残余 ${Math.round(realtimeSnap.currentMg)}mg，今日已摄入 ${Math.round(realtimeSnap.todayIntakeMg)}mg（${realtimeSnap.todayCount}杯），预计入睡(${realtimeSnap.bedtimeLabel})残余 ${Math.round(realtimeSnap.bedtimePredictedMg)}mg；近30天共 ${drink30.totalCount} 杯，日均 ${drink30.dailyAvgCaffeineMg}mg/天，其中 16:00 后饮用 ${lateAfter16Count} 次${topDrinksStr ? `；常喝：${topDrinksStr}` : ''}`,
@@ -211,7 +260,15 @@ export function buildHealthContextSummary(input: HealthSnapshotInput): HealthCon
         ? `；预警：${suppOverview.alerts.map((a) => a.message).join('；')}`
         : ''
     }`,
-    ...(suppLines.length > 0 ? [`【在服与囤货清单】\n${suppLines.join('\n')}`] : [])
+    ...(suppLines.length > 0 ? [`【在服与囤货清单】\n${suppLines.join('\n')}`] : []),
+    `【主观精力与心情微打卡】${
+      checkIns30.length > 0
+        ? `近14天打卡 ${checkIns14.length} 天（均精力 ${avgEnergy14d ?? '--'}/5，均心情 ${avgMood14d ?? '--'}/5）；近30天打卡 ${checkIns30.length} 天（均精力 ${avgEnergy30d ?? '--'}/5，均心情 ${avgMood30d ?? '--'}/5）${
+            topStateTagsStr ? `；高频状态标签：${topStateTagsStr}` : ''
+          }`
+        : '暂无每日状态微打卡记录'
+    }`,
+    ...(recentNoteLines.length > 0 ? [`【近期状态微日志（最多5条）】\n${recentNoteLines.join('\n')}`] : [])
   ];
 
   return {
@@ -229,7 +286,10 @@ export function buildHealthContextSummary(input: HealthSnapshotInput): HealthCon
       toleranceConfidence: tolerance.confidence,
       dailySupplementsCount: suppOverview.dailyTotalCount,
       adherence30d: suppOverview.overallAdherence30d,
-      alertsCount: suppOverview.alerts.length
+      alertsCount: suppOverview.alerts.length,
+      checkInCount30d: checkIns30.length,
+      avgEnergy14d,
+      avgMood14d
     }
   };
 }
@@ -245,7 +305,8 @@ export function generateLocalHealthAnalysis(input: HealthSnapshotInput, userQues
   const askSleep = /睡|心率|深睡|清醒|恢复|曲线/.test(userQuestion);
   const askCaffeine = /咖啡|可乐|耐受|最晚|代谢|安睡/.test(userQuestion);
   const askSupp = /补剂|维生|药|打卡|依从|库存/.test(userQuestion);
-  const showAll = !askSleep && !askCaffeine && !askSupp;
+  const askState = /精力|心情|状态|疲惫|微日志|情绪/.test(userQuestion);
+  const showAll = !askSleep && !askCaffeine && !askSupp && !askState;
 
   if (showAll || askCaffeine) {
     lines.push(
@@ -279,6 +340,16 @@ export function generateLocalHealthAnalysis(input: HealthSnapshotInput, userQues
     }
   }
 
+  if (showAll || askState) {
+    if (metrics.checkInCount30d === 0) {
+      lines.push('\n**4. 主观精力与心情微打卡**\n- 暂无每日状态打卡记录，可在「今日工作台」点选精力与心情 1–5 分积累体感对照。');
+    } else {
+      lines.push(
+        `\n**4. 主观精力与心情微打卡**\n- 近 30 天累计打卡 **${metrics.checkInCount30d}** 天；近 14 天平均精力 **${metrics.avgEnergy14d ?? '--'}/5**、平均心情 **${metrics.avgMood14d ?? '--'}/5**，可结合睡眠与咖啡因变化在「耐受」页查看跨维对照。`
+      );
+    }
+  }
+
   lines.push(
     '\n> 💡 当前为离线/未配置 API Key 时的本地健康诊断。在右上角齿轮「设置 → AI 识别模型配置」配置 Key 后，即可与大模型进行深度多轮健康探讨。'
   );
@@ -305,7 +376,7 @@ export async function askOnlineAIHealthAnalyst(params: {
     '你是一位严谨、懂临床药代动力学（咖啡因 Bateman 代谢）、睡眠生理学（深睡/REM/夜间心率恢复曲线 Hammock vs Downward Slope）与营养补剂依从管理的个人 N-of-1 健康量化顾问。',
     '核心要求：',
     '1) 严格基于下方提供的用户真实健康监测数据作答，所有数字必须真实引用，绝不编造；',
-    '2) 善于结合多维信号交叉分析（例如咖啡因残余量与夜间最低心率/前2h心率/深睡占比、干扰因子夜晚、补剂服用习惯与睡眠表现）；',
+    '2) 善于结合多维信号交叉分析（例如咖啡因残余量与夜间最低心率/前2h心率/深睡占比、干扰因子夜晚、补剂服用习惯与主观精力/心情微打卡变化）；',
     '3) 当样本量偏少（如 n < 7）时客观提醒相关性尚属初步观察，给出可执行的下周微调实验建议；',
     '4) 涉及血氧偏低、心率异常或药物使用时，提供清晰温和的科学参考，但不替代临床医生诊断；',
     '5) 使用简洁分点的中文回答，重点结论加粗。',

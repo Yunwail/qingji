@@ -200,4 +200,47 @@ describe('Split Transaction (createSplitTransactions & splitExistingTransaction)
       )
     ).rejects.toThrow(/已报销/);
   });
+
+  it('applies overrides (date, accountId, merchant, note) in splitExistingTransaction and preserves account balances', async () => {
+    const orig = await createTransaction(
+      {
+        type: 'expense',
+        amountCents: 10000,
+        categoryId: 'cat_s_daily_meals',
+        accountId: 'acc_wechat',
+        date: '2027-01-01',
+        merchant: '旧商户',
+        note: '旧备注'
+      },
+      testDb
+    );
+    expect(await getAccountCurrentBalance('acc_wechat', testDb)).toBe(-10000);
+    expect(await getAccountCurrentBalance('acc_alipay', testDb)).toBe(0);
+
+    const children = await splitExistingTransaction(
+      orig.id,
+      [
+        { amountCents: 6000, categoryId: 'cat_s_daily_meals' },
+        { amountCents: 4000, categoryId: 'cat_s_fun_drink', note: '咖啡' }
+      ],
+      {
+        accountId: 'acc_alipay',
+        date: '2027-01-02',
+        merchant: '新商户',
+        note: '更新后公共备注'
+      },
+      testDb
+    );
+
+    expect(children).toHaveLength(2);
+    expect(children.every((c) => c.accountId === 'acc_alipay')).toBe(true);
+    expect(children.every((c) => c.date === '2027-01-02')).toBe(true);
+    expect(children.every((c) => c.merchant === '新商户')).toBe(true);
+    expect(children[0].note).toBe('更新后公共备注');
+    expect(children[1].note).toBe('咖啡');
+
+    // 旧账户余额自动归零，新账户精确扣减 10000 分
+    expect(await getAccountCurrentBalance('acc_wechat', testDb)).toBe(0);
+    expect(await getAccountCurrentBalance('acc_alipay', testDb)).toBe(-10000);
+  });
 });

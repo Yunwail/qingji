@@ -1,4 +1,4 @@
-import { db, getMerchantAliasRules, type QingJiDB } from '../db/database';
+import { db, getMerchantAliasRules, QingJiDB } from '../db/database';
 import type {
   Account,
   LedgerEntry,
@@ -36,6 +36,7 @@ export interface CreateTransactionInput {
   merchant?: string;
   note?: string;
   tags?: string[];
+  reimburseStatus?: 'pending';
   reimburseStage?: ReimburseStage;
   source?: TransactionSource;
   importBatchId?: string;
@@ -78,6 +79,8 @@ export interface UpdateTransactionPatch {
   merchant?: string;
   note?: string;
   tags?: string[];
+  reimburseStatus?: 'pending' | null;
+  reimburseStage?: ReimburseStage | null;
 }
 
 export function normalizeTransactionMerchant(raw?: string): string | undefined {
@@ -281,6 +284,10 @@ export async function createTransaction(
         input.categoryId
       );
 
+      const isReimburseTx =
+        input.type === 'expense' &&
+        (input.reimburseStatus === 'pending' || input.categoryId === 'cat_s_other_reimburse');
+
       const tx: Transaction = {
         id: generateId('tx'),
         type: input.type,
@@ -293,7 +300,8 @@ export async function createTransaction(
         merchant: normalizeTransactionMerchant(input.merchant),
         note: (input.note ?? '').trim(),
         tags: normalizeTransactionTags(input.tags),
-        reimburseStage: input.reimburseStage,
+        reimburseStatus: isReimburseTx ? 'pending' : undefined,
+        reimburseStage: isReimburseTx ? (input.reimburseStage ?? 'unbilled') : input.reimburseStage,
         source: input.source ?? 'manual',
         importBatchId: input.importBatchId,
         externalTradeNo: input.externalTradeNo || undefined,
@@ -438,14 +446,32 @@ export async function createSplitTransactions(
   );
 }
 
+export interface SplitExistingOverrides {
+  accountId?: string;
+  date?: string;
+  time?: string;
+  merchant?: string;
+  note?: string;
+}
+
 /**
  * 原子事务将单笔已有普通支出/收入原地拆分为多笔子交易（共享 splitGroupId），严格保持账户余额守恒。
+ * 兼容 2 参 `(txId, items)`、旧 3 参 `(txId, items, targetDb)`、新 3 参 `(txId, items, overrides)` 与 4 参 `(txId, items, overrides, targetDb)`。
  */
 export async function splitExistingTransaction(
   txId: string,
   items: SplitTransactionItemInput[],
-  targetDb: QingJiDB = db
+  overridesOrDb?: SplitExistingOverrides | QingJiDB,
+  targetDbArg?: QingJiDB
 ): Promise<Transaction[]> {
+  const isDbThirdArg = overridesOrDb instanceof QingJiDB;
+  const overrides: SplitExistingOverrides | undefined = isDbThirdArg ? undefined : overridesOrDb;
+  const targetDb: QingJiDB = isDbThirdArg ? overridesOrDb : (targetDbArg ?? db);
+
+  if (overrides?.date !== undefined && !isValidDateString(overrides.date)) {
+    throw new Error(`记账日期格式无效: ${overrides.date}`);
+  }
+
   const now = Date.now();
   return targetDb.transaction(
     'rw',
@@ -479,9 +505,24 @@ export async function splitExistingTransaction(
       if (existing.reimburseStatus === 'reimbursed' || reimburseOwner) {
         throw new Error('已报销完成的流水不支持拆分，请先在报销管理中撤销到账');
       }
-      if (!existing.accountId) {
+
+      const nextAccountId = overrides?.accountId !== undefined ? overrides.accountId : existing.accountId;
+      if (!nextAccountId) {
         throw new Error('该交易未关联账户，无法拆分');
       }
+      const acc = await targetDb.accounts.get(nextAccountId);
+      if (!acc) {
+        throw new Error('所选账户不存在');
+      }
+
+      const nextDate = overrides?.date ?? existing.date;
+      if (!isValidDateString(nextDate)) {
+        throw new Error(`记账日期格式无效: ${nextDate}`);
+      }
+      const nextTime = overrides?.time !== undefined ? overrides.time : existing.time;
+      const nextMerchant =
+        overrides?.merchant !== undefined ? normalizeTransactionMerchant(overrides.merchant) : existing.merchant;
+      const baseNote = overrides?.note !== undefined ? overrides.note.trim() : existing.note;
 
       const categories = await targetDb.categories.toArray();
       validateSplitItems(existing.amountCents, items, categories, existing.type);
@@ -505,12 +546,12 @@ export async function splitExistingTransaction(
           type: existing.type,
           amountCents: item.amountCents,
           categoryId: item.categoryId,
-          accountId: existing.accountId,
+          accountId: nextAccountId,
           toAccountId: null,
-          date: existing.date,
-          time: existing.time,
-          merchant: existing.merchant,
-          note: (item.note ?? '').trim() || existing.note,
+          date: nextDate,
+          time: nextTime,
+          merchant: nextMerchant,
+          note: (item.note ?? '').trim() || baseNote,
           tags: normalizeTransactionTags(item.tags ?? existing.tags),
           reimburseStatus: isReimburseItem ? 'pending' : undefined,
           reimburseStage: isReimburseItem ? (item.reimburseStage ?? 'unbilled') : undefined,
@@ -810,9 +851,25 @@ export async function updateTransaction(
         nextCategoryId
       );
 
-      const stillReimbursable = nextType === 'expense' && nextCategoryId === 'cat_s_other_reimburse';
+      const stillReimbursable =
+        nextType === 'expense' &&
+        (nextCategoryId === 'cat_s_other_reimburse' || patch.reimburseStatus === 'pending');
       const shouldClearReimburseMeta =
-        !stillReimbursable && (existing.reimburseStage !== undefined || existing.reimburseStatus !== undefined);
+        (!stillReimbursable || patch.reimburseStatus === null) &&
+        (existing.reimburseStage !== undefined || existing.reimburseStatus !== undefined);
+
+      const nextReimburseStatus = shouldClearReimburseMeta
+        ? undefined
+        : stillReimbursable
+          ? existing.reimburseStatus === 'reimbursed'
+            ? 'reimbursed'
+            : (patch.reimburseStatus ?? existing.reimburseStatus ?? 'pending')
+          : existing.reimburseStatus;
+      const nextReimburseStage = shouldClearReimburseMeta
+        ? undefined
+        : stillReimbursable
+          ? (patch.reimburseStage ?? existing.reimburseStage ?? 'unbilled')
+          : existing.reimburseStage;
 
       const updated: Transaction = {
         ...existing,
@@ -826,7 +883,8 @@ export async function updateTransaction(
         merchant: patch.merchant !== undefined ? normalizeTransactionMerchant(patch.merchant) : existing.merchant,
         note: patch.note !== undefined ? patch.note.trim() : existing.note,
         tags: patch.tags !== undefined ? normalizeTransactionTags(patch.tags) : existing.tags,
-        ...(shouldClearReimburseMeta ? { reimburseStage: undefined, reimburseStatus: undefined } : {}),
+        reimburseStatus: nextReimburseStatus,
+        reimburseStage: nextReimburseStage,
         updatedAt: now
       };
 

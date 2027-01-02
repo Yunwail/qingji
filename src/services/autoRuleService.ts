@@ -1,7 +1,9 @@
 import type {
+  AIDraftItem,
   AutoBookkeepingRule,
   AutoRuleMatchField,
   AutoRuleTxType,
+  Category,
   ReimburseStage
 } from '../types';
 import { normalizeTransactionTags } from './ledgerService';
@@ -159,4 +161,58 @@ export function applyAutoRuleToDraft(
     reimburseStatus: nextReimburseStatus,
     reimburseStage: nextReimburseStage
   };
+}
+
+/**
+ * 对 AI 一句话/离线解析得到的草稿列表套用自动记账规则（仅针对 expense / income 普通交易草稿）：
+ * 自动归一化商户、覆盖有效分类、合并去重标签、保留待报销阶段，并写入 matchedRuleName 供预览徽标展示。
+ */
+export function applyAutoRulesToAIDrafts(
+  drafts: AIDraftItem[],
+  rules: AutoBookkeepingRule[],
+  categories: Category[]
+): AIDraftItem[] {
+  if (!drafts.length || !rules.length) return drafts;
+  const catMap = new Map(categories.map((c) => [c.id, c]));
+
+  return drafts.map((d) => {
+    if (d.kind !== 'expense' && d.kind !== 'income') return d;
+    const matched = matchAutoBookkeepingRule(
+      {
+        merchant: d.merchant,
+        note: d.note,
+        type: d.kind
+      },
+      rules
+    );
+    if (!matched) return d;
+
+    const applied = applyAutoRuleToDraft(
+      {
+        type: d.kind,
+        merchant: d.merchant,
+        categoryId: d.categoryId,
+        tags: d.tags,
+        reimburseStage: d.reimburseStage
+      },
+      matched
+    );
+
+    let nextCategoryId = d.categoryId;
+    if (applied.categoryId) {
+      const cat = catMap.get(applied.categoryId);
+      if (cat && !cat.isArchived && !cat.isSystem && cat.type === d.kind) {
+        nextCategoryId = cat.id;
+      }
+    }
+
+    return {
+      ...d,
+      merchant: applied.merchant,
+      categoryId: nextCategoryId,
+      tags: applied.tags,
+      reimburseStage: d.kind === 'expense' ? (applied.reimburseStage ?? d.reimburseStage) : d.reimburseStage,
+      matchedRuleName: matched.name
+    };
+  });
 }

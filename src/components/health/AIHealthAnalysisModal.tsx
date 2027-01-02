@@ -54,6 +54,7 @@ export function AIHealthAnalysisModal({
   const drinkResistLogs = useLiveQuery(() => getDrinkResistLogs(), []) ?? [];
   const sleepRecords = useLiveQuery(() => db.sleepRecords.toArray(), []) ?? [];
   const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
+  const dailyCheckIns = useLiveQuery(() => db.dailyCheckIns.orderBy('date').toArray(), []) ?? [];
   const prefs = useLiveQuery(() => getPreferences(), []);
 
   const [aiConfig, setAiConfig] = useState<AIConfig | null>(null);
@@ -98,9 +99,10 @@ export function AIHealthAnalysisModal({
       drinkResistLogs,
       sleepRecords,
       consumables,
+      dailyCheckIns,
       prefs
     }),
-    [drinkLogs, drinkResistLogs, sleepRecords, consumables, prefs]
+    [drinkLogs, drinkResistLogs, sleepRecords, consumables, dailyCheckIns, prefs]
   );
 
   const snapshot = useMemo(() => buildHealthContextSummary(snapshotInput), [snapshotInput]);

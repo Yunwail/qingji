@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   Calendar,
+  ChevronDown,
+  ChevronUp,
   Coffee,
   GitFork,
   Hash,
@@ -35,12 +37,13 @@ import {
 import { buildCategoryTree, formatCategoryDisplayName } from '../../services/catalogService';
 import { createDrinkLog, DRINK_PRESETS, type DrinkPreset } from '../../services/drinkService';
 import { buildMerchantSuggestions, normalizeMerchantName } from '../../services/merchantService';
-import { applyAutoRuleToDraft, matchAutoBookkeepingRule } from '../../services/autoRuleService';
+import { applyAutoRuleToDraft, matchAutoBookkeepingRule, normalizeAutoRuleKeywords } from '../../services/autoRuleService';
 import { REIMBURSE_CATEGORY_ID, REIMBURSE_STAGE_LABELS, REIMBURSE_STAGES } from '../../services/reimburseService';
 import { getLocalDateString, getLocalTimeString } from '../../utils/date';
 import { centsToYuanString, evaluateCalculatorExpression, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
 import { DynamicIcon } from '../common/DynamicIcon';
+import { maskAmount } from '../common/PrivacyEyeButton';
 import { CalculatorKeypad } from './CalculatorKeypad';
 
 const DRAFT_STORAGE_KEY = 'qingji_record_draft_v1';
@@ -64,6 +67,7 @@ interface RecordModalProps {
   defaultTab?: RecordTabType;
   defaultCategoryId?: string;
   defaultAccountId?: string;
+  hideAmounts?: boolean;
   onClose: () => void;
   onOpenAI: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
@@ -76,6 +80,7 @@ export function RecordModal({
   defaultTab = 'expense',
   defaultCategoryId,
   defaultAccountId,
+  hideAmounts = false,
   onClose,
   onOpenAI,
   onToast,
@@ -103,6 +108,8 @@ export function RecordModal({
   const [note, setNote] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
+  const [reimburseStatus, setReimburseStatus] = useState<'pending' | undefined>(undefined);
+  const [reimburseStage, setReimburseStage] = useState<ReimburseStage | undefined>(undefined);
   const [attachedDrinkPresetId, setAttachedDrinkPresetId] = useState<string | null>(null);
   const [showKeypad, setShowKeypad] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -110,9 +117,22 @@ export function RecordModal({
   // 拆分多分类状态（仅 expense / income 且非借贷/已报销时可用）
   const [splitMode, setSplitMode] = useState(false);
   const [splitRows, setSplitRows] = useState<SplitRowDraft[]>([]);
+  const [splitGroupExpanded, setSplitGroupExpanded] = useState(false);
 
   // 自动记账规则建议条状态（当次弹窗内可一键应用或忽略，绝不静默覆盖）
   const [dismissedRuleId, setDismissedRuleId] = useState<string | null>(null);
+
+  // 同组拆账溯源（编辑带有 splitGroupId 的子交易时展示同组兄弟记录）
+  const splitSiblings = useMemo(() => {
+    if (!editingTx?.splitGroupId) return [];
+    return allTxs
+      .filter((t) => t.splitGroupId === editingTx.splitGroupId)
+      .sort((a, b) => a.createdAt - b.createdAt);
+  }, [editingTx?.splitGroupId, allTxs]);
+  const splitGroupTotalCents = useMemo(
+    () => splitSiblings.reduce((sum, t) => sum + t.amountCents, 0),
+    [splitSiblings]
+  );
 
   const quickDrinkPresets = useMemo<DrinkPreset[]>(
     () => DRINK_PRESETS.filter((p) => p.featured).slice(0, 4),
@@ -267,8 +287,11 @@ export function RecordModal({
       setNote(editingTx.note);
       setTags(editingTx.tags ?? []);
       setTagInput('');
+      setReimburseStatus(editingTx.reimburseStatus === 'pending' ? 'pending' : undefined);
+      setReimburseStage(editingTx.reimburseStage);
       setSplitMode(false);
       setSplitRows([]);
+      setSplitGroupExpanded(false);
       setDismissedRuleId(null);
       return;
     }
@@ -286,8 +309,11 @@ export function RecordModal({
       setNote('');
       setTags([]);
       setTagInput('');
+      setReimburseStatus(defaultTab === 'expense' && defaultCategoryId === REIMBURSE_CATEGORY_ID ? 'pending' : undefined);
+      setReimburseStage(defaultTab === 'expense' && defaultCategoryId === REIMBURSE_CATEGORY_ID ? 'unbilled' : undefined);
       setSplitMode(false);
       setSplitRows([]);
+      setSplitGroupExpanded(false);
       setDismissedRuleId(null);
       return;
     }
@@ -317,8 +343,11 @@ export function RecordModal({
         setNote(draft.note ?? '');
         setTags(draft.tags ?? []);
         setTagInput('');
+        setReimburseStatus(undefined);
+        setReimburseStage(undefined);
         setSplitMode(false);
         setSplitRows([]);
+        setSplitGroupExpanded(false);
         setDismissedRuleId(null);
         return;
       }
@@ -337,8 +366,11 @@ export function RecordModal({
     setNote('');
     setTags([]);
     setTagInput('');
+    setReimburseStatus(undefined);
+    setReimburseStage(undefined);
     setSplitMode(false);
     setSplitRows([]);
+    setSplitGroupExpanded(false);
     setDismissedRuleId(null);
   }, [isOpen, editingTx, defaultTab, defaultCategoryId, defaultAccountId]);
 
@@ -443,14 +475,21 @@ export function RecordModal({
     return { totalCents, allocatedCents, remainingCents, hasInvalidRow, parsedAmounts, canSubmit };
   }, [editingTx, splitMode, expression, splitRows]);
 
-  // 自动记账规则实时建议（绝不静默覆盖用户表单）
+  // 自动记账规则实时建议（绝不静默覆盖用户表单；同步比对报销状态与阶段）
   const ruleSuggestion = useMemo(() => {
     if (splitMode || (tab !== 'expense' && tab !== 'income')) return null;
     const matched = matchAutoBookkeepingRule({ merchant, note, type: tab }, autoRules);
     if (!matched || matched.id === dismissedRuleId) return null;
 
     const applied = applyAutoRuleToDraft(
-      { type: tab, merchant: merchant.trim() || undefined, categoryId, tags },
+      {
+        type: tab,
+        merchant: merchant.trim() || undefined,
+        categoryId,
+        tags,
+        reimburseStatus: tab === 'expense' ? reimburseStatus : undefined,
+        reimburseStage: tab === 'expense' ? reimburseStage : undefined
+      },
       matched
     );
     const nextMerchant = applied.merchant ?? '';
@@ -458,11 +497,26 @@ export function RecordModal({
     const catChanged = Boolean(applied.categoryId) && applied.categoryId !== categoryId;
     const curTagSet = new Set(tags);
     const tagsChanged = (applied.tags ?? []).some((t) => !curTagSet.has(t));
-    if (!merchantChanged && !catChanged && !tagsChanged) {
+    const reimburseChanged =
+      tab === 'expense' &&
+      Boolean(matched.markReimburse) &&
+      (applied.reimburseStatus !== reimburseStatus || applied.reimburseStage !== reimburseStage);
+    if (!merchantChanged && !catChanged && !tagsChanged && !reimburseChanged) {
       return null;
     }
     return { rule: matched, applied };
-  }, [splitMode, tab, merchant, note, autoRules, dismissedRuleId, categoryId, tags]);
+  }, [
+    splitMode,
+    tab,
+    merchant,
+    note,
+    autoRules,
+    dismissedRuleId,
+    categoryId,
+    tags,
+    reimburseStatus,
+    reimburseStage
+  ]);
 
   if (!isOpen) return null;
 
@@ -548,6 +602,14 @@ export function RecordModal({
     if (applied.merchant) setMerchant(applied.merchant);
     if (applied.categoryId) setCategoryId(applied.categoryId);
     if (applied.tags) setTags(applied.tags);
+    if (tab === 'expense') {
+      if (applied.reimburseStatus === 'pending') {
+        setReimburseStatus('pending');
+        setReimburseStage(applied.reimburseStage ?? 'unbilled');
+      } else if (applied.reimburseStage) {
+        setReimburseStage(applied.reimburseStage);
+      }
+    }
     setDismissedRuleId(rule.id);
     onToast(`已应用规则「${rule.name}」`, 'success');
   };
@@ -560,6 +622,34 @@ export function RecordModal({
       return;
     }
     const now = Date.now();
+    const kwLower = kw.toLowerCase();
+    const isReimb = tab === 'expense' && (reimburseStatus === 'pending' || categoryId === REIMBURSE_CATEGORY_ID);
+    const existing = autoRules.find(
+      (r) =>
+        r.txType === tab &&
+        normalizeAutoRuleKeywords(r.keyword).some((k) => k.toLowerCase() === kwLower)
+    );
+
+    if (existing) {
+      const updatedRules = autoRules.map((r) =>
+        r.id === existing.id
+          ? {
+              ...r,
+              canonicalMerchant: merchant.trim() || r.canonicalMerchant,
+              categoryId: categoryId || r.categoryId,
+              tags: tags.length > 0 ? [...tags] : r.tags,
+              markReimburse: isReimb ? true : r.markReimburse,
+              reimburseStage: isReimb ? (reimburseStage ?? r.reimburseStage ?? 'unbilled') : r.reimburseStage,
+              updatedAt: now
+            }
+          : r
+      );
+      await saveAutoBookkeepingRules(updatedRules);
+      setDismissedRuleId(existing.id);
+      onToast(`已更新已有自动规则「${existing.name}」`, 'success');
+      return;
+    }
+
     const nextPriority = autoRules.length > 0 ? Math.max(...autoRules.map((r) => r.priority)) + 1 : 1;
     const newRule: AutoBookkeepingRule = {
       id: generateId('rule'),
@@ -570,8 +660,8 @@ export function RecordModal({
       canonicalMerchant: merchant.trim() || undefined,
       categoryId: categoryId || undefined,
       tags: tags.length > 0 ? [...tags] : undefined,
-      markReimburse: tab === 'expense' && categoryId === REIMBURSE_CATEGORY_ID ? true : undefined,
-      reimburseStage: tab === 'expense' && categoryId === REIMBURSE_CATEGORY_ID ? 'unbilled' : undefined,
+      markReimburse: isReimb ? true : undefined,
+      reimburseStage: isReimb ? (reimburseStage ?? 'unbilled') : undefined,
       enabled: true,
       priority: nextPriority,
       createdAt: now,
@@ -664,20 +754,42 @@ export function RecordModal({
 
       setSubmitting(true);
       try {
+        const finalSplitMerchant = normalizeMerchantName(merchant, merchantAliasRules);
         if (editingTx) {
-          await splitExistingTransaction(editingTx.id, items);
+          const inspection = await inspectTransactionLinks(editingTx.id);
+          if (inspection.isReimbursedExpense || inspection.isReimburseRefundTx) {
+            onToast('已报销完成的流水不支持拆分，请先在报销管理中撤销到账', 'error');
+            return;
+          }
+          if (inspection.totalCrossModuleLinks > 0) {
+            const parts: string[] = [];
+            if (inspection.invoiceCount > 0) parts.push(`${inspection.invoiceCount} 张发票`);
+            if (inspection.drinkLogCount > 0) parts.push(`${inspection.drinkLogCount} 条饮品记录`);
+            if (inspection.todoCount > 0) parts.push(`${inspection.todoCount} 条待办`);
+            if (inspection.consumableCount > 0) parts.push(`${inspection.consumableCount} 件消耗品`);
+            if (inspection.gearCount > 0) parts.push(`${inspection.gearCount} 件装备资产`);
+            if (inspection.wishlistCount > 0) parts.push(`${inspection.wishlistCount} 条冷静心愿`);
+            const ok = window.confirm(
+              `原账单关联了 ${parts.join('、')}，拆账后将解除这些原关联（不会删除原模块记录），是否继续？`
+            );
+            if (!ok) return;
+          }
+          await splitExistingTransaction(editingTx.id, items, {
+            accountId,
+            date,
+            merchant: finalSplitMerchant ?? '',
+            note
+          });
           onToast(`已将原账单拆分为 ${items.length} 笔子账单`, 'success');
           onClose();
         } else {
-          const finalMerchant =
-            tab === 'expense' ? normalizeMerchantName(merchant, merchantAliasRules) : undefined;
           await createSplitTransactions({
             type: tab,
             totalAmountCents: totalEval.cents,
             accountId,
             date,
             time: getLocalTimeString(),
-            merchant: finalMerchant,
+            merchant: finalSplitMerchant,
             note,
             source: 'manual',
             items
@@ -715,9 +827,12 @@ export function RecordModal({
     setSubmitting(true);
     const finalTags = normalizeTransactionTags(tagInput.trim() ? [...tags, tagInput] : tags);
     const finalMerchant =
-      tab === 'expense' || tab === 'refund'
-        ? normalizeMerchantName(merchant, merchantAliasRules)
+      tab !== 'transfer' ? normalizeMerchantName(merchant, merchantAliasRules) : undefined;
+    const effectiveReimburseStatus =
+      tab === 'expense' && (reimburseStatus === 'pending' || categoryId === REIMBURSE_CATEGORY_ID)
+        ? 'pending'
         : undefined;
+    const effectiveReimburseStage = effectiveReimburseStatus ? (reimburseStage ?? 'unbilled') : undefined;
     try {
       if (editingTx) {
         await updateTransaction(editingTx.id, {
@@ -729,7 +844,9 @@ export function RecordModal({
           date,
           merchant: finalMerchant ?? '',
           note,
-          tags: finalTags ?? []
+          tags: finalTags ?? [],
+          reimburseStatus: tab === 'expense' ? (effectiveReimburseStatus ?? null) : null,
+          reimburseStage: tab === 'expense' ? (effectiveReimburseStage ?? null) : null
         });
         onToast('修改已保存', 'success');
         onClose();
@@ -746,6 +863,8 @@ export function RecordModal({
           merchant: finalMerchant,
           note,
           tags: finalTags,
+          reimburseStatus: effectiveReimburseStatus,
+          reimburseStage: effectiveReimburseStage,
           source: 'manual'
         });
 
@@ -962,6 +1081,58 @@ export function RecordModal({
           {expression || '0.00'}
         </div>
       </div>
+
+      {/* 同组拆账溯源条（编辑带有 splitGroupId 的子交易时展示同组笔数与原始实付总额） */}
+      {editingTx?.splitGroupId && splitSiblings.length > 1 && (
+        <div className="bg-indigo-50/90 dark:bg-indigo-950/60 border-b border-indigo-200/70 dark:border-indigo-900 px-4 py-2 space-y-1.5">
+          <button
+            type="button"
+            onClick={() => setSplitGroupExpanded((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left text-[11px] font-bold text-indigo-700 dark:text-indigo-300"
+          >
+            <span className="flex items-center gap-1.5 min-w-0 truncate">
+              <GitFork className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                同组拆账共 {splitSiblings.length} 笔 · 原始实付{' '}
+                {maskAmount(formatMoney(splitGroupTotalCents), hideAmounts)}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-[10px] shrink-0">
+              {splitGroupExpanded ? '收起' : '同组明细'}
+              {splitGroupExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </span>
+          </button>
+          {splitGroupExpanded && (
+            <div className="space-y-1 pt-1 border-t border-indigo-200/60 dark:border-indigo-800/70">
+              {splitSiblings.map((sib) => {
+                const isCurrent = sib.id === editingTx.id;
+                const catLabel = sib.categoryId
+                  ? formatCategoryDisplayName(sib.categoryId, categoryMap)
+                  : '未分类';
+                return (
+                  <div
+                    key={sib.id}
+                    className={`flex items-center justify-between gap-2 text-[11px] px-2 py-1 rounded-lg ${
+                      isCurrent
+                        ? 'bg-white/90 dark:bg-slate-900/80 font-bold text-indigo-700 dark:text-indigo-300'
+                        : 'text-indigo-900/75 dark:text-indigo-200/80'
+                    }`}
+                  >
+                    <span className="truncate">
+                      {catLabel}
+                      {sib.note ? ` · ${sib.note}` : ''}
+                      {isCurrent ? '（当前）' : ''}
+                    </span>
+                    <span className="font-mono tabular-nums shrink-0">
+                      {maskAmount(formatMoney(sib.amountCents), hideAmounts)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 拆分多分类轻量开关栏（仅普通支出 / 收入可用） */}
       {canUseSplitMode && (
@@ -1461,20 +1632,24 @@ export function RecordModal({
             )}
           </div>
 
-          {/* 商户 / 品牌 / 小店 / 软件游戏（仅支出/退款展示，选填且带历史高频快捷芯片） */}
-          {(tab === 'expense' || tab === 'refund') && (
+          {/* 商户 / 品牌 / 小店 / 收入来源（支出、收入、退款均支持，选填且带历史高频快捷芯片） */}
+          {tab !== 'transfer' && (
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
               <div className="flex items-center gap-1.5">
                 <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-400">
                   <Store className="w-3 h-3 text-emerald-500" />
-                  商户
+                  {tab === 'income' ? '来源' : '商户'}
                 </span>
                 <input
                   type="text"
                   value={merchant}
                   onFocus={() => setShowKeypad(false)}
                   onChange={(e) => setMerchant(e.target.value)}
-                  placeholder="选填：如 食堂 / 瑞幸 / 大牛牛肉面 / Steam"
+                  placeholder={
+                    tab === 'income'
+                      ? '选填：如 课题组 / 学校财务 / 兼职平台'
+                      : '选填：如 食堂 / 瑞幸 / 大牛牛肉面 / Steam'
+                  }
                   className="flex-1 min-w-0 bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1 rounded-lg text-[11px] outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
                 />
                 {merchant.trim() && (

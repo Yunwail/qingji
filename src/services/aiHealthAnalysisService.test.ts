@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ConsumableItem, DrinkLog, SleepRecord } from '../types';
+import type { ConsumableItem, DailyCheckIn, DrinkLog, SleepRecord } from '../types';
 import { buildSleepTimestamps } from './sleepService';
 import { buildConsumedTimestamp } from './drinkService';
 import { buildHealthContextSummary, generateLocalHealthAnalysis } from './aiHealthAnalysisService';
@@ -146,5 +146,57 @@ describe('aiHealthAnalysisService', () => {
     expect(recentLine).toContain('瑞幸冰美式');
     expect(recentLine).not.toContain('超期45天前浓美式');
     expect(recentLine).toContain('16:00 后饮用 0 次');
+  });
+
+  it('incorporates dailyCheckIns into buildHealthContextSummary and generateLocalHealthAnalysis', () => {
+    const checkIns: DailyCheckIn[] = [
+      {
+        date: '2026-10-27',
+        energyScore: 4,
+        moodScore: 5,
+        tags: ['实验顺', '运动'],
+        note: '早睡后精力恢复明显',
+        updatedAt: 1
+      },
+      {
+        date: '2026-10-28',
+        energyScore: 2,
+        moodScore: 3,
+        tags: ['熬夜'],
+        note: '昨晚赶稿略疲惫',
+        updatedAt: 2
+      }
+    ];
+
+    const summary = buildHealthContextSummary({
+      drinkLogs: [],
+      sleepRecords: [],
+      consumables: [],
+      dailyCheckIns: checkIns,
+      nowMs: buildConsumedTimestamp('2026-10-28', '12:00')
+    });
+
+    expect(summary.metrics.checkInCount30d).toBe(2);
+    expect(summary.metrics.avgEnergy14d).toBe(3);
+    expect(summary.metrics.avgMood14d).toBe(4);
+    expect(summary.contextText).toContain('【主观精力与心情微打卡】');
+    expect(summary.contextText).toContain('均精力 3/5');
+    expect(summary.contextText).toContain('均心情 4/5');
+    expect(summary.contextText).toContain('#实验顺(1次)');
+    expect(summary.contextText).toContain('早睡后精力恢复明显');
+
+    const localReport = generateLocalHealthAnalysis(
+      {
+        drinkLogs: [],
+        sleepRecords: [],
+        consumables: [],
+        dailyCheckIns: checkIns,
+        nowMs: buildConsumedTimestamp('2026-10-28', '12:00')
+      },
+      '最近我的精力与心情状态怎么样？'
+    );
+    expect(localReport).toContain('主观精力与心情微打卡');
+    expect(localReport).toContain('3/5');
+    expect(localReport).toContain('4/5');
   });
 });

@@ -789,6 +789,8 @@ export interface AIDraftItem {
   reimburseStage?: ReimburseStage;
   merchant?: string;
   tags?: string[];
+  /** 若命中自动记账规则，记录命中的规则名称以便在预览卡片上展示 */
+  matchedRuleName?: string;
   /** 扩展模块联动：同步记入咖啡因饮品 / 装备资产 / 消耗品 */
   linkAction?: AIDraftLinkAction;
   drinkInfo?: {

@@ -145,9 +145,10 @@ describe('dailyStateService', () => {
     expect(earlySleep.dailyDots).toHaveLength(30);
 
     const sugar = summary.habits.find((h) => h.id === 'sugar_control')!;
-    expect(sugar.metDays).toBe(28); // 30 天内有 2 天红灯饮品
-    expect(sugar.validDays).toBe(30);
-    expect(sugar.ratePercent).toBe(93);
+    // earliestDrinkDate = 2027-01-20 -> 2027-01-20..2027-01-30 共 11 天有效，其中 2 天红灯 -> 9/11 = 82%
+    expect(sugar.metDays).toBe(9);
+    expect(sugar.validDays).toBe(11);
+    expect(sugar.ratePercent).toBe(82);
 
     const care = summary.habits.find((h) => h.id === 'care_on_schedule')!;
     expect(care.metDays).toBe(3); // 28, 29, 30 三天均未超出 3 天周期
@@ -282,5 +283,26 @@ describe('dailyStateService', () => {
     expect(redMood.meanWith).toBe(2);
     expect(redMood.meanWithout).toBe(5);
     expect(redMood.delta).toBe(-3);
+  });
+
+  it('starts sugar_control denominator from earliestDrinkDate when user only logged drinks in the last 3 days', () => {
+    const todayStr = '2027-01-30';
+    const summary = computeGuiltFreeHabitSummary({
+      sleepRecords: [],
+      drinkLogs: [
+        makeDrink('2027-01-28', '10:00', 120, 'clean'),
+        makeDrink('2027-01-29', '15:00', 50, 'unhealthy')
+      ],
+      careRoutines: [],
+      todayStr,
+      windowDays: 30
+    });
+
+    const sugar = summary.habits.find((h) => h.id === 'sugar_control')!;
+    // 28日(hit)、29日(miss)、30日(hit) -> 分母仅 3 天，而非虚高 30 天！
+    expect(sugar.validDays).toBe(3);
+    expect(sugar.metDays).toBe(2);
+    expect(sugar.ratePercent).toBe(67);
+    expect(sugar.dailyDots.filter((d) => d.status === 'empty')).toHaveLength(27);
   });
 });

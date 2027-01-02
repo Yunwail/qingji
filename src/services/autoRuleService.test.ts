@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { AutoBookkeepingRule } from '../types';
+import type { AIDraftItem, AutoBookkeepingRule } from '../types';
+import { DEFAULT_CATEGORIES } from '../db/database';
 import {
+  applyAutoRulesToAIDrafts,
   applyAutoRuleToDraft,
   matchAutoBookkeepingRule,
   normalizeAutoRuleKeywords
@@ -110,5 +112,52 @@ describe('autoRuleService', () => {
     );
     expect(incApplied.reimburseStatus).toBeUndefined();
     expect(incApplied.reimburseStage).toBeUndefined();
+  });
+
+  it('applies auto-bookkeeping rules onto AI expense/income drafts and attaches matchedRuleName', () => {
+    const rules: AutoBookkeepingRule[] = [
+      makeRule({
+        id: 'r_ai_lab',
+        name: '实验耗材规则',
+        keyword: '离心管|试剂',
+        canonicalMerchant: '实验耗材商',
+        categoryId: 'cat_s_other_reimburse',
+        tags: ['课题组'],
+        markReimburse: true,
+        reimburseStage: 'waiting_invoice',
+        priority: 1
+      })
+    ];
+    const drafts: AIDraftItem[] = [
+      {
+        id: 'd1',
+        kind: 'expense',
+        amountCents: 4500,
+        date: '2027-01-02',
+        accountId: 'acc_wechat',
+        categoryId: 'cat_s_daily_goods',
+        note: '买了一箱离心管',
+        confidence: 'high'
+      },
+      {
+        id: 'd2',
+        kind: 'todo',
+        amountCents: 0,
+        date: '2027-01-02',
+        accountId: null,
+        todoInfo: { title: '整理离心管库存', category: 'lab', kind: 'todo', priority: 'normal' },
+        note: '整理离心管库存',
+        confidence: 'high'
+      }
+    ];
+
+    const res = applyAutoRulesToAIDrafts(drafts, rules, DEFAULT_CATEGORIES);
+    expect(res[0].matchedRuleName).toBe('实验耗材规则');
+    expect(res[0].merchant).toBe('实验耗材商');
+    expect(res[0].categoryId).toBe('cat_s_other_reimburse');
+    expect(res[0].tags).toEqual(['课题组']);
+    expect(res[0].reimburseStage).toBe('waiting_invoice');
+    // todo 草稿不受自动记账规则影响
+    expect(res[1].matchedRuleName).toBeUndefined();
   });
 });

@@ -148,25 +148,32 @@ export function computeGuiltFreeHabitSummary(input: {
     return { date: d, status: 'miss' };
   });
 
-  // 2. 控糖日（窗口内无红灯饮品的天数占比；若整窗内从未记录过饮品则返回 null 避免虚假 100%）
+  // 2. 控糖日（窗口内从最早一条饮品记录日期 earliestDrinkDate 起统计，避免刚记 1 杯出现 29/30 天虚高）
   const windowDrinks = input.drinkLogs.filter((l) => l.date >= startDate && l.date <= todayStr);
   const redDrinkDates = new Set<string>();
-  const anyDrinkDates = new Set<string>();
   for (const log of windowDrinks) {
-    anyDrinkDates.add(log.date);
     if (resolveDrinkHealthInfo(log).healthTier === 'unhealthy') {
       redDrinkDates.add(log.date);
     }
   }
+  let earliestDrinkDate: string | null = null;
+  for (const log of input.drinkLogs) {
+    if (!isValidDateString(log.date)) continue;
+    if (!earliestDrinkDate || log.date < earliestDrinkDate) {
+      earliestDrinkDate = log.date;
+    }
+  }
   let sugarMet = 0;
-  const hasAnyDrinkHistory = input.drinkLogs.length > 0;
+  let sugarValid = 0;
   const sugarDots: HabitDailyDot[] = dates.map((d) => {
-    if (!hasAnyDrinkHistory) return { date: d, status: 'empty' };
+    if (!earliestDrinkDate || d < earliestDrinkDate) {
+      return { date: d, status: 'empty' };
+    }
+    sugarValid += 1;
     if (redDrinkDates.has(d)) return { date: d, status: 'miss' };
     sugarMet += 1;
     return { date: d, status: 'hit' };
   });
-  const sugarValid = hasAnyDrinkHistory ? windowDays : 0;
 
   // 3. 补剂 / 洗护按期（基于活跃洗护项周期状态 + 在用每日补剂打卡记录，无断签惩罚）
   const activeCare = input.careRoutines.filter((c) => !c.isArchived && c.logs.length > 0);

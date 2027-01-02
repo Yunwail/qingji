@@ -21,7 +21,11 @@ export function DailyCheckInCard({ todayStr, onToast }: DailyCheckInCardProps) {
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // 当日期切换或记录加载后同步本地编辑态
+  // 当日期切换或记录加载后同步本地表单态（切日期时重置展开态，首次自动落库时保持展开态供选标签/微日志）
+  useEffect(() => {
+    setEditing(false);
+  }, [todayStr]);
+
   useEffect(() => {
     if (todayRecord) {
       setEnergyScore(todayRecord.energyScore);
@@ -33,7 +37,6 @@ export function DailyCheckInCard({ todayStr, onToast }: DailyCheckInCardProps) {
       setMoodScore(null);
       setSelectedTags([]);
       setNote('');
-      setEditing(false);
     }
   }, [todayStr, todayRecord]);
 
@@ -42,8 +45,9 @@ export function DailyCheckInCard({ todayStr, onToast }: DailyCheckInCardProps) {
     nextMood: number,
     nextTags: string[],
     nextNote: string,
-    collapseAfter = true
+    options: { collapseAfter?: boolean; silent?: boolean } = {}
   ) => {
+    const { collapseAfter = true, silent = false } = options;
     setSaving(true);
     try {
       await upsertDailyCheckIn({
@@ -56,7 +60,9 @@ export function DailyCheckInCard({ todayStr, onToast }: DailyCheckInCardProps) {
       if (collapseAfter) {
         setEditing(false);
       }
-      onToast(`今日状态已记录（精力 ${nextEnergy}/5 · 心情 ${nextMood}/5）`, 'success');
+      if (!silent) {
+        onToast(`今日状态已记录（精力 ${nextEnergy}/5 · 心情 ${nextMood}/5）`, 'success');
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : '保存今日状态失败', 'error');
     } finally {
@@ -66,16 +72,18 @@ export function DailyCheckInCard({ todayStr, onToast }: DailyCheckInCardProps) {
 
   const handleSelectEnergy = (score: number) => {
     setEnergyScore(score);
-    // 未打卡状态下：两项评分选齐后自动保存并立即折叠为 1 行摘要
+    // 首次未打卡选齐两项时：立即静默落库，同时保持展开态让用户顺手点选标签或微日志
     if (!todayRecord && moodScore !== null && !saving) {
-      void persistCheckIn(score, moodScore, selectedTags, note, true);
+      setEditing(true);
+      void persistCheckIn(score, moodScore, selectedTags, note, { collapseAfter: false, silent: true });
     }
   };
 
   const handleSelectMood = (score: number) => {
     setMoodScore(score);
     if (!todayRecord && energyScore !== null && !saving) {
-      void persistCheckIn(energyScore, score, selectedTags, note, true);
+      setEditing(true);
+      void persistCheckIn(energyScore, score, selectedTags, note, { collapseAfter: false, silent: true });
     }
   };
 
@@ -131,7 +139,9 @@ export function DailyCheckInCard({ todayStr, onToast }: DailyCheckInCardProps) {
         <div className="flex items-center gap-1.5">
           <h2 className="text-xs font-extrabold text-slate-800 dark:text-slate-100">今日状态微打卡</h2>
           <span className="text-[10px] text-slate-400">
-            {todayRecord ? '修改今日状态' : '点完两行自动保存'}
+            {energyScore !== null && moodScore !== null
+              ? '已自动保存，可顺手选标签/写一句'
+              : '选齐两项自动保存'}
           </span>
         </div>
         {todayRecord && (
@@ -222,7 +232,7 @@ export function DailyCheckInCard({ todayStr, onToast }: DailyCheckInCardProps) {
         })}
       </div>
 
-      {/* 单行微日志 + 编辑态保存按钮 */}
+      {/* 单行微日志 + 完成收起按钮（选齐两项评分即可保存标签/微日志并折叠） */}
       <div className="flex items-center gap-2">
         <input
           type="text"
@@ -232,19 +242,19 @@ export function DailyCheckInCard({ todayStr, onToast }: DailyCheckInCardProps) {
           placeholder="选填：一句话记录今日状态（限 80 字）"
           className="flex-1 min-w-0 rounded-xl bg-slate-100/80 dark:bg-slate-800/80 px-2.5 py-1.5 text-[11px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 outline-none"
         />
-        {todayRecord && (
+        {(todayRecord || (energyScore !== null && moodScore !== null)) && (
           <button
             type="button"
             disabled={saving || energyScore === null || moodScore === null}
             onClick={() => {
               if (energyScore !== null && moodScore !== null) {
-                void persistCheckIn(energyScore, moodScore, selectedTags, note, true);
+                void persistCheckIn(energyScore, moodScore, selectedTags, note, { collapseAfter: true, silent: false });
               }
             }}
             className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 disabled:opacity-40"
           >
             <Check className="w-3 h-3" />
-            保存
+            完成收起
           </button>
         )}
       </div>

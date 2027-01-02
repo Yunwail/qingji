@@ -788,6 +788,7 @@ export default function App() {
                 defaultTab={recordDefaultTab}
                 defaultCategoryId={recordDefaultCategoryId}
                 defaultAccountId={recordDefaultAccountId}
+                hideAmounts={hideAmounts}
                 onClose={() => setRecordOpen(false)}
                 onOpenAI={() => setAiOpen(true)}
                 onToast={(m, v) => showToast(m, v)}

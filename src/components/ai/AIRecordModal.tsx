@@ -19,9 +19,10 @@ import {
   X
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, getAIConfig } from '../../db/database';
+import { db, getAIConfig, getAutoBookkeepingRules } from '../../db/database';
 import type { AIConfig, AIDraftItem, AIDraftLinkAction, ReimburseStage, TodoCategory, TodoKind } from '../../types';
 import { compressImageForAI, parseChineseTextLocally, parseWithOnlineAI } from '../../services/aiService';
+import { applyAutoRulesToAIDrafts } from '../../services/autoRuleService';
 import { createTransaction } from '../../services/ledgerService';
 import { buildCategoryTree } from '../../services/catalogService';
 import { addDebtRepayment, createDebt } from '../../services/debtService';
@@ -116,7 +117,9 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
         onToast('离线规则未能识别出有效记录，请包含金额、饮品、待办/备忘或打卡项', 'error');
         return;
       }
-      setDrafts(localItems);
+      const autoRules = await getAutoBookkeepingRules();
+      const ruledItems = applyAutoRulesToAIDrafts(localItems, autoRules, categories);
+      setDrafts(ruledItems);
       setParseNotice(
         !isOnline
           ? '当前离线，已用本地全模块规则解析（支持账单/饮品/打卡/待办备忘）'
@@ -141,8 +144,10 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
         healthConsumables: activeHealthSupplements,
         careRoutines: activeCareRoutines
       });
-      setDrafts(items);
-      setParseNotice(`AI（${aiConfig.model}）已智能拆出 ${items.length} 条全模块记录，请核对后一键入库`);
+      const autoRules = await getAutoBookkeepingRules();
+      const ruledItems = applyAutoRulesToAIDrafts(items, autoRules, categories);
+      setDrafts(ruledItems);
+      setParseNotice(`AI（${aiConfig.model}）已智能拆出 ${ruledItems.length} 条全模块记录，请核对后一键入库`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI 解析失败';
       onToast(msg, 'error');
@@ -365,9 +370,10 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
           toAccountId: d.kind === 'transfer' ? d.toAccountId : null,
           date: d.date,
           time: d.time,
-          merchant: d.kind === 'expense' || d.kind === 'refund' ? d.merchant : undefined,
+          merchant: d.kind !== 'transfer' ? d.merchant : undefined,
           note: d.note,
           tags: d.tags,
+          reimburseStatus: d.kind === 'expense' && d.categoryId === REIMBURSE_CATEGORY_ID ? 'pending' : undefined,
           reimburseStage: d.categoryId === REIMBURSE_CATEGORY_ID ? (d.reimburseStage ?? 'unbilled') : undefined,
           source: 'ai'
         });
@@ -974,6 +980,12 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
                       </button>
                     </div>
                   </div>
+
+                  {d.matchedRuleName && (
+                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                      规则: {d.matchedRuleName}
+                    </div>
+                  )}
 
                   {d.warning && (
                     <div className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/50 px-2.5 py-1.5 rounded-lg">

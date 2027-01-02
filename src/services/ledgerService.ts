@@ -41,6 +41,30 @@ export interface CreateTransactionInput {
   importBatchId?: string;
   externalTradeNo?: string;
   importHash?: string;
+  splitGroupId?: string;
+}
+
+export interface SplitTransactionItemInput {
+  amountCents: number;
+  categoryId: string;
+  note?: string;
+  tags?: string[];
+  /** 仅 expense 生效 */
+  reimburseStatus?: 'pending';
+  reimburseStage?: ReimburseStage;
+}
+
+export interface CreateSplitTransactionsInput {
+  type: 'expense' | 'income';
+  totalAmountCents: number;
+  accountId: string;
+  date: string;
+  time?: string;
+  merchant?: string;
+  note?: string;
+  source?: TransactionSource;
+  importBatchId?: string;
+  items: SplitTransactionItemInput[];
 }
 
 export interface UpdateTransactionPatch {
@@ -274,6 +298,7 @@ export async function createTransaction(
         importBatchId: input.importBatchId,
         externalTradeNo: input.externalTradeNo || undefined,
         importHash: input.importHash,
+        splitGroupId: input.splitGroupId,
         createdAt: now,
         updatedAt: now
       };
@@ -284,6 +309,226 @@ export async function createTransaction(
         await targetDb.ledgerEntries.bulkAdd(entries);
       }
       return tx;
+    }
+  );
+}
+
+/**
+ * 纯校验函数：验证拆分记账子项的数量（2~8）、总额与子项金额合法性、分类存在性及严格金额守恒。
+ */
+export function validateSplitItems(
+  totalAmountCents: number,
+  items: SplitTransactionItemInput[],
+  categories?: { id: string; type: 'expense' | 'income' }[],
+  txType?: 'expense' | 'income'
+): void {
+  assertValidAmount(totalAmountCents);
+  if (!Array.isArray(items) || items.length < 2 || items.length > 8) {
+    throw new Error('拆分记账子项数量必须在 2 到 8 项之间');
+  }
+
+  const catMap = categories ? new Map(categories.map((c) => [c.id, c])) : null;
+  let sumCents = 0;
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (!Number.isSafeInteger(item.amountCents) || item.amountCents <= 0 || item.amountCents > MAX_AMOUNT_CENTS) {
+      throw new Error(`第 ${i + 1} 项拆分金额必须是大于 0 的有效整数分`);
+    }
+    const cid = (item.categoryId ?? '').trim();
+    if (!cid) {
+      throw new Error(`第 ${i + 1} 项拆分必须选择分类`);
+    }
+    if (catMap) {
+      const cat = catMap.get(cid);
+      if (!cat) {
+        throw new Error(`第 ${i + 1} 项拆分所选分类不存在`);
+      }
+      if (txType && cat.type !== txType) {
+        throw new Error(`第 ${i + 1} 项拆分分类类型与${txType === 'expense' ? '支出' : '收入'}不匹配`);
+      }
+    }
+    sumCents += item.amountCents;
+  }
+
+  if (sumCents !== totalAmountCents) {
+    const diff = totalAmountCents - sumCents;
+    const diffYuan = (Math.abs(diff) / 100).toFixed(2);
+    throw new Error(
+      diff > 0
+        ? `拆分金额之和小于实付总额，尚有 ¥${diffYuan} 未分配`
+        : `拆分金额之和超出实付总额 ¥${diffYuan}，请核对各项金额`
+    );
+  }
+}
+
+/**
+ * 原子事务新建拆分记账：生成共享 splitGroupId，依次写入子 Transaction 与 LedgerEntry。
+ */
+export async function createSplitTransactions(
+  input: CreateSplitTransactionsInput,
+  targetDb: QingJiDB = db
+): Promise<Transaction[]> {
+  if (input.type !== 'expense' && input.type !== 'income') {
+    throw new Error('拆分记账仅支持支出或收入类型');
+  }
+  if (!isValidDateString(input.date)) {
+    throw new Error(`记账日期格式无效: ${input.date}`);
+  }
+  if (!input.accountId) {
+    throw new Error('请选择账户');
+  }
+
+  const now = Date.now();
+  return targetDb.transaction(
+    'rw',
+    [targetDb.accounts, targetDb.categories, targetDb.transactions, targetDb.ledgerEntries],
+    async () => {
+      const [acc, categories] = await Promise.all([
+        targetDb.accounts.get(input.accountId),
+        targetDb.categories.toArray()
+      ]);
+      if (!acc) {
+        throw new Error('所选账户不存在');
+      }
+
+      validateSplitItems(input.totalAmountCents, input.items, categories, input.type);
+
+      const splitGroupId = generateId('split');
+      const normalizedMerchant = normalizeTransactionMerchant(input.merchant);
+      const baseNote = (input.note ?? '').trim();
+      const createdTxs: Transaction[] = [];
+      const createdEntries: LedgerEntry[] = [];
+
+      for (let i = 0; i < input.items.length; i += 1) {
+        const item = input.items[i];
+        const isReimburseItem =
+          input.type === 'expense' &&
+          (item.reimburseStatus === 'pending' || item.categoryId === 'cat_s_other_reimburse');
+        const tx: Transaction = {
+          id: generateId('tx'),
+          type: input.type,
+          amountCents: item.amountCents,
+          categoryId: item.categoryId,
+          accountId: input.accountId,
+          toAccountId: null,
+          date: input.date,
+          time: input.time,
+          merchant: normalizedMerchant,
+          note: (item.note ?? '').trim() || baseNote,
+          tags: normalizeTransactionTags(item.tags),
+          reimburseStatus: isReimburseItem ? 'pending' : undefined,
+          reimburseStage: isReimburseItem ? (item.reimburseStage ?? 'unbilled') : undefined,
+          source: input.source ?? 'manual',
+          importBatchId: input.importBatchId,
+          splitGroupId,
+          createdAt: now + i,
+          updatedAt: now + i
+        };
+        createdTxs.push(tx);
+        createdEntries.push(...buildLedgerEntriesForTransaction(tx));
+      }
+
+      await targetDb.transactions.bulkAdd(createdTxs);
+      if (createdEntries.length > 0) {
+        await targetDb.ledgerEntries.bulkAdd(createdEntries);
+      }
+      return createdTxs;
+    }
+  );
+}
+
+/**
+ * 原子事务将单笔已有普通支出/收入原地拆分为多笔子交易（共享 splitGroupId），严格保持账户余额守恒。
+ */
+export async function splitExistingTransaction(
+  txId: string,
+  items: SplitTransactionItemInput[],
+  targetDb: QingJiDB = db
+): Promise<Transaction[]> {
+  const now = Date.now();
+  return targetDb.transaction(
+    'rw',
+    [
+      targetDb.accounts,
+      targetDb.categories,
+      targetDb.transactions,
+      targetDb.ledgerEntries,
+      targetDb.drinkLogs,
+      targetDb.consumables,
+      targetDb.gearItems,
+      targetDb.invoices,
+      targetDb.wishlistItems,
+      targetDb.todoItems,
+      targetDb.fixedPlans
+    ],
+    async () => {
+      const existing = await targetDb.transactions.get(txId);
+      if (!existing) {
+        throw new Error('交易记录不存在');
+      }
+      if (isDebtTransaction(existing)) {
+        throw new Error('借贷及还款流水不支持拆分记账');
+      }
+      if (existing.type !== 'expense' && existing.type !== 'income') {
+        throw new Error('仅支持拆分普通支出或收入交易');
+      }
+      const reimburseOwner = await targetDb.transactions
+        .filter((t) => t.id !== txId && t.reimburseTxId === txId)
+        .first();
+      if (existing.reimburseStatus === 'reimbursed' || reimburseOwner) {
+        throw new Error('已报销完成的流水不支持拆分，请先在报销管理中撤销到账');
+      }
+      if (!existing.accountId) {
+        throw new Error('该交易未关联账户，无法拆分');
+      }
+
+      const categories = await targetDb.categories.toArray();
+      validateSplitItems(existing.amountCents, items, categories, existing.type);
+
+      // 清理指向原交易的跨模块悬空外键，再删除原交易与旧分录
+      await unlinkTransactionReferencesInTx(txId, targetDb, now);
+      await targetDb.ledgerEntries.where('transactionId').equals(txId).delete();
+      await targetDb.transactions.delete(txId);
+
+      const splitGroupId = existing.splitGroupId || generateId('split');
+      const createdTxs: Transaction[] = [];
+      const createdEntries: LedgerEntry[] = [];
+
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        const isReimburseItem =
+          existing.type === 'expense' &&
+          (item.reimburseStatus === 'pending' || item.categoryId === 'cat_s_other_reimburse');
+        const tx: Transaction = {
+          id: generateId('tx'),
+          type: existing.type,
+          amountCents: item.amountCents,
+          categoryId: item.categoryId,
+          accountId: existing.accountId,
+          toAccountId: null,
+          date: existing.date,
+          time: existing.time,
+          merchant: existing.merchant,
+          note: (item.note ?? '').trim() || existing.note,
+          tags: normalizeTransactionTags(item.tags ?? existing.tags),
+          reimburseStatus: isReimburseItem ? 'pending' : undefined,
+          reimburseStage: isReimburseItem ? (item.reimburseStage ?? 'unbilled') : undefined,
+          source: existing.source,
+          importBatchId: existing.importBatchId,
+          splitGroupId,
+          createdAt: now + i,
+          updatedAt: now + i
+        };
+        createdTxs.push(tx);
+        createdEntries.push(...buildLedgerEntriesForTransaction(tx));
+      }
+
+      await targetDb.transactions.bulkAdd(createdTxs);
+      if (createdEntries.length > 0) {
+        await targetDb.ledgerEntries.bulkAdd(createdEntries);
+      }
+      return createdTxs;
     }
   );
 }

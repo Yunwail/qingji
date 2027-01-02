@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   ensureDatabaseInitialized,
   getAIConfig,
+  getAutoBookkeepingRules,
   getCloudSyncConfig,
   getCustomDrinkPresets,
   getDrinkResistLogs,
@@ -9,6 +10,7 @@ import {
   getPreferences,
   QingJiDB,
   saveAIConfig,
+  saveAutoBookkeepingRules,
   saveCloudSyncConfig,
   saveCustomDrinkPresets,
   saveDrinkResistLogs,
@@ -28,9 +30,15 @@ import {
   type ImportPreviewRow
 } from './importExportService';
 import { sha256Hex } from '../utils/checksum';
-import { calibrateAccountBalance, createTransaction, getAccountCurrentBalance } from './ledgerService';
+import {
+  calibrateAccountBalance,
+  createSplitTransactions,
+  createTransaction,
+  getAccountCurrentBalance
+} from './ledgerService';
 import { createDebt } from './debtService';
 import { createTodoItem } from './todoService';
+import { upsertDailyCheckIn } from './dailyStateService';
 
 let testDb: QingJiDB;
 let seq = 0;
@@ -420,5 +428,90 @@ describe('Bill import/export, deduplication, batch rollback & two-stage backup',
       'care_checkin'
     ]);
     expect(restoredPrefs.workbenchHiddenWidgets).toEqual(['reimburse']);
+  });
+
+  it('round-trips splitGroupId, autoBookkeepingRules, and dailyCheckIns through backup/restore and applies rules during bill import', async () => {
+    const splitTxs = await createSplitTransactions(
+      {
+        type: 'expense',
+        totalAmountCents: 6000,
+        accountId: 'acc_wechat',
+        date: '2027-01-02',
+        merchant: '瑞幸',
+        items: [
+          { amountCents: 2000, categoryId: 'cat_s_fun_drink', note: '生椰拿铁' },
+          { amountCents: 4000, categoryId: 'cat_s_daily_meals', note: '三明治' }
+        ]
+      },
+      testDb
+    );
+    await saveAutoBookkeepingRules(
+      [
+        {
+          id: 'rule_lab_reimb',
+          name: '实验耗材待报销',
+          keyword: '离心管|试剂',
+          matchField: 'both',
+          txType: 'expense',
+          canonicalMerchant: '科研耗材',
+          categoryId: 'cat_s_other_reimburse',
+          tags: ['课题组'],
+          markReimburse: true,
+          reimburseStage: 'waiting_invoice',
+          enabled: true,
+          priority: 1,
+          createdAt: 100,
+          updatedAt: 100
+        }
+      ],
+      testDb
+    );
+    await upsertDailyCheckIn(
+      {
+        date: '2027-01-02',
+        energyScore: 4,
+        moodScore: 5,
+        tags: ['实验顺'],
+        note: '效率很高'
+      },
+      testDb
+    );
+
+    // 账单导入预览应优先命中 autoBookkeepingRules
+    const wechatCsv = [
+      '微信支付账单明细,,,,,,,,',
+      '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注',
+      '2027-01-02 10:00:00,商户消费,某旗舰店,棕色离心管50ml,支出,¥56.00,零钱,支付成功,WX_RULE_1,M1,/'
+    ].join('\n');
+    const preview = await parseBillFile('wechat.csv', stringToArrayBuffer(wechatCsv), 'wechat', testDb);
+    expect(preview.rows).toHaveLength(1);
+    expect(preview.rows[0].matchedRuleName).toBe('实验耗材待报销');
+    expect(preview.rows[0].categoryId).toBe('cat_s_other_reimburse');
+    expect(preview.rows[0].merchant).toBe('科研耗材');
+    expect(preview.rows[0].tags).toEqual(['课题组']);
+    expect(preview.rows[0].reimburseStatus).toBe('pending');
+
+    // 完整导出 -> 校验 -> 清空 -> 恢复往返验证
+    const backupJson = await exportBackupJson(testDb);
+    const parsed = validateBackupPayload(backupJson);
+    expect(parsed.data.dailyCheckIns).toHaveLength(1);
+    expect(parsed.data.autoBookkeepingRules).toHaveLength(1);
+    expect(parsed.data.transactions.every((t) => t.splitGroupId === splitTxs[0].splitGroupId)).toBe(true);
+
+    await testDb.transactions.clear();
+    await testDb.ledgerEntries.clear();
+    await testDb.dailyCheckIns.clear();
+    await saveAutoBookkeepingRules([], testDb);
+
+    await restoreBackupJson(backupJson, testDb);
+    const restoredTxs = await testDb.transactions.toArray();
+    expect(restoredTxs).toHaveLength(2);
+    expect(restoredTxs[0].splitGroupId).toBe(splitTxs[0].splitGroupId);
+    const restoredRules = await getAutoBookkeepingRules(testDb);
+    expect(restoredRules).toHaveLength(1);
+    expect(restoredRules[0].name).toBe('实验耗材待报销');
+    const restoredCheckIns = await testDb.dailyCheckIns.toArray();
+    expect(restoredCheckIns).toHaveLength(1);
+    expect(restoredCheckIns[0].energyScore).toBe(4);
   });
 });

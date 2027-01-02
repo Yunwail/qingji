@@ -387,6 +387,11 @@ export function ImportBillModal({ isOpen, onClose, onToast }: ImportBillModalPro
                                 <span>{row.date} {row.time ?? ''}</span>
                                 <span>{row.paymentMethod}</span>
                                 <span>{row.type === 'refund' ? '退款(冲减支出)' : row.type === 'transfer' ? '中性/转账' : row.statusText}</span>
+                                {row.matchedRuleName && (
+                                  <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold">
+                                    规则: {row.matchedRuleName}
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </div>

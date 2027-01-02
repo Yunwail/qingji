@@ -90,6 +90,8 @@ export interface Transaction {
   /** 稀疏索引：无外部单号时必须为 undefined，有单号时存 "${platform}:${tradeNo}" */
   externalTradeNo?: string;
   importHash?: string;
+  /** 拆分记账共享分组 ID（同一次拆账产生的多笔子交易共享同一 ID） */
+  splitGroupId?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -165,6 +167,42 @@ export interface MerchantAliasRule {
   alias: string;
   canonical: string;
   group?: MerchantGroup;
+}
+
+export type AutoRuleMatchField = 'merchant' | 'note' | 'both';
+export type AutoRuleTxType = 'all' | 'expense' | 'income';
+
+export interface AutoBookkeepingRule {
+  id: string;
+  name: string;
+  /** 支持用 "|" 分隔多个关键词，大小写不敏感子串匹配 */
+  keyword: string;
+  matchField: AutoRuleMatchField;
+  txType: AutoRuleTxType;
+  canonicalMerchant?: string;
+  categoryId?: string;
+  tags?: string[];
+  /** 仅支出生效：自动标记为待报销（pending）及可选初始阶段 */
+  markReimburse?: boolean;
+  reimburseStage?: ReimburseStage;
+  enabled: boolean;
+  priority: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DailyCheckIn {
+  /** 主键：本地日期 YYYY-MM-DD，每天至多 1 条 */
+  date: string;
+  /** 1-5 整数 */
+  energyScore: 1 | 2 | 3 | 4 | 5;
+  /** 1-5 整数 */
+  moodScore: 1 | 2 | 3 | 4 | 5;
+  /** 可选轻量状态标签（如 论文顺、熬夜、约会、疲惫），最多 4 个 */
+  tags?: string[];
+  /** 可选一句话微日志（限 80 字） */
+  note?: string;
+  updatedAt: number;
 }
 
 export type ThemeMode = 'light' | 'dark' | 'system';

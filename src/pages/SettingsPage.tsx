@@ -33,6 +33,7 @@ import {
   checkStoragePersistence,
   db,
   getAIConfig,
+  getAutoBookkeepingRules,
   getCloudSyncConfig,
   getMerchantAliasRules,
   getPreferences,
@@ -80,6 +81,7 @@ import { formatMonthLabel } from '../utils/date';
 import { DynamicIcon, SELECTABLE_ICON_NAMES } from '../components/common/DynamicIcon';
 import { maskAmount } from '../components/common/PrivacyEyeButton';
 import { ImportBillModal } from '../components/settings/ImportBillModal';
+import { AutoRulesDrawer } from '../components/settings/AutoRulesDrawer';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
 
 interface SettingsPageProps {
@@ -136,9 +138,10 @@ export function SettingsPage({
   const prefs = useLiveQuery(() => getPreferences(), []);
   const cloudConfig = useLiveQuery(() => getCloudSyncConfig(), []);
   const merchantRules = useLiveQuery(() => getMerchantAliasRules(), []) ?? [];
+  const autoRules = useLiveQuery(() => getAutoBookkeepingRules(), []) ?? [];
 
   const [activeDrawer, setActiveDrawer] = useState<
-    'budget' | 'category' | 'merchant_alias' | 'ai' | 'cloud' | 'harmony' | null
+    'budget' | 'category' | 'merchant_alias' | 'auto_rules' | 'ai' | 'cloud' | 'harmony' | null
   >(null);
   const [newAliasFrom, setNewAliasFrom] = useState('');
   const [newAliasTo, setNewAliasTo] = useState('');
@@ -547,6 +550,27 @@ export function SettingsPage({
                 {merchantRules.length > 0
                   ? `已设 ${merchantRules.length} 条归并规则（自动合并分店/别名消费统计）`
                   : '把不同分店或简称合并到同一商户/食堂/品牌统计'}
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveDrawer('auto_rules')}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-left active:bg-slate-50 dark:active:bg-slate-800"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 flex items-center justify-center">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">自动记账规则</div>
+              <div className="text-xs text-slate-400">
+                {autoRules.length > 0
+                  ? `已设 ${autoRules.length} 条规则（启用 ${autoRules.filter((r) => r.enabled).length} 条 · 导入自动归类 / 手动提示应用）`
+                  : '按关键词自动归类、打标签或标记待报销'}
               </div>
             </div>
           </div>
@@ -1633,6 +1657,16 @@ export function SettingsPage({
             </div>
           </div>
         </div>
+      )}
+
+      {/* ---------- 自动记账规则管理抽屉 ---------- */}
+      {activeDrawer === 'auto_rules' && (
+        <AutoRulesDrawer
+          rules={autoRules}
+          categories={categories}
+          onClose={closeDrawer}
+          onToast={onToast}
+        />
       )}
 
       {/* ---------- 鸿蒙桌面安装指引抽屉 ---------- */}

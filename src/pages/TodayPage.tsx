@@ -59,6 +59,7 @@ import { isPendingReimbursement, REIMBURSE_CATEGORY_ID } from '../services/reimb
 import { addDaysToDateString, getLocalDateString, getLocalMonthString } from '../utils/date';
 import { formatMoney } from '../utils/money';
 import { maskAmount, PrivacyEyeButton } from '../components/common/PrivacyEyeButton';
+import { DailyCheckInCard } from '../components/today/DailyCheckInCard';
 import { TodoMemoView } from '../components/today/TodoMemoView';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
 
@@ -602,6 +603,9 @@ export function TodayPage({
               })}
             </div>
           </section>
+
+          {/* 2.5 今日状态微打卡（未打卡展开2行点选自动保存，已打卡自动折叠为1行摘要） */}
+          <DailyCheckInCard todayStr={todayStr} onToast={onToast} />
 
           {/* 3. 核心信息 2×2 速览卡 */}
           {visibleWidgets.length > 0 && (

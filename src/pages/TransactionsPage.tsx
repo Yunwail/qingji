@@ -1064,6 +1064,11 @@ export function TransactionsPage({
                       </div>
                       <div className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1 flex-wrap">
                         <span>{tx.date} · {meta.subtitle}</span>
+                        {tx.splitGroupId && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 text-[10px] font-bold">
+                            拆账
+                          </span>
+                        )}
                         {tx.merchant && (
                           <span
                             role="button"
@@ -1186,6 +1191,11 @@ export function TransactionsPage({
                                   {meta.subtitle}
                                   {tx.time ? ` · ${tx.time}` : ''}
                                 </span>
+                                {tx.splitGroupId && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 text-[10px] font-bold">
+                                    拆账
+                                  </span>
+                                )}
                                 {tx.merchant && (
                                   <span
                                     role="button"

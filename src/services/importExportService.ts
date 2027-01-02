@@ -2,6 +2,7 @@ import Papa from 'papaparse';
 import { z } from 'zod';
 import {
   db,
+  getAutoBookkeepingRules,
   getCustomDrinkPresets,
   getDrinkResistLogs,
   getMerchantAliasRules,
@@ -16,13 +17,20 @@ import type {
   Category,
   ImportBatch,
   LedgerEntry,
+  ReimburseStage,
   Transaction
 } from '../types';
 import { sha256Hex } from '../utils/checksum';
 import { getLocalDateString, isValidDateString } from '../utils/date';
 import { centsToYuanString, MAX_AMOUNT_CENTS, parseAmountToCents } from '../utils/money';
-import { buildLedgerEntriesForTransaction, generateId, getLatestAdjustmentDate } from './ledgerService';
+import {
+  buildLedgerEntriesForTransaction,
+  generateId,
+  getLatestAdjustmentDate,
+  normalizeTransactionTags
+} from './ledgerService';
 import { normalizeMerchantName } from './merchantService';
+import { applyAutoRuleToDraft, matchAutoBookkeepingRule } from './autoRuleService';
 
 export type BillPlatform = 'wechat' | 'alipay' | 'jinsha' | 'csv';
 
@@ -38,6 +46,11 @@ export interface ImportPreviewRow {
   product: string;
   statusText: string;
   note: string;
+  merchant?: string;
+  tags?: string[];
+  reimburseStatus?: 'pending';
+  reimburseStage?: ReimburseStage;
+  matchedRuleName?: string;
   categoryId?: string;
   toAccountId?: string | null;
   externalTradeNo?: string;
@@ -335,10 +348,12 @@ export async function parseBillFile(
 
   const headers = matrix[headerIndex].map((h) => String(h ?? '').trim());
 
-  const [accounts, categories, existingTxs] = await Promise.all([
+  const [accounts, categories, existingTxs, autoRules, merchantAliasRules] = await Promise.all([
     targetDb.accounts.toArray(),
     targetDb.categories.toArray(),
-    targetDb.transactions.toArray()
+    targetDb.transactions.toArray(),
+    getAutoBookkeepingRules(targetDb),
+    getMerchantAliasRules(targetDb)
   ]);
 
   const existingTradeNos = new Set<string>();
@@ -470,8 +485,17 @@ export async function parseBillFile(
           .filter(Boolean);
     const note = Array.from(new Set(noteParts)).join(' · ').slice(0, 120) || txTypeText || '账单导入';
 
-    // 子分类 + 备注优先匹配，未命中（返回兜底分类）再结合大分类匹配，避免大分类抢占子分类
+    // 子分类 + 备注优先匹配，未命中（返回兜底分类）再结合大分类匹配；若命中用户自动记账规则则优先按规则覆盖
     let categoryId: string | undefined = undefined;
+    let resolvedMerchant: string | undefined =
+      mappedType === 'expense' || mappedType === 'refund'
+        ? normalizeMerchantName(counterparty, merchantAliasRules)
+        : undefined;
+    let resolvedTags: string[] | undefined = undefined;
+    let resolvedReimburseStatus: 'pending' | undefined = undefined;
+    let resolvedReimburseStage: ReimburseStage | undefined = undefined;
+    let matchedRuleName: string | undefined = undefined;
+
     if (mappedType !== 'transfer') {
       const catTargetType = mappedType === 'income' ? 'income' : 'expense';
       const fallbackCat = catTargetType === 'expense' ? 'cat_s_other_misc' : 'cat_s_inc_other';
@@ -483,6 +507,38 @@ export async function parseBillFile(
             : matchCategoryByText(`${mainCatText} ${counterparty} ${product}`, catTargetType, categories);
       } else {
         categoryId = matchCategoryByText(`${txTypeText} ${counterparty} ${product} ${remark}`, catTargetType, categories);
+      }
+
+      if (mappedType === 'expense' || mappedType === 'income') {
+        const matchedRule = matchAutoBookkeepingRule(
+          {
+            merchant: resolvedMerchant || counterparty,
+            note,
+            type: mappedType
+          },
+          autoRules
+        );
+        if (matchedRule) {
+          const applied = applyAutoRuleToDraft(
+            {
+              type: mappedType,
+              merchant: resolvedMerchant,
+              categoryId,
+              tags: resolvedTags
+            },
+            matchedRule
+          );
+          resolvedMerchant = applied.merchant;
+          if (applied.categoryId && categories.some((c) => c.id === applied.categoryId)) {
+            categoryId = applied.categoryId;
+          }
+          resolvedTags = applied.tags;
+          if (mappedType === 'expense' && applied.reimburseStatus === 'pending') {
+            resolvedReimburseStatus = 'pending';
+            resolvedReimburseStage = applied.reimburseStage ?? 'unbilled';
+          }
+          matchedRuleName = matchedRule.name;
+        }
       }
     }
 
@@ -525,6 +581,11 @@ export async function parseBillFile(
       product,
       statusText,
       note,
+      merchant: resolvedMerchant,
+      tags: resolvedTags,
+      reimburseStatus: resolvedReimburseStatus,
+      reimburseStage: resolvedReimburseStage,
+      matchedRuleName,
       categoryId,
       toAccountId: null,
       externalTradeNo,
@@ -628,9 +689,13 @@ export async function commitImportPreview(
   for (const row of selectedRows) {
     const accountId = paymentAccountMap[row.paymentMethod];
     const normalizedMerchant =
-      row.type === 'expense' || row.type === 'refund'
+      row.merchant?.trim() ||
+      (row.type === 'expense' || row.type === 'refund'
         ? normalizeMerchantName(row.counterparty, merchantAliasRules)
-        : undefined;
+        : undefined);
+    const isReimburseRow =
+      row.type === 'expense' &&
+      (row.reimburseStatus === 'pending' || row.categoryId === 'cat_s_other_reimburse');
     const tx: Transaction = {
       id: generateId('tx'),
       type: row.type,
@@ -642,6 +707,9 @@ export async function commitImportPreview(
       time: row.time,
       merchant: normalizedMerchant,
       note: row.note,
+      tags: normalizeTransactionTags(row.tags),
+      reimburseStatus: isReimburseRow ? 'pending' : undefined,
+      reimburseStage: isReimburseRow ? (row.reimburseStage ?? 'unbilled') : undefined,
       source: platform,
       importBatchId: batchId,
       externalTradeNo: row.externalTradeNo,
@@ -867,6 +935,7 @@ const BackupDataSchema = z.object({
       reimburseTxId: z.string().optional(),
       externalTradeNo: z.string().optional(),
       importHash: z.string().optional(),
+      splitGroupId: z.string().optional(),
       createdAt: z.number(),
       updatedAt: z.number()
     })
@@ -1276,6 +1345,18 @@ const BackupDataSchema = z.object({
       })
     )
     .optional(),
+  dailyCheckIns: z
+    .array(
+      z.object({
+        date: z.string().refine(isValidDateString, '无效日期'),
+        energyScore: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
+        moodScore: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
+        tags: z.array(z.string()).optional(),
+        note: z.string().optional(),
+        updatedAt: z.number()
+      })
+    )
+    .optional(),
   customDrinkPresets: z
     .array(
       z.object({
@@ -1313,6 +1394,26 @@ const BackupDataSchema = z.object({
         alias: z.string().min(1),
         canonical: z.string().min(1),
         group: z.enum(['canteen', 'restaurant', 'brand', 'software_game', 'other']).optional()
+      })
+    )
+    .optional(),
+  autoBookkeepingRules: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        name: z.string().min(1),
+        keyword: z.string().min(1),
+        matchField: z.enum(['merchant', 'note', 'both']),
+        txType: z.enum(['all', 'expense', 'income']),
+        canonicalMerchant: z.string().optional(),
+        categoryId: z.string().optional(),
+        tags: z.array(z.string()).optional(),
+        markReimburse: z.boolean().optional(),
+        reimburseStage: z.enum(['unbilled', 'waiting_invoice', 'submitted']).optional(),
+        enabled: z.boolean(),
+        priority: z.number(),
+        createdAt: z.number(),
+        updatedAt: z.number()
       })
     )
     .optional(),
@@ -1390,9 +1491,11 @@ export async function exportBackupJson(
     sleepRecords,
     careRoutines,
     todoItems,
+    dailyCheckIns,
     customDrinkPresets,
     drinkResistLogs,
     merchantAliasRules,
+    autoBookkeepingRules,
     preferences
   ] = await Promise.all([
     targetDb.accounts.toArray(),
@@ -1413,9 +1516,11 @@ export async function exportBackupJson(
     targetDb.sleepRecords.toArray(),
     targetDb.careRoutines.toArray(),
     targetDb.todoItems.toArray(),
+    targetDb.dailyCheckIns.toArray(),
     getCustomDrinkPresets(targetDb),
     getDrinkResistLogs(targetDb),
     getMerchantAliasRules(targetDb),
+    getAutoBookkeepingRules(targetDb),
     getPreferences(targetDb)
   ]);
 
@@ -1456,9 +1561,11 @@ export async function exportBackupJson(
     sleepRecords,
     careRoutines,
     todoItems,
+    dailyCheckIns,
     customDrinkPresets,
     drinkResistLogs,
     merchantAliasRules,
+    autoBookkeepingRules,
     preferences: nextPrefs
   };
 
@@ -1500,6 +1607,7 @@ export async function emergencyDumpAllTablesJson(targetDb: QingJiDB = db): Promi
     ['sleepRecords', () => targetDb.sleepRecords.toArray()],
     ['careRoutines', () => targetDb.careRoutines.toArray()],
     ['todoItems', () => targetDb.todoItems.toArray()],
+    ['dailyCheckIns', () => targetDb.dailyCheckIns.toArray()],
     [
       'settings',
       async () => {
@@ -1632,6 +1740,7 @@ export async function restoreBackupJson(
         targetDb.sleepRecords,
         targetDb.careRoutines,
         targetDb.todoItems,
+        targetDb.dailyCheckIns,
         targetDb.settings
       ],
       async () => {
@@ -1653,6 +1762,7 @@ export async function restoreBackupJson(
         await targetDb.sleepRecords.clear();
         await targetDb.careRoutines.clear();
         await targetDb.todoItems.clear();
+        await targetDb.dailyCheckIns.clear();
 
         if (data.accounts.length > 0) await targetDb.accounts.bulkAdd(data.accounts);
         if (data.categories.length > 0) await targetDb.categories.bulkAdd(data.categories);
@@ -1672,6 +1782,9 @@ export async function restoreBackupJson(
         if (data.sleepRecords && data.sleepRecords.length > 0) await targetDb.sleepRecords.bulkAdd(data.sleepRecords);
         if (data.careRoutines && data.careRoutines.length > 0) await targetDb.careRoutines.bulkAdd(data.careRoutines);
         if (data.todoItems && data.todoItems.length > 0) await targetDb.todoItems.bulkAdd(data.todoItems);
+        if (data.dailyCheckIns && data.dailyCheckIns.length > 0) {
+          await targetDb.dailyCheckIns.bulkAdd(data.dailyCheckIns);
+        }
 
         if (data.preferences) {
           await targetDb.settings.put({ key: 'preferences', value: data.preferences });
@@ -1679,6 +1792,7 @@ export async function restoreBackupJson(
         await targetDb.settings.put({ key: 'customDrinkPresets', value: data.customDrinkPresets ?? [] });
         await targetDb.settings.put({ key: 'drinkResistLogs', value: data.drinkResistLogs ?? [] });
         await targetDb.settings.put({ key: 'merchantAliasRules', value: data.merchantAliasRules ?? [] });
+        await targetDb.settings.put({ key: 'autoBookkeepingRules', value: data.autoBookkeepingRules ?? [] });
       }
     );
   }, targetDb);

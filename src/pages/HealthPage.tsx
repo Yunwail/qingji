@@ -162,6 +162,7 @@ export function HealthPage({
       {activeSubTab === 'tolerance' && (
         <ToleranceTab
           isDark={isDark}
+          hideAmounts={hideAmounts}
           onGoSleepTab={() => onChangeSubTab('sleep')}
           onGoCaffeineTab={() => onChangeSubTab('caffeine')}
           onToast={onToast}

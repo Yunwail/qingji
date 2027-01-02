@@ -230,6 +230,7 @@ export async function pushBackupToGitHubGist(
       fixedPlanCount,
       budgetCount,
       todoCount,
+      dailyCheckInCount,
       careItems,
       resistLogs
     ] = await Promise.all([
@@ -244,6 +245,7 @@ export async function pushBackupToGitHubGist(
       targetDb.fixedPlans.count(),
       targetDb.budgets.count(),
       targetDb.todoItems.count(),
+      targetDb.dailyCheckIns.count(),
       targetDb.careRoutines.toArray(),
       getDrinkResistLogs(targetDb)
     ]);
@@ -262,6 +264,7 @@ export async function pushBackupToGitHubGist(
       fixedPlanCount === 0 &&
       budgetCount === 0 &&
       todoCount === 0 &&
+      dailyCheckInCount === 0 &&
       resistLogs.length === 0 &&
       !hasCareData
     ) {

@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -9,12 +10,19 @@ import {
   Filter,
   FlaskConical,
   Moon,
+  Sparkles,
   Target
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getPreferences, savePreferences } from '../../db/database';
 import { resolveCaffeineSettings } from '../../services/drinkService';
 import { HR_CURVE_META } from '../../services/sleepService';
+import {
+  buildDailyStateTrendSeries,
+  computeCrossDomainComparisons,
+  computeGuiltFreeHabitSummary,
+  type ComparisonMetricResult
+} from '../../services/dailyStateService';
 import {
   buildCaffeineSleepPairs,
   computeDoseTierGroups,
@@ -26,6 +34,8 @@ import {
   TOLERANCE_METRICS,
   type ToleranceMetricKey
 } from '../../services/toleranceService';
+import { addDaysToDateString, getLocalDateString } from '../../utils/date';
+import { formatMoney } from '../../utils/money';
 import {
   buildSciAxisBase,
   buildSciTooltipBase,
@@ -34,9 +44,11 @@ import {
 } from '../../utils/sciChartTheme';
 import { exportEChartPng, type ExportableEChart } from '../../utils/sciExport';
 import { EChartBox } from '../common/EChartBox';
+import { maskAmount } from '../common/PrivacyEyeButton';
 
 interface ToleranceTabProps {
   isDark: boolean;
+  hideAmounts?: boolean;
   onGoSleepTab: () => void;
   onGoCaffeineTab: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
@@ -50,18 +62,171 @@ function formatMeanSd(mean: number | null, sd: number | null, decimals = 1): str
 
 export function ToleranceTab({
   isDark,
+  hideAmounts = false,
   onGoSleepTab,
   onGoCaffeineTab,
   onToast
 }: ToleranceTabProps) {
+  const todayStr = getLocalDateString();
+  const txLookbackStart = addDaysToDateString(todayStr, -90);
   const sleepRecords = useLiveQuery(() => db.sleepRecords.orderBy('date').toArray(), []) ?? [];
   const drinkLogs = useLiveQuery(() => db.drinkLogs.toArray(), []) ?? [];
+  const dailyCheckIns = useLiveQuery(() => db.dailyCheckIns.orderBy('date').toArray(), []) ?? [];
+  const careRoutines = useLiveQuery(() => db.careRoutines.toArray(), []) ?? [];
+  const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
+  const recentTransactions =
+    useLiveQuery(
+      () => db.transactions.where('date').between(txLookbackStart, todayStr, true, true).toArray(),
+      [txLookbackStart, todayStr]
+    ) ?? [];
   const prefs = useLiveQuery(() => getPreferences(), []);
 
   const settings = useMemo(() => resolveCaffeineSettings(prefs), [prefs]);
   const [excludeConfounders, setExcludeConfounders] = useState(true);
   const [selectedMetric, setSelectedMetric] = useState<ToleranceMetricKey>('deepPct');
   const [expandLowSamplePreview, setExpandLowSamplePreview] = useState(false);
+  const [trendWindowDays, setTrendWindowDays] = useState<14 | 30>(14);
+
+  const habitSummary = useMemo(
+    () =>
+      computeGuiltFreeHabitSummary({
+        sleepRecords,
+        drinkLogs,
+        careRoutines,
+        consumables,
+        todayStr,
+        targetBedtime: '23:30',
+        windowDays: 30
+      }),
+    [sleepRecords, drinkLogs, careRoutines, consumables, todayStr]
+  );
+
+  const crossDomainComparisons = useMemo(
+    () =>
+      computeCrossDomainComparisons({
+        dailyCheckIns,
+        sleepRecords,
+        drinkLogs,
+        transactions: recentTransactions,
+        todayStr,
+        windowDays: 90
+      }),
+    [dailyCheckIns, sleepRecords, drinkLogs, recentTransactions, todayStr]
+  );
+
+  const stateTrendPoints = useMemo(
+    () =>
+      buildDailyStateTrendSeries({
+        dailyCheckIns,
+        sleepRecords,
+        todayStr,
+        days: trendWindowDays
+      }),
+    [dailyCheckIns, sleepRecords, todayStr, trendWindowDays]
+  );
+
+  const stateTrendOption = useMemo(() => {
+    const hasAnyPoint = stateTrendPoints.some(
+      (p) => p.energyScore !== null || p.moodScore !== null || p.sleepHours !== null
+    );
+    if (!hasAnyPoint) return null;
+    const sem = getSciSemanticColors(isDark);
+    const axisBase = buildSciAxisBase(isDark);
+    return {
+      tooltip: {
+        ...buildSciTooltipBase(isDark),
+        trigger: 'axis'
+      },
+      legend: {
+        top: 0,
+        right: 4,
+        textStyle: { color: sem.axisLabel, fontSize: 10, fontFamily: SCI_FONT_FAMILY },
+        itemWidth: 10,
+        itemHeight: 6
+      },
+      grid: { left: 32, right: 34, top: 28, bottom: 24 },
+      xAxis: {
+        type: 'category',
+        data: stateTrendPoints.map((p) => p.label),
+        ...axisBase
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: '分',
+          min: 1,
+          max: 5,
+          interval: 1,
+          nameTextStyle: { color: sem.axisLabel, fontSize: 10 },
+          ...axisBase
+        },
+        {
+          type: 'value',
+          name: 'h',
+          min: 3,
+          max: 11,
+          nameTextStyle: { color: sem.axisLabel, fontSize: 10 },
+          splitLine: { show: false },
+          axisLabel: axisBase.axisLabel,
+          axisLine: axisBase.axisLine
+        }
+      ],
+      series: [
+        {
+          name: '精力',
+          type: 'line',
+          yAxisIndex: 0,
+          connectNulls: true,
+          smooth: 0.25,
+          symbolSize: 5,
+          itemStyle: { color: '#00A087' },
+          lineStyle: { width: 2, color: '#00A087' },
+          data: stateTrendPoints.map((p) => p.energyScore)
+        },
+        {
+          name: '心情',
+          type: 'line',
+          yAxisIndex: 0,
+          connectNulls: true,
+          smooth: 0.25,
+          symbolSize: 5,
+          itemStyle: { color: '#4DBBD5' },
+          lineStyle: { width: 2, color: '#4DBBD5' },
+          data: stateTrendPoints.map((p) => p.moodScore)
+        },
+        {
+          name: '睡眠(h)',
+          type: 'bar',
+          yAxisIndex: 1,
+          barMaxWidth: 12,
+          itemStyle: {
+            color: isDark ? 'rgba(110, 136, 196, 0.35)' : 'rgba(60, 84, 136, 0.22)',
+            borderRadius: [4, 4, 0, 0]
+          },
+          data: stateTrendPoints.map((p) => p.sleepHours)
+        }
+      ]
+    };
+  }, [stateTrendPoints, isDark]);
+
+  const formatMetricValue = (m: ComparisonMetricResult, val: number | null): string => {
+    if (val === null) return '--';
+    if (m.isMoney) {
+      return maskAmount(formatMoney(Math.round(val)), hideAmounts);
+    }
+    return `${val.toFixed(2)}${m.unit}`;
+  };
+
+  const formatMetricDelta = (m: ComparisonMetricResult, delta: number | null): string => {
+    if (delta === null) return '--';
+    if (m.isMoney) {
+      if (hideAmounts) return '****';
+      const sign = delta > 0 ? '+' : delta < 0 ? '-' : '';
+      return `${sign}${formatMoney(Math.abs(Math.round(delta)))}`;
+    }
+    const sign = delta > 0 ? '+' : '';
+    return `${sign}${delta.toFixed(2)}${m.unit}`;
+  };
 
   const allPairs = useMemo(
     () => buildCaffeineSleepPairs(sleepRecords, drinkLogs, settings.halfLifeHours),
@@ -653,6 +818,163 @@ export function ToleranceTab({
         </div>
         </div>
       )}
+
+      {/* ==================== 无负罪感习惯 × 状态对照板块 ==================== */}
+      <div className="surface-card rounded-[22px] p-4 space-y-4">
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-[#00A087]" />
+              无负罪感习惯 × 状态对照
+            </div>
+            <span className="text-[10px] font-mono text-slate-400">近 30 / 90 天</span>
+          </div>
+          <p className="text-[10px] text-slate-400 leading-relaxed">
+            基于个人历史记录的统计相关性模式，不代表严格因果关系
+          </p>
+        </div>
+
+        {/* 板块 A：近 30 天无负罪感习惯达成率 */}
+        <div className="space-y-2.5">
+          <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+            近 30 天习惯达成率（无断签惩罚，只看整体趋势）
+          </div>
+          <div className="space-y-2">
+            {habitSummary.habits.map((h) => (
+              <div
+                key={h.id}
+                className="rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 p-3 space-y-2"
+              >
+                <div className="flex items-baseline justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-800 dark:text-slate-100">{h.label}</div>
+                    <div className="text-[10px] text-slate-400 truncate">{h.subtitle}</div>
+                  </div>
+                  <div className="text-right shrink-0 tabular-nums">
+                    <span className="text-sm font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                      {h.ratePercent !== null ? `${h.ratePercent}%` : '--'}
+                    </span>
+                    <div className="text-[10px] text-slate-400">
+                      {h.validDays > 0 ? `${h.metDays}/${h.validDays} 天` : '待积累记录'}
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-15 gap-1" style={{ gridTemplateColumns: 'repeat(15, minmax(0, 1fr))' }}>
+                  {h.dailyDots.map((dot) => (
+                    <span
+                      key={dot.date}
+                      title={`${dot.date}: ${dot.status === 'hit' ? '达标' : dot.status === 'miss' ? '未达标' : '无记录'}`}
+                      className={`h-2 rounded-full ${
+                        dot.status === 'hit'
+                          ? 'bg-emerald-500'
+                          : dot.status === 'miss'
+                            ? 'bg-amber-300 dark:bg-amber-600/80'
+                            : 'bg-slate-200/80 dark:bg-slate-700/70'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 板块 B：双变量对照组卡片（有 vs 无，单侧 n < 3 不输出均值差结论） */}
+        <div className="space-y-2.5">
+          <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+            双变量对照组（单侧有效样本 ≥ {crossDomainComparisons.minGroupSample} 天出数）
+          </div>
+          <div className="space-y-2.5">
+            {crossDomainComparisons.groups.map((grp) => (
+              <div
+                key={grp.id}
+                className="rounded-2xl border border-slate-200/70 dark:border-slate-800 p-3 space-y-2"
+              >
+                <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100">{grp.title}</div>
+                <div className="space-y-2">
+                  {grp.metrics.map((m) => (
+                    <div
+                      key={m.key}
+                      className="rounded-xl bg-slate-50 dark:bg-slate-800/70 px-3 py-2 space-y-1 text-[11px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">{m.label}</span>
+                        <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                          n={m.nWith} vs {m.nWithout}
+                        </span>
+                      </div>
+                      {m.insufficientSample ? (
+                        <div className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">
+                          样本积累中（还差 {m.neededDays} 天，单侧需满 {crossDomainComparisons.minGroupSample} 天）
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 tabular-nums">
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {grp.withLabel}{' '}
+                            <strong className="text-slate-900 dark:text-white">
+                              {formatMetricValue(m, m.meanWith)}
+                            </strong>
+                            {' · '}
+                            {grp.withoutLabel}{' '}
+                            <strong className="text-slate-900 dark:text-white">
+                              {formatMetricValue(m, m.meanWithout)}
+                            </strong>
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${
+                              (m.delta ?? 0) === 0
+                                ? 'bg-slate-200/80 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                                : 'bg-[#3C5488]/10 text-[#3C5488] dark:text-[#9AB2E6]'
+                            }`}
+                          >
+                            Δ {formatMetricDelta(m, m.delta)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 趋势对照图：精力 × 心情 × 睡眠 */}
+        <div className="space-y-2 pt-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1">
+              <Activity className="w-3.5 h-3.5 text-[#3C5488]" />
+              精力 × 心情 × 睡眠趋势对照
+            </div>
+            <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
+              {([14, 30] as const).map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => setTrendWindowDays(days)}
+                  className={`px-2 py-0.5 rounded-md ${
+                    trendWindowDays === days
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  近{days}天
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {stateTrendOption ? (
+            <div className="rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 p-2">
+              <EChartBox option={stateTrendOption} isDark={isDark} className="w-full h-48" />
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 py-6 px-3 text-center text-[11px] text-slate-400">
+              在工作台点两下记录「今日状态」或导入睡眠记录后，将自动绘制多维趋势图
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

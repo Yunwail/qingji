@@ -4,12 +4,14 @@ import {
   type Account,
   type AIConfig,
   type AppPreferences,
+  type AutoBookkeepingRule,
   type Budget,
   type CareRoutineItem,
   type Category,
   type CloudSyncConfig,
   type ConsumableItem,
   type CustomDrinkPreset,
+  type DailyCheckIn,
   type Debt,
   type DebtRepayment,
   type DrinkLog,
@@ -273,6 +275,7 @@ export class QingJiDB extends Dexie {
   sleepRecords!: Table<SleepRecord, string>;
   careRoutines!: Table<CareRoutineItem, string>;
   todoItems!: Table<TodoItem, string>;
+  dailyCheckIns!: Table<DailyCheckIn, string>;
   settings!: Table<SettingRecord, string>;
 
   /** 纯内存数据变更版本号（绝不在写钩子中发起新的 IndexedDB 写入，避免事务作用域 NotFoundError） */
@@ -456,6 +459,29 @@ export class QingJiDB extends Dexie {
       sleepRecords: 'id, date, fallAsleepAt, createdAt',
       careRoutines: 'id, sortOrder, createdAt',
       todoItems: 'id, category, kind, status, dueDate, updatedAt',
+      settings: 'key'
+    });
+    // v11 增量新增每日状态微打卡表（主键为本地日期 YYYY-MM-DD）
+    this.version(11).stores({
+      accounts: 'id, sortOrder',
+      categories: 'id, type, sortOrder',
+      transactions: 'id, date, type, categoryId, accountId, debtId, importBatchId, externalTradeNo',
+      ledgerEntries: 'id, transactionId, accountId, date',
+      debts: 'id, direction, status, dueDate',
+      debtRepayments: 'id, debtId, date',
+      budgets: 'id, month',
+      importBatches: 'id, createdAt',
+      invoices: 'id, transactionId, status, issueDate, createdAt',
+      invoiceHeaders: 'id, createdAt',
+      fixedPlans: 'id, cycle, createdAt',
+      consumables: 'id, status, openedDate, createdAt',
+      gearItems: 'id, status, purchaseDate, createdAt',
+      drinkLogs: 'id, date, consumedAt, category, linkedTransactionId, createdAt',
+      wishlistItems: 'id, status, unlockDate, createdAt',
+      sleepRecords: 'id, date, fallAsleepAt, createdAt',
+      careRoutines: 'id, sortOrder, createdAt',
+      todoItems: 'id, category, kind, status, dueDate, updatedAt',
+      dailyCheckIns: 'date, updatedAt',
       settings: 'key'
     });
 
@@ -836,6 +862,20 @@ export async function saveDrinkResistLogs(
 ): Promise<DrinkResistLog[]> {
   await targetDb.settings.put({ key: 'drinkResistLogs', value: logs });
   return logs;
+}
+
+export async function getAutoBookkeepingRules(targetDb: QingJiDB = db): Promise<AutoBookkeepingRule[]> {
+  const rec = await targetDb.settings.get('autoBookkeepingRules');
+  if (!rec || !Array.isArray(rec.value)) return [];
+  return rec.value as AutoBookkeepingRule[];
+}
+
+export async function saveAutoBookkeepingRules(
+  rules: AutoBookkeepingRule[],
+  targetDb: QingJiDB = db
+): Promise<AutoBookkeepingRule[]> {
+  await targetDb.settings.put({ key: 'autoBookkeepingRules', value: rules });
+  return rules;
 }
 
 export interface StorageHealth {

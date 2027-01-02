@@ -13,6 +13,7 @@ import { checkInCareRoutine } from './careRoutineService';
 import { createTransaction, generateId, getAccountCurrentBalance } from './ledgerService';
 import { upsertSleepRecord } from './sleepService';
 import { createTodoItem } from './todoService';
+import { upsertDailyCheckIn } from './dailyStateService';
 import { emergencyDumpAllTablesJson, exportBackupJson, restoreBackupJson } from './importExportService';
 import {
   CLOUD_GIST_FILENAME,
@@ -647,5 +648,29 @@ describe('GitHub private Gist cloud backup & restore', () => {
     const res = await pushBackupToGitHubGist({ isAuto: true }, testDb);
     expect(res.skippedEmpty).toBeFalsy();
     expect(res.gistId).toBe('gist_todo_only');
+  });
+
+  it('does not treat dailyCheckIns-only DB as empty during auto-backup', async () => {
+    await saveCloudSyncConfig({ enabled: true, autoBackup: true, token: 'ghp_checkin_only', gistId: '' }, testDb);
+    await upsertDailyCheckIn({ date: '2027-01-02', energyScore: 4, moodScore: 4, tags: ['实验顺'] }, testDb);
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (url.includes('/gists?per_page=100') && method === 'GET') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith('/gists') && method === 'POST') {
+        return new Response(
+          JSON.stringify({ id: 'gist_checkin_only', public: false, updated_at: '2027-01-02T11:00:00Z' }),
+          { status: 201, headers: { etag: 'W/"etag-ci-1"' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await pushBackupToGitHubGist({ isAuto: true }, testDb);
+    expect(res.skippedEmpty).toBeFalsy();
+    expect(res.gistId).toBe('gist_checkin_only');
   });
 });

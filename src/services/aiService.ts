@@ -4,12 +4,17 @@ import type {
   AIConfig,
   AIDraftItem,
   AIDraftLinkAction,
+  CareRoutineItem,
   Category,
+  ConsumableItem,
   Debt,
   DrinkCategory,
   DrinkHealthTier,
   DrinkSugarLevel,
   ReimburseStage,
+  TodoCategory,
+  TodoKind,
+  TodoPriority,
   WishlistTargetType
 } from '../types';
 import {
@@ -17,7 +22,8 @@ import {
   getLocalDateString,
   getLocalTimeString,
   getWeekdayLabel,
-  isValidDateString
+  isValidDateString,
+  parseLocalDateParts
 } from '../utils/date';
 import { parseAmountToCents } from '../utils/money';
 import { generateId, normalizeTransactionTags } from './ledgerService';
@@ -30,6 +36,7 @@ import {
   supportsSugarLevelToggle
 } from './drinkService';
 import { inferMerchantFromTransaction, normalizeMerchantName } from './merchantService';
+import { getThisFridayDateString } from './todoService';
 
 export interface AIPreset {
   id: string;
@@ -127,7 +134,10 @@ const VALID_KINDS = [
   'repay_in',
   'repay_out',
   'drink',
-  'wishlist'
+  'wishlist',
+  'todo',
+  'memo',
+  'health_checkin'
 ] as const;
 const VALID_STAGES = ['unbilled', 'waiting_invoice', 'submitted'] as const;
 const VALID_LINK_ACTIONS = ['none', 'drink', 'gear', 'consumable'] as const;
@@ -136,6 +146,10 @@ const VALID_DRINK_CATS = ['soda_bottled', 'coffee', 'milk_tea', 'tea', 'energy',
 const VALID_DRINK_TIERS = ['clean', 'moderate', 'unhealthy'] as const;
 const VALID_SUGAR_LEVELS = ['none', 'low', 'half', 'full'] as const;
 const VALID_WISH_TARGETS = ['gear', 'consumable', 'expense'] as const;
+const VALID_TODO_CATS = ['lab', 'love', 'daily', 'memo'] as const;
+const VALID_TODO_KINDS = ['todo', 'memo'] as const;
+const VALID_TODO_PRIORITIES = ['high', 'normal', 'low'] as const;
+const VALID_CHECKIN_TARGETS = ['supplement', 'care'] as const;
 
 const RawAIItemSchema = z
   .object({
@@ -161,6 +175,8 @@ const RawAIItemSchema = z
     gearInfo: z.record(z.string(), z.unknown()).optional().nullable(),
     consumableInfo: z.record(z.string(), z.unknown()).optional().nullable(),
     wishlistInfo: z.record(z.string(), z.unknown()).optional().nullable(),
+    todoInfo: z.record(z.string(), z.unknown()).optional().nullable(),
+    checkinInfo: z.record(z.string(), z.unknown()).optional().nullable(),
     note: z.unknown().optional(),
     confidence: z.unknown().optional()
   })
@@ -212,7 +228,10 @@ function resolveCategoryId(
     kind === 'repay_in' ||
     kind === 'repay_out' ||
     kind === 'drink' ||
-    kind === 'wishlist'
+    kind === 'wishlist' ||
+    kind === 'todo' ||
+    kind === 'memo' ||
+    kind === 'health_checkin'
   ) {
     return undefined;
   }
@@ -417,12 +436,139 @@ function matchActiveDebt(
 /**
  * 清洗模型返回的脏文本（剥离 Markdown code fence / 前后解释性文字），并通过 Zod 严格校验为合法全模块草稿。
  */
+export interface AIParseContextOptions {
+  healthConsumables?: ConsumableItem[];
+  careRoutines?: CareRoutineItem[];
+}
+
+function inferTodoCategoryFromText(text: string, fallback: TodoCategory = 'daily'): TodoCategory {
+  if (/课题组|导师|老师|实验|论文|组会|汇报|开题|答辩|RVA|数据|样品|试剂|报销/.test(text)) {
+    return 'lab';
+  }
+  if (/对象|女朋友|男朋友|女友|男友|约会|纪念日|礼物|逛街|寿喜烧|见面/.test(text)) {
+    return 'love';
+  }
+  if (/备忘|随手记|灵感|想法|记录一下/.test(text)) {
+    return 'memo';
+  }
+  return fallback;
+}
+
+function resolveRelativeDueDateFromText(text: string, todayStr: string): string | undefined {
+  if (/今天|今日|今晚/.test(text)) return todayStr;
+  if (/大后天/.test(text)) return addDaysToDateString(todayStr, 3);
+  if (/后天/.test(text)) return addDaysToDateString(todayStr, 2);
+  if (/明天|明日/.test(text)) return addDaysToDateString(todayStr, 1);
+
+  const weekdayMap: Record<string, number> = {
+    日: 0,
+    天: 0,
+    一: 1,
+    二: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6
+  };
+  const wkMatch = /(本周|这周|下周)?(?:周|星期)([一二三四五六日天])/.exec(text);
+  if (wkMatch) {
+    const prefix = wkMatch[1] ?? '';
+    const targetDay = weekdayMap[wkMatch[2]];
+    if (targetDay !== undefined) {
+      if (prefix !== '下周' && targetDay === 5) {
+        return getThisFridayDateString(todayStr);
+      }
+      const { year, month, day } = parseLocalDateParts(todayStr);
+      const curDay = new Date(year, month - 1, day).getDay();
+      const curMonOffset = curDay === 0 ? 6 : curDay - 1;
+      const targetMonOffset = targetDay === 0 ? 6 : targetDay - 1;
+      let delta = targetMonOffset - curMonOffset;
+      if (prefix === '下周') {
+        delta += 7;
+      } else if (delta < 0) {
+        delta += 7;
+      }
+      return addDaysToDateString(todayStr, delta);
+    }
+  }
+
+  const fullDate = /(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/.exec(text);
+  if (fullDate) {
+    const cand = `${fullDate[1]}-${fullDate[2].padStart(2, '0')}-${fullDate[3].padStart(2, '0')}`;
+    if (isValidDateString(cand)) return cand;
+  }
+  const md = /(\d{1,2})月(\d{1,2})[日号]?/.exec(text);
+  if (md) {
+    const cand = `${todayStr.slice(0, 4)}-${md[1].padStart(2, '0')}-${md[2].padStart(2, '0')}`;
+    if (isValidDateString(cand)) return cand;
+  }
+  return undefined;
+}
+
+function matchHealthCheckinTarget(
+  rawTargetType: 'supplement' | 'care' | undefined,
+  rawTargetId: string | undefined,
+  rawTargetName: string,
+  healthConsumables: ConsumableItem[],
+  careRoutines: CareRoutineItem[]
+): { targetType: 'supplement' | 'care'; targetId?: string; targetName: string } {
+  const activeSupps = healthConsumables.filter((c) => c.syncToHealth && c.status === 'in_use');
+  const activeCares = careRoutines.filter((c) => !c.isArchived);
+  const query = rawTargetName.trim();
+  const queryLower = query.toLowerCase();
+
+  // 1. 精确 ID 命中
+  if (rawTargetId) {
+    const exactSupp = activeSupps.find((c) => c.id === rawTargetId);
+    if (exactSupp) {
+      return { targetType: 'supplement', targetId: exactSupp.id, targetName: exactSupp.name };
+    }
+    const exactCare = activeCares.find((c) => c.id === rawTargetId);
+    if (exactCare) {
+      return { targetType: 'care', targetId: exactCare.id, targetName: exactCare.name };
+    }
+  }
+
+  const matchInList = <T extends { id: string; name: string }>(list: T[]): T | undefined => {
+    if (!queryLower) return undefined;
+    const exact = list.find((item) => item.name.trim().toLowerCase() === queryLower);
+    if (exact) return exact;
+    return list.find((item) => {
+      const lower = item.name.trim().toLowerCase();
+      return lower.includes(queryLower) || queryLower.includes(lower);
+    });
+  };
+
+  // 2. 按名称模糊兜底匹配（优先匹配指定类型，再跨类型兜底）
+  if (rawTargetType === 'care') {
+    const mCare = matchInList(activeCares);
+    if (mCare) return { targetType: 'care', targetId: mCare.id, targetName: mCare.name };
+    const mSupp = matchInList(activeSupps);
+    if (mSupp) return { targetType: 'supplement', targetId: mSupp.id, targetName: mSupp.name };
+    return { targetType: 'care', targetId: undefined, targetName: query || '未命名洗护项' };
+  }
+
+  const mSupp = matchInList(activeSupps);
+  if (mSupp) return { targetType: 'supplement', targetId: mSupp.id, targetName: mSupp.name };
+  const mCare = matchInList(activeCares);
+  if (mCare) return { targetType: 'care', targetId: mCare.id, targetName: mCare.name };
+
+  const guessedType: 'supplement' | 'care' =
+    rawTargetType ?? (/洗|床单|枕套|袜|内裤|毛巾|指甲|衣服/.test(query) ? 'care' : 'supplement');
+  return {
+    targetType: guessedType,
+    targetId: undefined,
+    targetName: query || (guessedType === 'care' ? '未命名洗护项' : '未命名补剂')
+  };
+}
+
 export function sanitizeAndValidateAIJson(
   rawText: string,
   accounts: Account[],
   categories: Category[],
   todayStr: string = getLocalDateString(),
-  debts: Debt[] = []
+  debts: Debt[] = [],
+  options: AIParseContextOptions = {}
 ): AIDraftItem[] {
   const stripped = rawText
     .trim()
@@ -483,8 +629,10 @@ export function sanitizeAndValidateAIJson(
       amountCents = 0;
     }
 
-    // 除纯饮品(drink，可为 0 元免费自冲)外，其余类型必须金额 > 0
-    if (kind !== 'drink' && amountCents <= 0) continue;
+    // 除纯饮品(drink)、待办(todo)、备忘(memo)、健康打卡(health_checkin)外，其余财务类型必须金额 > 0
+    const isNonMonetaryKind =
+      kind === 'drink' || kind === 'todo' || kind === 'memo' || kind === 'health_checkin';
+    if (!isNonMonetaryKind && amountCents <= 0) continue;
 
     const warnings: string[] = [];
     const rawDate = cleanOptString(item.date);
@@ -497,6 +645,92 @@ export function sanitizeAndValidateAIJson(
 
     const rawTime = cleanOptString(item.time);
     const validTime = rawTime && /^\d{1,2}:\d{2}/.test(rawTime) ? rawTime.slice(0, 5) : undefined;
+
+    // 独立处理 todo / memo 两条非账务草稿
+    if (kind === 'todo' || kind === 'memo') {
+      const rawTodoTitle = cleanOptString(item.todoInfo?.title) || cleanOptString(item.note);
+      if (!rawTodoTitle) continue;
+      const todoKind: TodoKind =
+        kind === 'memo'
+          ? 'memo'
+          : ((cleanEnum(item.todoInfo?.kind, VALID_TODO_KINDS) ?? 'todo') as TodoKind);
+      const rawTodoCat = cleanEnum(item.todoInfo?.category, VALID_TODO_CATS) as TodoCategory | undefined;
+      const todoCategory: TodoCategory =
+        rawTodoCat ?? inferTodoCategoryFromText(rawTodoTitle, todoKind === 'memo' ? 'memo' : 'daily');
+      const todoPriority: TodoPriority =
+        (cleanEnum(item.todoInfo?.priority, VALID_TODO_PRIORITIES) ?? 'normal') as TodoPriority;
+      const rawTodoDue = cleanOptString(item.todoInfo?.dueDate) ?? cleanOptString(item.dueDate);
+      const todoDueDate = todoKind === 'todo' && rawTodoDue && isValidDateString(rawTodoDue) ? rawTodoDue : undefined;
+      const rawTodoTime = cleanOptString(item.todoInfo?.dueTime) ?? validTime;
+      const todoDueTime =
+        todoKind === 'todo' && rawTodoTime && /^\d{1,2}:\d{2}/.test(rawTodoTime) ? rawTodoTime.slice(0, 5) : undefined;
+      const pinned = Boolean(item.todoInfo?.pinned);
+      const rawConf = cleanEnum(item.confidence, VALID_CONFIDENCE);
+
+      drafts.push({
+        id: generateId('draft'),
+        kind: todoKind,
+        amountCents: 0,
+        date,
+        accountId: null,
+        todoInfo: {
+          title: rawTodoTitle.slice(0, 80),
+          category: todoCategory,
+          kind: todoKind,
+          priority: todoPriority,
+          dueDate: todoDueDate,
+          dueTime: todoDueTime,
+          pinned
+        },
+        note: cleanOptString(item.note) && cleanOptString(item.note) !== rawTodoTitle ? cleanOptString(item.note)! : rawTodoTitle,
+        confidence: rawConf ?? 'high',
+        warning: warnings.length > 0 ? warnings.join('；') : undefined
+      });
+      continue;
+    }
+
+    // 独立处理 health_checkin（补剂/洗护打卡）
+    if (kind === 'health_checkin') {
+      const rawType = cleanEnum(item.checkinInfo?.targetType, VALID_CHECKIN_TARGETS) as
+        | 'supplement'
+        | 'care'
+        | undefined;
+      const rawTargetId = cleanOptString(item.checkinInfo?.targetId);
+      const rawTargetName = cleanOptString(item.checkinInfo?.targetName) || cleanOptString(item.note) || '';
+      const rawCount = cleanOptNumber(item.checkinInfo?.count);
+      const count = rawCount && rawCount > 0 ? Math.max(1, Math.min(10, Math.round(rawCount))) : 1;
+
+      const matched = matchHealthCheckinTarget(
+        rawType,
+        rawTargetId,
+        rawTargetName,
+        options.healthConsumables ?? [],
+        options.careRoutines ?? []
+      );
+      if (!matched.targetId) {
+        warnings.push('未匹配到已有补剂/洗护项，请手动选择');
+      }
+      const rawConf = cleanEnum(item.confidence, VALID_CONFIDENCE);
+
+      drafts.push({
+        id: generateId('draft'),
+        kind: 'health_checkin',
+        amountCents: 0,
+        date,
+        time: validTime || getLocalTimeString(),
+        accountId: null,
+        checkinInfo: {
+          targetType: matched.targetType,
+          targetId: matched.targetId,
+          targetName: matched.targetName,
+          count
+        },
+        note: cleanOptString(item.note) || matched.targetName,
+        confidence: warnings.length > 0 ? 'low' : (rawConf ?? 'high'),
+        warning: warnings.length > 0 ? warnings.join('；') : undefined
+      });
+      continue;
+    }
 
     const rawWishName = cleanOptString(item.wishlistInfo?.name);
     const rawDrinkName = cleanOptString(item.drinkInfo?.name);
@@ -720,10 +954,11 @@ export function parseChineseTextLocally(
   accounts: Account[],
   categories: Category[],
   todayStr: string = getLocalDateString(),
-  debts: Debt[] = []
+  debts: Debt[] = [],
+  options: AIParseContextOptions = {}
 ): AIDraftItem[] {
   const segments = inputText
-    .split(/[\n;；。]+|(?<=[^\d])[,，](?=[^\d])/)
+    .split(/[\n;；。，]+|(?<=[^\d]),(?=[^\d])/)
     .map((s) => s.trim())
     .filter(Boolean);
 
@@ -732,6 +967,106 @@ export function parseChineseTextLocally(
   const drafts: AIDraftItem[] = [];
 
   for (const seg of segments) {
+    // 优先拦截明确的「待办 / 提醒 / 记得 / 别忘了 / 备忘」分句（避免把“提醒我交100元班费”误记成已消费账单）
+    const memoPrefixMatch = /^(?:备忘录?|随手记)\s*[:：]?\s*(.+)$/.exec(seg);
+    if (memoPrefixMatch) {
+      const title = memoPrefixMatch[1].trim().slice(0, 80);
+      if (title) {
+        drafts.push({
+          id: generateId('draft'),
+          kind: 'memo',
+          amountCents: 0,
+          date: todayStr,
+          accountId: null,
+          todoInfo: {
+            title,
+            category: inferTodoCategoryFromText(title, 'memo'),
+            kind: 'memo',
+            priority: 'normal'
+          },
+          note: title,
+          confidence: 'high'
+        });
+      }
+      continue;
+    }
+
+    const todoPrefixMatch =
+      /^(?:待办|提醒我?|记得|别忘了|不要忘记|别忘)\s*[:：]?\s*(.+)$/.exec(seg) ??
+      /^(?:(?:今天|明天|后天|本周|这周|下周)?(?:周|星期)?[一二三四五六日天]?(?:前|之前)?)\s*(?:记得|别忘了|要|需要)\s*(.+)$/.exec(
+        seg
+      );
+    if (todoPrefixMatch) {
+      const title = todoPrefixMatch[1].trim().slice(0, 80);
+      if (title) {
+        const dueDate = resolveRelativeDueDateFromText(seg, todayStr);
+        const priority: TodoPriority = /紧急|重要|务必|一定|ddl|DDL/.test(seg) ? 'high' : 'normal';
+        drafts.push({
+          id: generateId('draft'),
+          kind: 'todo',
+          amountCents: 0,
+          date: todayStr,
+          accountId: null,
+          todoInfo: {
+            title,
+            category: inferTodoCategoryFromText(seg, 'daily'),
+            kind: 'todo',
+            priority,
+            dueDate
+          },
+          note: title,
+          confidence: 'high'
+        });
+      }
+      continue;
+    }
+
+    // 优先识别明确的健康打卡（如“刚吃了维生素D3”“洗完内裤了”），防止维生素D3/B12/Omega-3 中的数字被误当成金额
+    const hasMoneyCue = /(?:[¥￥]|元|块|rmb|RMB|微信|支付宝|花呗|信用卡|银行卡|储蓄卡|现金|花了|付了|支付)/.test(seg);
+    if (!hasMoneyCue) {
+      const earlyCheckinMatch =
+        /^(?:刚|刚刚|刚才|今天|已|已经)?(?:吃了|服用了|涂了|用了|滴了|喷了|打卡了?|洗了|洗完|换洗了?)\s*(.+)$/.exec(
+          seg
+        );
+      if (earlyCheckinMatch) {
+        const targetRaw = earlyCheckinMatch[1].replace(/[了啦吧啊，。,；;！!]+$/g, '').trim();
+        const isCareVerb = /洗了|洗完|换洗/.test(seg);
+        const matched = matchHealthCheckinTarget(
+          isCareVerb ? 'care' : 'supplement',
+          undefined,
+          targetRaw,
+          options.healthConsumables ?? [],
+          options.careRoutines ?? []
+        );
+        if (matched.targetId) {
+          const timeMatchEarly = /(\d{1,2}:\d{2})/.exec(seg);
+          const timeEarly = timeMatchEarly
+            ? timeMatchEarly[1]
+                .split(':')
+                .map((p) => p.padStart(2, '0'))
+                .join(':')
+            : getLocalTimeString();
+          drafts.push({
+            id: generateId('draft'),
+            kind: 'health_checkin',
+            amountCents: 0,
+            date: todayStr,
+            time: timeEarly,
+            accountId: null,
+            checkinInfo: {
+              targetType: matched.targetType,
+              targetId: matched.targetId,
+              targetName: matched.targetName,
+              count: 1
+            },
+            note: matched.targetName,
+            confidence: 'high'
+          });
+          continue;
+        }
+      }
+    }
+
     // 提取 #标签
     const tagMatches = Array.from(seg.matchAll(/#([^\s#，。,；;]+)/g)).map((m) => m[1]);
     const tags = normalizeTransactionTags(tagMatches);
@@ -792,7 +1127,7 @@ export function parseChineseTextLocally(
       }
     }
 
-    // 如果没有金额，但明确提到了喝饮料/咖啡/可乐，直接生成纯饮品/咖啡因记录（0元）
+    // 如果没有金额：依次尝试识别纯饮品(0元) -> 补剂/洗护健康打卡 -> 含截止日特征的待办
     if (amountCents <= 0) {
       if (matchedDrink) {
         drafts.push({
@@ -807,6 +1142,63 @@ export function parseChineseTextLocally(
           drinkInfo: matchedDrink,
           note: matchedDrink.name,
           confidence: 'high'
+        });
+        continue;
+      }
+
+      const checkinVerbMatch =
+        /^(?:刚|刚刚|刚才|今天|已|已经)?(?:吃了|服用了|喝了|涂了|用了|滴了|喷了|打卡了?|洗了|换洗了?)\s*(.+)$/.exec(
+          seg
+        );
+      if (checkinVerbMatch) {
+        const targetRaw = checkinVerbMatch[1].replace(/[，。,；;！!]/g, '').trim();
+        const isCareVerb = /洗了|换洗/.test(seg);
+        const matched = matchHealthCheckinTarget(
+          isCareVerb ? 'care' : 'supplement',
+          undefined,
+          targetRaw,
+          options.healthConsumables ?? [],
+          options.careRoutines ?? []
+        );
+        if (matched.targetId) {
+          drafts.push({
+            id: generateId('draft'),
+            kind: 'health_checkin',
+            amountCents: 0,
+            date,
+            time: extractedTime ?? getLocalTimeString(),
+            accountId: null,
+            checkinInfo: {
+              targetType: matched.targetType,
+              targetId: matched.targetId,
+              targetName: matched.targetName,
+              count: 1
+            },
+            note: matched.targetName,
+            confidence: 'high'
+          });
+          continue;
+        }
+      }
+
+      const inferredDue = resolveRelativeDueDateFromText(seg, todayStr);
+      if (inferredDue && /(前|之前|发|交|提交|整理|汇报|开会|约|买|拿|寄)/.test(seg)) {
+        const title = seg.trim().slice(0, 80);
+        drafts.push({
+          id: generateId('draft'),
+          kind: 'todo',
+          amountCents: 0,
+          date: todayStr,
+          accountId: null,
+          todoInfo: {
+            title,
+            category: inferTodoCategoryFromText(seg, 'daily'),
+            kind: 'todo',
+            priority: /紧急|重要|ddl|DDL/.test(seg) ? 'high' : 'normal',
+            dueDate: inferredDue
+          },
+          note: title,
+          confidence: 'medium'
         });
       }
       continue;
@@ -1068,7 +1460,9 @@ function buildSystemPrompt(
   accounts: Account[],
   categories: Category[],
   todayStr: string,
-  debts: Debt[] = []
+  debts: Debt[] = [],
+  healthConsumables: ConsumableItem[] = [],
+  careRoutines: CareRoutineItem[] = []
 ): string {
   const weekday = getWeekdayLabel(todayStr);
   const accList = accounts
@@ -1096,23 +1490,33 @@ function buildSystemPrompt(
         `${d.id}:${d.direction === 'lend' ? '借出' : '借入'}:${d.person}:未结¥${((d.principalCents - d.settledPrincipalCents) / 100).toFixed(2)}`
     )
     .join(', ');
+  const activeSuppsText = healthConsumables
+    .filter((c) => c.syncToHealth && c.status === 'in_use')
+    .map((c) => `${c.id}:${c.name}`)
+    .join(', ');
+  const activeCaresText = careRoutines
+    .filter((c) => !c.isArchived)
+    .map((c) => `${c.id}:${c.name}`)
+    .join(', ');
 
   return [
-    `你是个人全功能记账与生活量化提取助手。当前本地日期是 ${todayStr}（${weekday}），当前时间 ${getLocalTimeString()}。`,
+    `你是个人全功能记账、健康打卡与待办备忘提取助手。当前本地日期是 ${todayStr}（${weekday}），当前时间 ${getLocalTimeString()}。`,
     `可用账户(id:名称): ${accList}`,
     `可用支出二级分类(id:一级/二级): ${expCats}`,
     `可用收入二级分类(id:一级/二级): ${incCats}`,
     `进行中的借贷(id:方向:对方:未结金额): ${activeDebtsText || '无'}`,
-    '请从用户输入（文本或账单/小票图片）中提取所有条目，并智能识别跨模块联动（账户/转账、借贷与还款、待报销及开票进度、装备资产、消耗品、冷静心愿单、饮料咖啡因摄入、#标签）。只输出严格 JSON：',
-    '{"items":[{"kind":"expense|income|transfer|refund|lend|borrow|repay_in|repay_out|drink|wishlist","amount":12.50,"date":"YYYY-MM-DD","time":"HH:mm","categoryId":"匹配id","accountId":"匹配id","toAccountId":"转账目标id","person":"对方姓名","debtId":"匹配借贷id","interest":0,"dueDate":"YYYY-MM-DD","reimburseStage":"unbilled|waiting_invoice|submitted","merchant":"商户/品牌/食堂/软件游戏名","tags":["标签"],"linkAction":"none|drink|gear|consumable","drinkInfo":{"name":"无糖可口可乐 (500ml)","category":"soda_bottled|coffee|milk_tea|tea|energy|caffeine_free","caffeineMg":50,"volumeMl":500,"healthTier":"clean|moderate|unhealthy","sugarG":0,"sugarLevel":"none|low|half|full"},"gearInfo":{"name":"装备名","categoryLabel":"数码手机|电脑办公|自行车/骑行|摄影器材|影音游戏|家电家具|运动户外|其他装备"},"consumableInfo":{"name":"消耗品名","categoryLabel":"护肤洗护|日用替芯|生活日用|营养补剂|宠物消耗","trackingMode":"daily|usage"},"wishlistInfo":{"name":"心愿物品名","coolingDays":7,"targetType":"gear|consumable|expense"},"note":"简短备注","confidence":"high|medium|low"}]}',
+    `在用补剂/药箱项目(id:名称): ${activeSuppsText || '无'}`,
+    `活跃洗护打卡项目(id:名称): ${activeCaresText || '无'}`,
+    '请从用户输入（一句话混合输入或账单/小票图片）中同时拆出所有不同类型的条目，支持：账单(含饮品/装备/消耗品联动)、独立饮品、心愿单、待办(todo)、备忘(memo)、健康打卡(health_checkin)。只输出严格 JSON：',
+    '{"items":[{"kind":"expense|income|transfer|refund|lend|borrow|repay_in|repay_out|drink|wishlist|todo|memo|health_checkin","amount":12.50,"date":"YYYY-MM-DD","time":"HH:mm","categoryId":"匹配id","accountId":"匹配id","toAccountId":"转账目标id","person":"对方姓名","debtId":"匹配借贷id","interest":0,"dueDate":"YYYY-MM-DD","reimburseStage":"unbilled|waiting_invoice|submitted","merchant":"商户/品牌/食堂/软件游戏名","tags":["标签"],"linkAction":"none|drink|gear|consumable","drinkInfo":{"name":"无糖可口可乐 (500ml)","category":"soda_bottled|coffee|milk_tea|tea|energy|caffeine_free","caffeineMg":50,"volumeMl":500,"healthTier":"clean|moderate|unhealthy","sugarG":0,"sugarLevel":"none|low|half|full"},"gearInfo":{"name":"装备名","categoryLabel":"数码手机|电脑办公|自行车/骑行|摄影器材|影音游戏|家电家具|运动户外|其他装备"},"consumableInfo":{"name":"消耗品名","categoryLabel":"护肤洗护|日用替芯|生活日用|营养补剂|宠物消耗","trackingMode":"daily|usage"},"wishlistInfo":{"name":"心愿物品名","coolingDays":7,"targetType":"gear|consumable|expense"},"todoInfo":{"title":"待办或备忘标题","category":"lab|love|daily|memo","kind":"todo|memo","priority":"high|normal|low","dueDate":"YYYY-MM-DD","dueTime":"HH:mm","pinned":false},"checkinInfo":{"targetType":"supplement|care","targetId":"匹配id","targetName":"补剂或洗护名称","count":1},"note":"简短备注","confidence":"high|medium|low"}]}',
     '核心规则：',
     '1) 涉及待报销/帮课题组或导师垫付，categoryId 填 cat_s_other_reimburse，并设置 reimburseStage（未开票 unbilled / 等待开票 waiting_invoice / 已提交报销 submitted）；',
     '2) 别人还我钱用 repay_in、我还别人钱用 repay_out，并尽可能匹配上述进行中的借贷 debtId；',
-    '3) 涉及咖啡、奶茶、可乐、瓶装饮料、茶饮、功能饮料：若有花费则 kind="expense" 且 linkAction="drink" 并填 drinkInfo（同时识别糖度 sugarLevel=none/low/half/full、估算游离糖 sugarG 与红黄绿健康分级 healthTier：纯茶/黑咖=clean，无糖可乐/元气森林等代糖碳酸或轻乳茶/少糖拿铁=moderate，含糖可乐/冰红茶/维他柠檬茶/半全糖奶茶/功能饮料=unhealthy）；若免费/自冲无花费则 kind="drink"、amount=0、linkAction="drink"；',
-    '4) 购买耐用数码/电脑/外设/自行车/相机/家电等可长期折旧的装备时，设置 linkAction="gear" 并填 gearInfo；',
-    '5) 购买护肤洗护/日抛/刷头/纸巾/洗衣液/补剂等消耗品时，设置 linkAction="consumable" 并填 consumableInfo；',
-    '6) 若输入或截图中出现明确商户/品牌/餐饮小店/食堂/软件或游戏名（如瑞幸、食堂、大牛牛肉面、Steam、DeepSeek），提取归一化后的简短名称填入 merchant 字段；',
-    '7) 文本中的 #标签 去掉#号放入 tags 数组；未提及日期填今天；未涉及的字段直接省略（不要填 null 或空字符串）；不要输出任何多余解释。'
+    '3) 涉及咖啡、奶茶、可乐、瓶装饮料、茶饮、功能饮料：若有花费则 kind="expense" 且 linkAction="drink" 并填 drinkInfo（不要再拆出重复的独立 drink 条目！同时识别糖度 sugarLevel、估算游离糖 sugarG 与健康分级 healthTier：纯茶/黑咖=clean，无糖可乐/元气森林等代糖碳酸或轻乳茶/少糖拿铁=moderate，含糖可乐/冰红茶/维他柠檬茶/半全糖奶茶/功能饮料=unhealthy）；若免费/自冲无花费则 kind="drink"、amount=0、linkAction="drink"；',
+    '4) 购买耐用数码/电脑/外设/自行车/相机/家电等可长期折旧的装备时，设置 linkAction="gear" 并填 gearInfo；购买护肤洗护/日抛/刷头/纸巾/洗衣液/补剂等消耗品时，设置 linkAction="consumable" 并填 consumableInfo；',
+    '5) 涉及待办任务（如“周五前发导师”、“明天记得拿快递”）用 kind="todo" 并填 todoInfo，将“明天/本周五/下周三”基于今天(${todayStr} ${weekday})准确换算为 YYYY-MM-DD，category 按场景选 lab(课题组)/love(谈恋爱)/daily(日常)；纯随手记录/想法/喜好（如“备忘：对象周末想吃寿喜烧”）用 kind="memo"，不填 dueDate；',
+    '6) 涉及服药/吃补剂/洗衣服/洗内裤/洗袜子等打卡（如“刚吃了鱼油”、“洗完内裤了”）用 kind="health_checkin" 并填 checkinInfo，尽量从上方列表中匹配对应的 targetId 与 targetType("supplement"|"care")；',
+    '7) 若输入或截图中出现明确商户/品牌/餐饮小店/食堂/软件或游戏名（如瑞幸、二食堂、大牛牛肉面、Steam），提取简短名称填入 merchant 字段；文本中的 #标签 去掉#号放入 tags 数组；未涉及的字段直接省略（不要填 null 或空字符串）；不要输出任何多余解释。'
   ].join('\n');
 }
 
@@ -1123,9 +1527,20 @@ export async function parseWithOnlineAI(params: {
   accounts: Account[];
   categories: Category[];
   debts?: Debt[];
+  healthConsumables?: ConsumableItem[];
+  careRoutines?: CareRoutineItem[];
   todayStr?: string;
 }): Promise<AIDraftItem[]> {
-  const { config, text, imageDataUrl, accounts, categories, debts = [] } = params;
+  const {
+    config,
+    text,
+    imageDataUrl,
+    accounts,
+    categories,
+    debts = [],
+    healthConsumables = [],
+    careRoutines = []
+  } = params;
   const todayStr = params.todayStr ?? getLocalDateString();
 
   if (!config.apiKey.trim()) {
@@ -1166,7 +1581,10 @@ export async function parseWithOnlineAI(params: {
         model: config.model.trim(),
         temperature: 0.1,
         messages: [
-          { role: 'system', content: buildSystemPrompt(accounts, categories, todayStr, debts) },
+          {
+            role: 'system',
+            content: buildSystemPrompt(accounts, categories, todayStr, debts, healthConsumables, careRoutines)
+          },
           { role: 'user', content: userContent }
         ]
       }),
@@ -1186,7 +1604,10 @@ export async function parseWithOnlineAI(params: {
       throw new Error('AI 未返回有效内容');
     }
 
-    const drafts = sanitizeAndValidateAIJson(content, accounts, categories, todayStr, debts);
+    const drafts = sanitizeAndValidateAIJson(content, accounts, categories, todayStr, debts, {
+      healthConsumables,
+      careRoutines
+    });
     if (drafts.length === 0) {
       throw new Error('未从输入中识别出有效记录，请补充说明后重试');
     }

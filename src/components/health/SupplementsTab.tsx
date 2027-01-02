@@ -63,12 +63,21 @@ import { useModalBackHandler } from '../../hooks/useModalBackHandler';
 import { CareRoutinesSection } from './CareRoutinesSection';
 import { computeCareRoutinesOverview } from '../../services/careRoutineService';
 
+export type SupplementsSubView = 'checkin' | 'laundry' | 'cabinet';
+
 interface SupplementsTabProps {
   hideAmounts: boolean;
+  externalSubView?: SupplementsSubView | null;
+  onClearExternalSubView?: () => void;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
-export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
+export function SupplementsTab({
+  hideAmounts,
+  externalSubView,
+  onClearExternalSubView,
+  onToast
+}: SupplementsTabProps) {
   const allConsumables =
     useLiveQuery(
       () => db.consumables.toArray().then((l) => l.sort((a, b) => b.updatedAt - a.updatedAt)),
@@ -109,7 +118,13 @@ export function SupplementsTab({ hideAmounts, onToast }: SupplementsTabProps) {
       });
   }, [allConsumables]);
 
-  const [subView, setSubView] = useState<'checkin' | 'laundry' | 'cabinet'>('checkin');
+  const [subView, setSubView] = useState<SupplementsSubView>('checkin');
+  useEffect(() => {
+    if (externalSubView) {
+      setSubView(externalSubView);
+      onClearExternalSubView?.();
+    }
+  }, [externalSubView, onClearExternalSubView]);
   const [cabinetStatus, setCabinetStatus] = useState<ConsumableStatus>('in_use');
   const [heatmapTarget, setHeatmapTarget] = useState<string>('all');
   const [selectedHeatDate, setSelectedHeatDate] = useState<string | null>(null);

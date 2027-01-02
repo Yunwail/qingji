@@ -4,7 +4,7 @@ import { db } from '../db/database';
 import { computeCareRoutinesOverview } from '../services/careRoutineService';
 import { DrinkCaffeineModal } from '../components/drink/DrinkCaffeineModal';
 import { SleepTab } from '../components/health/SleepTab';
-import { SupplementsTab } from '../components/health/SupplementsTab';
+import { SupplementsTab, type SupplementsSubView } from '../components/health/SupplementsTab';
 import { ToleranceTab } from '../components/health/ToleranceTab';
 
 export type HealthSubTab = 'caffeine' | 'sleep' | 'supplements' | 'tolerance';
@@ -12,6 +12,8 @@ export type HealthSubTab = 'caffeine' | 'sleep' | 'supplements' | 'tolerance';
 interface HealthPageProps {
   activeSubTab: HealthSubTab;
   onChangeSubTab: (tab: HealthSubTab) => void;
+  externalSupplementsSubView?: SupplementsSubView | null;
+  onClearExternalSupplementsSubView?: () => void;
   isDark: boolean;
   hideAmounts: boolean;
   onOpenSettings: () => void;
@@ -23,6 +25,8 @@ interface HealthPageProps {
 export function HealthPage({
   activeSubTab,
   onChangeSubTab,
+  externalSupplementsSubView,
+  onClearExternalSupplementsSubView,
   isDark,
   hideAmounts,
   onOpenSettings,
@@ -146,7 +150,12 @@ export function HealthPage({
 
       {/* Tab 3: 维生素补剂 & 家庭药箱每日打卡 */}
       {activeSubTab === 'supplements' && (
-        <SupplementsTab hideAmounts={hideAmounts} onToast={onToast} />
+        <SupplementsTab
+          hideAmounts={hideAmounts}
+          externalSubView={externalSupplementsSubView}
+          onClearExternalSubView={onClearExternalSupplementsSubView}
+          onToast={onToast}
+        />
       )}
 
       {/* Tab 4: N-of-1 咖啡因耐受与个人安睡安全线研究台 */}

@@ -1,13 +1,10 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
-  Bell,
   Check,
   CheckSquare,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   FolderKanban,
   Hash,
   Receipt,
@@ -28,11 +25,6 @@ import { buildMerchantSuggestions, inferMerchantFromTransaction, normalizeMercha
 import { buildCategoryTree, formatCategoryDisplayName, sortDailyTransactionsByCategory } from '../services/catalogService';
 import { batchDeleteTransactions, batchUpdateTransactions, deleteTransactionWithSnapshot } from '../services/ledgerService';
 import { isPendingReimbursement } from '../services/reimburseService';
-import {
-  computeTodayReminders,
-  getTodayReminderCollapseKey,
-  type TodayReminderCategory
-} from '../services/todayReminderService';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import {
   formatFriendlyDate,
@@ -58,12 +50,12 @@ interface TransactionsPageProps {
   onEditTransaction: (tx: Transaction) => void;
   onOpenDebtDetail: (debtId: string) => void;
   onOpenReimburseTab: () => void;
-  onOpenReminderCategory?: (category: TodayReminderCategory) => void;
   onOpenAI: () => void;
   onOpenBudgetSettings: () => void;
   onOpenSettings: () => void;
   onDeletedWithUndo?: (snapshot: TransactionSnapshot) => void;
   onToast?: (message: string, variant?: 'success' | 'error' | 'info') => void;
+  embeddedInLedger?: boolean;
 }
 
 export function TransactionsPage({
@@ -74,59 +66,18 @@ export function TransactionsPage({
   onEditTransaction,
   onOpenDebtDetail,
   onOpenReimburseTab,
-  onOpenReminderCategory,
   onOpenAI,
   onOpenBudgetSettings,
   onOpenSettings,
   onDeletedWithUndo,
-  onToast
+  onToast,
+  embeddedInLedger = false
 }: TransactionsPageProps) {
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
   const merchantAliasRules = useLiveQuery(() => getMerchantAliasRules(), []) ?? [];
-  const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
-  const careRoutines = useLiveQuery(() => db.careRoutines.toArray(), []) ?? [];
-  const fixedPlans = useLiveQuery(() => db.fixedPlans.toArray(), []) ?? [];
-  const wishlistItems = useLiveQuery(() => db.wishlistItems.toArray(), []) ?? [];
-  const debts = useLiveQuery(() => db.debts.toArray(), []) ?? [];
-
-  const todayStr = getLocalDateString();
-  const reminderCollapseKey = getTodayReminderCollapseKey(todayStr);
-  const [reminderCollapsed, setReminderCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(getTodayReminderCollapseKey()) === '1';
-    } catch {
-      return false;
-    }
-  });
-
-  const toggleReminderCollapsed = () => {
-    setReminderCollapsed((prev) => {
-      const next = !prev;
-      try {
-        if (next) localStorage.setItem(reminderCollapseKey, '1');
-        else localStorage.removeItem(reminderCollapseKey);
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  };
-
-  const todayReminders = useMemo(
-    () =>
-      computeTodayReminders({
-        consumables,
-        careRoutines,
-        fixedPlans,
-        wishlistItems,
-        debts,
-        todayStr
-      }),
-    [consumables, careRoutines, fixedPlans, wishlistItems, debts, todayStr]
-  );
 
   const [keyword, setKeyword] = useState('');
   const deferredKeyword = useDeferredValue(keyword);
@@ -702,14 +653,16 @@ export function TransactionsPage({
           >
             <SlidersHorizontal className="w-4 h-4" />
           </button>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="p-2 rounded-2xl surface-card text-slate-600 dark:text-slate-300 active:scale-95 transition shrink-0"
-            aria-label="打开设置与数据"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+          {!embeddedInLedger && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="p-2 rounded-2xl surface-card text-slate-600 dark:text-slate-300 active:scale-95 transition shrink-0"
+              aria-label="打开设置与数据"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -812,57 +765,6 @@ export function TransactionsPage({
           </button>
         )}
       </div>
-
-      {/* 可折叠「今日提醒条」（零待办时完全隐藏，手动折叠按天记忆） */}
-      {todayReminders.totalCount > 0 && (
-        <div className="surface-card rounded-2xl px-3.5 py-2.5 space-y-2">
-          <button
-            type="button"
-            onClick={toggleReminderCollapsed}
-            className="w-full flex items-center justify-between gap-2 text-left"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <Bell className="w-4 h-4 text-amber-500 shrink-0" />
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                今日提醒 · {todayReminders.totalCount} 项待处理
-              </span>
-            </div>
-            <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-0.5 shrink-0">
-              {reminderCollapsed ? '展开' : '收起'}
-              {reminderCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-            </span>
-          </button>
-
-          {!reminderCollapsed && (
-            <div className="flex flex-wrap gap-1.5 pt-0.5">
-              {todayReminders.items.map((item) => {
-                const toneClass =
-                  item.tone === 'violet'
-                    ? 'bg-violet-50 text-violet-700 border-violet-200/80 dark:bg-violet-950/60 dark:text-violet-300 dark:border-violet-800'
-                    : item.tone === 'rose'
-                      ? 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
-                      : item.tone === 'blue'
-                        ? 'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800'
-                        : item.tone === 'amber'
-                          ? 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
-                          : 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
-                return (
-                  <button
-                    key={item.category}
-                    type="button"
-                    onClick={() => onOpenReminderCategory?.(item.category)}
-                    title={item.detail}
-                    className={`px-2.5 py-1 rounded-full border text-[11px] font-bold flex items-center gap-1 active:scale-95 transition ${toneClass}`}
-                  >
-                    <span>{item.label}</span>
-                    <ChevronRight className="w-3 h-3 opacity-70" />
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
 
       {/* 极简轻量化单行待报销提醒条 */}
       {pendingReimburseStats.count > 0 && (

@@ -23,8 +23,10 @@ import {
   type MerchantAliasRule,
   type SettingRecord,
   type SleepRecord,
+  type TodoItem,
   type Transaction,
-  type WishlistItem
+  type WishlistItem,
+  type WorkbenchQuickActionId
 } from '../types';
 
 export const DEFAULT_ACCOUNTS: Account[] = [
@@ -206,6 +208,15 @@ export const LEGACY_CATEGORY_ID_MAP: Record<string, string> = {
   cat_other_income: 'cat_s_inc_other'
 };
 
+export const DEFAULT_WORKBENCH_QUICK_ACTIONS: WorkbenchQuickActionId[] = [
+  'record_expense',
+  'add_drink',
+  'add_todo',
+  'supplement_checkin',
+  'sleep_import',
+  'reimburse_center'
+];
+
 export const DEFAULT_PREFERENCES: AppPreferences = {
   theme: 'system',
   includeDebtsInNetWorth: true,
@@ -218,6 +229,8 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   weeklyUnhealthyDrinkLimit: 2,
   dailySugarLimitG: 25,
   countModerateAsUnhealthy: false,
+  workbenchQuickActions: DEFAULT_WORKBENCH_QUICK_ACTIONS,
+  workbenchHiddenWidgets: [],
   lastBackupAt: null,
   lastBackupTxCount: 0
 };
@@ -259,6 +272,7 @@ export class QingJiDB extends Dexie {
   wishlistItems!: Table<WishlistItem, string>;
   sleepRecords!: Table<SleepRecord, string>;
   careRoutines!: Table<CareRoutineItem, string>;
+  todoItems!: Table<TodoItem, string>;
   settings!: Table<SettingRecord, string>;
 
   /** 纯内存数据变更版本号（绝不在写钩子中发起新的 IndexedDB 写入，避免事务作用域 NotFoundError） */
@@ -420,6 +434,28 @@ export class QingJiDB extends Dexie {
       wishlistItems: 'id, status, unlockDate, createdAt',
       sleepRecords: 'id, date, fallAsleepAt, createdAt',
       careRoutines: 'id, sortOrder, createdAt',
+      settings: 'key'
+    });
+    // v10 增量新增个人待办与备忘录表（严格不对 boolean 字段 pinned 建索引）
+    this.version(10).stores({
+      accounts: 'id, sortOrder',
+      categories: 'id, type, sortOrder',
+      transactions: 'id, date, type, categoryId, accountId, debtId, importBatchId, externalTradeNo',
+      ledgerEntries: 'id, transactionId, accountId, date',
+      debts: 'id, direction, status, dueDate',
+      debtRepayments: 'id, debtId, date',
+      budgets: 'id, month',
+      importBatches: 'id, createdAt',
+      invoices: 'id, transactionId, status, issueDate, createdAt',
+      invoiceHeaders: 'id, createdAt',
+      fixedPlans: 'id, cycle, createdAt',
+      consumables: 'id, status, openedDate, createdAt',
+      gearItems: 'id, status, purchaseDate, createdAt',
+      drinkLogs: 'id, date, consumedAt, category, linkedTransactionId, createdAt',
+      wishlistItems: 'id, status, unlockDate, createdAt',
+      sleepRecords: 'id, date, fallAsleepAt, createdAt',
+      careRoutines: 'id, sortOrder, createdAt',
+      todoItems: 'id, category, kind, status, dueDate, updatedAt',
       settings: 'key'
     });
 

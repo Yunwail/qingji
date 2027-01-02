@@ -6,17 +6,21 @@ import {
   Coffee,
   Image as ImageIcon,
   Laptop,
+  ListTodo,
   Loader2,
   Package,
+  Pill,
   Receipt,
   Sparkles,
+  StickyNote,
   Trash2,
+  WashingMachine,
   WifiOff,
   X
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getAIConfig } from '../../db/database';
-import type { AIConfig, AIDraftItem, AIDraftLinkAction, ReimburseStage } from '../../types';
+import type { AIConfig, AIDraftItem, AIDraftLinkAction, ReimburseStage, TodoCategory, TodoKind } from '../../types';
 import { compressImageForAI, parseChineseTextLocally, parseWithOnlineAI } from '../../services/aiService';
 import { createTransaction } from '../../services/ledgerService';
 import { buildCategoryTree } from '../../services/catalogService';
@@ -25,6 +29,9 @@ import { createDrinkLog } from '../../services/drinkService';
 import { createGearItem } from '../../services/gearService';
 import { createConsumable } from '../../services/consumableService';
 import { createWishlistItem } from '../../services/wishlistService';
+import { createTodoItem, TODO_CATEGORIES, TODO_CATEGORY_META } from '../../services/todoService';
+import { checkInSupplement } from '../../services/supplementService';
+import { checkInCareRoutine } from '../../services/careRoutineService';
 import { REIMBURSE_CATEGORY_ID, REIMBURSE_STAGE_LABELS, REIMBURSE_STAGES } from '../../services/reimburseService';
 import { centsToYuanString, formatMoney, parseAmountToCents } from '../../utils/money';
 import { useModalBackHandler } from '../../hooks/useModalBackHandler';
@@ -37,9 +44,9 @@ interface AIRecordModalProps {
 }
 
 const SAMPLE_PROMPTS = [
-  '刚喝了一瓶无糖可乐3.5微信，瑞幸冰美式9.9支付宝',
+  '中午二食堂15微信，瑞幸冰美式9.9支付宝，刚吃了鱼油，周五前把RVA整理好发导师，备忘：对象周末想吃寿喜烧',
   '帮实验室买耗材280支付宝待报销等开票 #课题组，买了罗技键盘399支付宝记入装备',
-  '买了瓶洗面奶89微信记入消耗品，借给张三500银行卡，免费喝了一杯挂耳咖啡'
+  '刚喝了一瓶无糖可乐3.5微信，借给张三500银行卡，明天记得交水电费'
 ];
 
 export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AIRecordModalProps) {
@@ -48,8 +55,12 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
   const accounts = useLiveQuery(() => db.accounts.orderBy('sortOrder').toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
   const debts = useLiveQuery(() => db.debts.toArray(), []) ?? [];
+  const consumables = useLiveQuery(() => db.consumables.toArray(), []) ?? [];
+  const careRoutines = useLiveQuery(() => db.careRoutines.toArray(), []) ?? [];
   const activeAccounts = accounts.filter((a) => !a.isArchived);
   const activeDebts = debts.filter((d) => d.status === 'active');
+  const activeHealthSupplements = consumables.filter((c) => c.syncToHealth && c.status === 'in_use');
+  const activeCareRoutines = careRoutines.filter((c) => !c.isArchived);
 
   const [aiConfig, setAiConfig] = useState<AIConfig | null>(null);
   const [text, setText] = useState('');
@@ -97,17 +108,20 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
         onToast('离线或未配置视觉 AI 模型时暂不支持识图，请联网并配置支持视觉的 API', 'error');
         return;
       }
-      const localItems = parseChineseTextLocally(text, accounts, categories, undefined, debts);
+      const localItems = parseChineseTextLocally(text, accounts, categories, undefined, debts, {
+        healthConsumables: activeHealthSupplements,
+        careRoutines: activeCareRoutines
+      });
       if (localItems.length === 0) {
-        onToast('离线规则未能识别出有效记录，请包含金额或饮品名如“无糖可乐3.5元微信”', 'error');
+        onToast('离线规则未能识别出有效记录，请包含金额、饮品、待办/备忘或打卡项', 'error');
         return;
       }
       setDrafts(localItems);
       setParseNotice(
         !isOnline
-          ? '当前离线，已用本地全模块规则解析（支持账户/借贷/报销/装备/消耗品/咖啡因）'
+          ? '当前离线，已用本地全模块规则解析（支持账单/饮品/打卡/待办备忘）'
           : !hasApiKey
-            ? '未配置 AI API Key，已用本地全模块规则解析（配置 AI 后支持识图与复杂语义）'
+            ? '未配置 AI API Key，已用本地全模块规则解析（配置 AI 后支持识图与复杂语义拆单）'
             : '已使用本地全模块规则解析'
       );
       return;
@@ -123,10 +137,12 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
         imageDataUrl,
         accounts,
         categories,
-        debts
+        debts,
+        healthConsumables: activeHealthSupplements,
+        careRoutines: activeCareRoutines
       });
       setDrafts(items);
-      setParseNotice(`AI（${aiConfig.model}）已智能识别 ${items.length} 条全模块记录，请核对后一键入账`);
+      setParseNotice(`AI（${aiConfig.model}）已智能拆出 ${items.length} 条全模块记录，请核对后一键入库`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI 解析失败';
       onToast(msg, 'error');
@@ -173,9 +189,26 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
 
     // 先做全量预检
     for (const d of drafts) {
-      if (d.kind !== 'drink' && d.amountCents <= 0) {
+      const isNonMonetary =
+        d.kind === 'drink' || d.kind === 'todo' || d.kind === 'memo' || d.kind === 'health_checkin';
+      if (!isNonMonetary && d.amountCents <= 0) {
         onToast(`草稿「${d.note}」金额必须大于 0`, 'error');
         return;
+      }
+      if (d.kind === 'todo' || d.kind === 'memo') {
+        const title = (d.todoInfo?.title ?? d.note).trim();
+        if (!title) {
+          onToast('待办或备忘标题不能为空', 'error');
+          return;
+        }
+        continue;
+      }
+      if (d.kind === 'health_checkin') {
+        if (!d.checkinInfo?.targetId) {
+          onToast(`健康打卡「${d.checkinInfo?.targetName || d.note}」尚未匹配具体补剂或洗护项，请先选择`, 'error');
+          return;
+        }
+        continue;
       }
       if ((d.kind === 'lend' || d.kind === 'borrow') && !d.person?.trim()) {
         onToast('借出/借入记录请先补充对方姓名', 'error');
@@ -202,9 +235,53 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
     let gearCount = 0;
     let consCount = 0;
     let wishCount = 0;
+    let todoCount = 0;
+    let memoCount = 0;
+    let checkinCount = 0;
 
     try {
       for (const d of drafts) {
+        if (d.kind === 'todo' || d.kind === 'memo') {
+          const info = d.todoInfo;
+          const todoKind: TodoKind = d.kind === 'memo' ? 'memo' : (info?.kind ?? 'todo');
+          await createTodoItem({
+            title: (info?.title ?? d.note).trim(),
+            note: d.note !== info?.title ? d.note : '',
+            category: info?.category ?? (todoKind === 'memo' ? 'memo' : 'daily'),
+            kind: todoKind,
+            priority: info?.priority ?? 'normal',
+            dueDate: todoKind === 'todo' ? info?.dueDate : undefined,
+            dueTime: todoKind === 'todo' ? info?.dueTime : undefined,
+            pinned: info?.pinned
+          });
+          if (todoKind === 'memo') memoCount += 1;
+          else todoCount += 1;
+          continue;
+        }
+
+        if (d.kind === 'health_checkin') {
+          if (d.checkinInfo?.targetId) {
+            const repeat = Math.max(1, Math.min(10, Math.round(d.checkinInfo.count ?? 1)));
+            if (d.checkinInfo.targetType === 'care') {
+              for (let i = 0; i < repeat; i += 1) {
+                await checkInCareRoutine(d.checkinInfo.targetId, {
+                  date: d.date,
+                  time: d.time
+                });
+              }
+            } else {
+              for (let i = 0; i < repeat; i += 1) {
+                await checkInSupplement(d.checkinInfo.targetId, {
+                  date: d.date,
+                  time: d.time
+                });
+              }
+            }
+            checkinCount += 1;
+          }
+          continue;
+        }
+
         if (d.kind === 'wishlist') {
           const info = d.wishlistInfo ?? {
             name: d.note || '心愿物品',
@@ -347,12 +424,15 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
       const summaryParts: string[] = [];
       if (txCount > 0) summaryParts.push(`${txCount} 笔账单`);
       if (debtCount > 0) summaryParts.push(`${debtCount} 笔借贷`);
-      if (drinkCount > 0) summaryParts.push(`${drinkCount} 杯咖啡因`);
+      if (drinkCount > 0) summaryParts.push(`${drinkCount} 杯饮品`);
       if (gearCount > 0) summaryParts.push(`${gearCount} 件装备`);
       if (consCount > 0) summaryParts.push(`${consCount} 件消耗品`);
-      if (wishCount > 0) summaryParts.push(`${wishCount} 件冷静心愿`);
+      if (wishCount > 0) summaryParts.push(`${wishCount} 件心愿`);
+      if (checkinCount > 0) summaryParts.push(`${checkinCount} 条打卡`);
+      if (todoCount > 0) summaryParts.push(`${todoCount} 条待办`);
+      if (memoCount > 0) summaryParts.push(`${memoCount} 条备忘`);
 
-      onToast(`成功入账：${summaryParts.join(' · ')}`, 'success');
+      onToast(`已入库：${summaryParts.join(' · ')}`, 'success');
       setText('');
       setImageDataUrl(null);
       setDrafts([]);
@@ -527,17 +607,294 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
           </div>
         )}
 
-        {/* 待确认草稿审核列表 */}
-        {drafts.length > 0 && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between px-1">
-              <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                待确认草稿（{drafts.length} 条）
-              </h3>
-              <span className="text-xs text-slate-400">核对联动后一键写入对应模块</span>
-            </div>
+        {/* 待确认草稿审核列表（跨模块时自动分组展示，仅账单时保持紧凑单列） */}
+        {drafts.length > 0 && (() => {
+          const todoDrafts = drafts.filter((d) => d.kind === 'todo' || d.kind === 'memo');
+          const checkinDrafts = drafts.filter((d) => d.kind === 'health_checkin');
+          const financeDrafts = drafts.filter(
+            (d) => d.kind !== 'todo' && d.kind !== 'memo' && d.kind !== 'health_checkin'
+          );
+          const hasMultipleGroups =
+            [financeDrafts.length > 0, checkinDrafts.length > 0, todoDrafts.length > 0].filter(Boolean).length > 1;
 
-            {drafts.map((d) => {
+          return (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between px-1">
+                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                  待确认草稿（{drafts.length} 条）
+                </h3>
+                <span className="text-xs text-slate-400">核对联动后一键写入对应模块</span>
+              </div>
+
+              {/* 1. 待办 / 备忘草稿组 */}
+              {todoDrafts.length > 0 && (
+                <div className="space-y-2">
+                  {hasMultipleGroups && (
+                    <div className="text-[11px] font-bold text-blue-600 dark:text-blue-400 flex items-center gap-1 px-1">
+                      <ListTodo className="w-3.5 h-3.5" />
+                      <span>待办 / 备忘（{todoDrafts.length}）</span>
+                    </div>
+                  )}
+                  {todoDrafts.map((d) => {
+                    const info = d.todoInfo ?? {
+                      title: d.note,
+                      category: (d.kind === 'memo' ? 'memo' : 'daily') as TodoCategory,
+                      kind: (d.kind === 'memo' ? 'memo' : 'todo') as TodoKind,
+                      priority: 'normal' as const
+                    };
+                    const isMemo = d.kind === 'memo';
+                    return (
+                      <div
+                        key={d.id}
+                        className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 border border-blue-200/80 dark:border-blue-900 space-y-2.5 shadow-sm"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {isMemo ? (
+                              <StickyNote className="w-4 h-4 text-amber-500" />
+                            ) : (
+                              <ListTodo className="w-4 h-4 text-blue-500" />
+                            )}
+                            <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateDraft(d.id, {
+                                    kind: 'todo',
+                                    todoInfo: { ...info, kind: 'todo' }
+                                  })
+                                }
+                                className={`px-2 py-0.5 rounded-md ${
+                                  !isMemo ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-400'
+                                }`}
+                              >
+                                待办
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateDraft(d.id, {
+                                    kind: 'memo',
+                                    todoInfo: { ...info, kind: 'memo', dueDate: undefined }
+                                  })
+                                }
+                                className={`px-2 py-0.5 rounded-md ${
+                                  isMemo ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-400'
+                                }`}
+                              >
+                                备忘
+                              </button>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeDraft(d.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-500"
+                            aria-label="删除草稿"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <input
+                          type="text"
+                          value={info.title}
+                          onChange={(e) =>
+                            updateDraft(d.id, {
+                              note: e.target.value,
+                              todoInfo: { ...info, title: e.target.value }
+                            })
+                          }
+                          placeholder="输入待办或备忘标题"
+                          className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none"
+                        />
+
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {TODO_CATEGORIES.map((catId) => {
+                              const meta = TODO_CATEGORY_META[catId];
+                              const active = info.category === catId;
+                              return (
+                                <button
+                                  key={catId}
+                                  type="button"
+                                  onClick={() =>
+                                    updateDraft(d.id, {
+                                      todoInfo: { ...info, category: catId }
+                                    })
+                                  }
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition ${
+                                    active
+                                      ? meta.activeChipClass
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {meta.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {!isMemo && (
+                            <input
+                              type="date"
+                              value={info.dueDate ?? ''}
+                              onChange={(e) =>
+                                updateDraft(d.id, {
+                                  todoInfo: { ...info, dueDate: e.target.value || undefined }
+                                })
+                              }
+                              aria-label="截止日期"
+                              className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] text-slate-700 dark:text-slate-200 outline-none"
+                            />
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* 2. 健康打卡草稿组（补剂 / 洗护） */}
+              {checkinDrafts.length > 0 && (
+                <div className="space-y-2">
+                  {hasMultipleGroups && (
+                    <div className="text-[11px] font-bold text-teal-600 dark:text-teal-400 flex items-center gap-1 px-1">
+                      <Pill className="w-3.5 h-3.5" />
+                      <span>健康打卡（{checkinDrafts.length}）</span>
+                    </div>
+                  )}
+                  {checkinDrafts.map((d) => {
+                    const info = d.checkinInfo ?? {
+                      targetType: 'supplement' as const,
+                      targetName: d.note,
+                      count: 1
+                    };
+                    const isCare = info.targetType === 'care';
+                    const targetOptions = isCare ? activeCareRoutines : activeHealthSupplements;
+                    const missingTarget = !info.targetId;
+                    return (
+                      <div
+                        key={d.id}
+                        className={`bg-white dark:bg-slate-900 rounded-2xl p-3.5 border space-y-2.5 shadow-sm ${
+                          missingTarget
+                            ? 'border-amber-300 dark:border-amber-700'
+                            : 'border-teal-200/80 dark:border-teal-900'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {isCare ? (
+                              <WashingMachine className="w-4 h-4 text-sky-500" />
+                            ) : (
+                              <Pill className="w-4 h-4 text-teal-500" />
+                            )}
+                            <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const first = activeHealthSupplements[0];
+                                  updateDraft(d.id, {
+                                    warning: first ? undefined : '暂无在用补剂项，请先在健康页添加',
+                                    checkinInfo: {
+                                      ...info,
+                                      targetType: 'supplement',
+                                      targetId: first?.id,
+                                      targetName: first?.name ?? info.targetName
+                                    }
+                                  });
+                                }}
+                                className={`px-2 py-0.5 rounded-md ${
+                                  !isCare ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-400'
+                                }`}
+                              >
+                                补剂打卡
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const first = activeCareRoutines[0];
+                                  updateDraft(d.id, {
+                                    warning: first ? undefined : '暂无洗护项目',
+                                    checkinInfo: {
+                                      ...info,
+                                      targetType: 'care',
+                                      targetId: first?.id,
+                                      targetName: first?.name ?? info.targetName
+                                    }
+                                  });
+                                }}
+                                className={`px-2 py-0.5 rounded-md ${
+                                  isCare ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-400'
+                                }`}
+                              >
+                                洗护打卡
+                              </button>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeDraft(d.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-500"
+                            aria-label="删除草稿"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        {missingTarget && (
+                          <div className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>未自动匹配「{info.targetName}」，请手动选择对应项目后再入库</span>
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={info.targetId ?? ''}
+                            onChange={(e) => {
+                              const picked = targetOptions.find((x) => x.id === e.target.value);
+                              updateDraft(d.id, {
+                                warning: picked ? undefined : '未匹配到已有补剂/洗护项，请手动选择',
+                                checkinInfo: {
+                                  ...info,
+                                  targetId: picked?.id,
+                                  targetName: picked?.name ?? info.targetName
+                                }
+                              });
+                            }}
+                            className="flex-1 text-xs font-bold px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white outline-none"
+                          >
+                            <option value="">-- 请选择{isCare ? '洗护' : '补剂'}项目 --</option>
+                            {targetOptions.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.name}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="date"
+                            value={d.date}
+                            onChange={(e) => updateDraft(d.id, { date: e.target.value })}
+                            className="px-2 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-700 dark:text-slate-200 outline-none"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* 3. 账单 / 饮品 / 心愿草稿组 */}
+              {financeDrafts.length > 0 && (
+                <div className="space-y-3">
+                  {hasMultipleGroups && (
+                    <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 px-1">
+                      <Receipt className="w-3.5 h-3.5" />
+                      <span>账单 / 饮品 / 心愿（{financeDrafts.length}）</span>
+                    </div>
+                  )}
+                  {financeDrafts.map((d) => {
               const catTree = buildCategoryTree(categories, d.kind === 'income' ? 'income' : 'expense');
               const isDebtKind = d.kind === 'lend' || d.kind === 'borrow';
               const isRepayKind = d.kind === 'repay_in' || d.kind === 'repay_out';
@@ -943,18 +1300,26 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
                 </div>
               );
             })}
-          </div>
-        )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
-      {/* 底部确认入账栏 */}
+      {/* 底部确认入库栏 */}
       {drafts.length > 0 && (
         <div className="safe-pb bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
           <div className="text-xs text-slate-500">
-            共 <span className="font-bold text-slate-900 dark:text-white">{drafts.length}</span> 条 · 金额{' '}
-            <span className="font-bold text-emerald-600">
-              {formatMoney(drafts.reduce((s, d) => s + d.amountCents, 0))}
-            </span>
+            共 <span className="font-bold text-slate-900 dark:text-white">{drafts.length}</span> 条
+            {drafts.some((d) => d.amountCents > 0) && (
+              <>
+                {' '}· 金额{' '}
+                <span className="font-bold text-emerald-600">
+                  {formatMoney(drafts.reduce((s, d) => s + d.amountCents, 0))}
+                </span>
+              </>
+            )}
           </div>
           <button
             type="button"
@@ -963,7 +1328,7 @@ export function AIRecordModal({ isOpen, onClose, onOpenAISettings, onToast }: AI
             className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-bold flex items-center gap-1.5 disabled:opacity-50"
           >
             <Check className="w-4 h-4" />
-            {committing ? '写入中...' : '确认入账'}
+            {committing ? '写入中...' : '一键入库'}
           </button>
         </div>
       )}

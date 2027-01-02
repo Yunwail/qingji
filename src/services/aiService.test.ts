@@ -185,4 +185,173 @@ describe('AI JSON validator & local Chinese fallback parser', () => {
     expect(drafts[0].drinkInfo).toBeUndefined();
     expect(drafts[0].confidence).toBe('high');
   });
+
+  it('parses mixed online AI multi-module JSON (expense+drink, todo, memo, health_checkin) with fuzzy targetId fallback', () => {
+    const mockSupplements = [
+      {
+        id: 'cons_fishoil',
+        name: '高纯度鱼油 Omega-3',
+        categoryLabel: '营养补剂',
+        totalAmountCents: 12000,
+        trackingMode: 'usage' as const,
+        status: 'in_use' as const,
+        purchaseDate: '2026-12-01',
+        usedCount: 5,
+        usageLogs: [],
+        syncToHealth: true,
+        note: '',
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ];
+    const mockCares = [
+      {
+        id: 'care_underwear',
+        name: '洗内裤',
+        icon: 'droplets',
+        intervalDays: 1,
+        logs: [],
+        isArchived: false,
+        sortOrder: 1,
+        note: '',
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ];
+
+    const aiJson = JSON.stringify({
+      items: [
+        {
+          kind: 'expense',
+          amount: 9.9,
+          date: '2027-01-02',
+          accountName: '支付宝',
+          categoryId: 'cat_s_fun_drink',
+          merchant: '瑞幸',
+          linkAction: 'drink',
+          drinkInfo: {
+            name: '瑞幸冰美式',
+            brand: '瑞幸',
+            category: 'coffee',
+            caffeineMg: 150,
+            volumeMl: 450,
+            healthTier: 'clean',
+            sugarG: 0
+          },
+          note: '瑞幸冰美式'
+        },
+        {
+          kind: 'todo',
+          todoInfo: {
+            title: '把 RVA 整理好发导师',
+            category: 'lab',
+            kind: 'todo',
+            priority: 'high',
+            dueDate: '2027-01-08'
+          },
+          note: '周五前把RVA整理好发导师'
+        },
+        {
+          kind: 'memo',
+          todoInfo: {
+            title: '对象周末想吃寿喜烧',
+            category: 'love',
+            kind: 'memo',
+            priority: 'normal'
+          },
+          note: '对象周末想吃寿喜烧'
+        },
+        {
+          kind: 'health_checkin',
+          checkinInfo: {
+            targetType: 'supplement',
+            targetName: '鱼油'
+          },
+          note: '刚吃了鱼油'
+        },
+        {
+          kind: 'health_checkin',
+          checkinInfo: {
+            targetType: 'supplement',
+            targetName: '不存在的补剂'
+          },
+          note: '吃了不存在的补剂'
+        }
+      ]
+    });
+
+    const drafts = sanitizeAndValidateAIJson(aiJson, DEFAULT_ACCOUNTS, DEFAULT_CATEGORIES, '2027-01-02', [], {
+      healthConsumables: mockSupplements,
+      careRoutines: mockCares
+    });
+
+    expect(drafts).toHaveLength(5);
+
+    expect(drafts[0].kind).toBe('expense');
+    expect(drafts[0].linkAction).toBe('drink');
+    expect(drafts[0].amountCents).toBe(990);
+
+    expect(drafts[1].kind).toBe('todo');
+    expect(drafts[1].todoInfo?.category).toBe('lab');
+    expect(drafts[1].todoInfo?.dueDate).toBe('2027-01-08');
+
+    expect(drafts[2].kind).toBe('memo');
+    expect(drafts[2].todoInfo?.category).toBe('love');
+    expect(drafts[2].todoInfo?.dueDate).toBeUndefined();
+
+    // 鱼油虽然漏了 targetId，但通过名称模糊匹配自动命中 cons_fishoil
+    expect(drafts[3].kind).toBe('health_checkin');
+    expect(drafts[3].checkinInfo?.targetId).toBe('cons_fishoil');
+    expect(drafts[3].warning).toBeUndefined();
+
+    // 未命中的健康打卡给出明确 warning 并降级为 low
+    expect(drafts[4].kind).toBe('health_checkin');
+    expect(drafts[4].checkinInfo?.targetId).toBeUndefined();
+    expect(drafts[4].warning).toContain('未匹配到已有补剂/洗护项');
+    expect(drafts[4].confidence).toBe('low');
+  });
+
+  it('extracts todo, memo, and health_checkin alongside expenses in local offline mode', () => {
+    const mockSupplements = [
+      {
+        id: 'cons_vd3',
+        name: '维生素D3',
+        categoryLabel: '营养补剂',
+        totalAmountCents: 2259,
+        trackingMode: 'usage' as const,
+        status: 'in_use' as const,
+        purchaseDate: '2026-12-20',
+        usedCount: 2,
+        usageLogs: [],
+        syncToHealth: true,
+        note: '',
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ];
+
+    const drafts = parseChineseTextLocally(
+      '中午食堂15微信，刚吃了维生素D3，提醒我明天提交课题组周报，备忘：对象周末想吃寿喜烧',
+      DEFAULT_ACCOUNTS,
+      DEFAULT_CATEGORIES,
+      '2027-01-02',
+      [],
+      { healthConsumables: mockSupplements }
+    );
+
+    expect(drafts).toHaveLength(4);
+    expect(drafts[0].kind).toBe('expense');
+    expect(drafts[0].amountCents).toBe(1500);
+
+    expect(drafts[1].kind).toBe('health_checkin');
+    expect(drafts[1].checkinInfo?.targetId).toBe('cons_vd3');
+
+    expect(drafts[2].kind).toBe('todo');
+    expect(drafts[2].todoInfo?.dueDate).toBe('2027-01-03');
+    expect(drafts[2].todoInfo?.category).toBe('lab');
+
+    expect(drafts[3].kind).toBe('memo');
+    expect(drafts[3].todoInfo?.category).toBe('love');
+    expect(drafts[3].todoInfo?.title).toBe('对象周末想吃寿喜烧');
+  });
 });

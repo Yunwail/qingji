@@ -299,6 +299,7 @@ export interface TransactionLinkInspection {
   gearCount: number;
   invoiceCount: number;
   wishlistCount: number;
+  todoCount: number;
   totalCrossModuleLinks: number;
 }
 
@@ -319,14 +320,15 @@ export async function inspectTransactionLinks(
   txId: string,
   targetDb: QingJiDB = db
 ): Promise<TransactionLinkInspection> {
-  const [tx, allTxs, drinkLogs, consumables, gearItems, invoices, wishlistItems] = await Promise.all([
+  const [tx, allTxs, drinkLogs, consumables, gearItems, invoices, wishlistItems, todoItems] = await Promise.all([
     targetDb.transactions.get(txId),
     targetDb.transactions.toArray(),
     targetDb.drinkLogs.toArray(),
     targetDb.consumables.toArray(),
     targetDb.gearItems.toArray(),
     targetDb.invoices.toArray(),
-    targetDb.wishlistItems.toArray()
+    targetDb.wishlistItems.toArray(),
+    targetDb.todoItems.toArray()
   ]);
 
   if (!tx) {
@@ -340,6 +342,7 @@ export async function inspectTransactionLinks(
       gearCount: 0,
       invoiceCount: 0,
       wishlistCount: 0,
+      todoCount: 0,
       totalCrossModuleLinks: 0
     };
   }
@@ -355,6 +358,7 @@ export async function inspectTransactionLinks(
   ).length;
   const invoiceCount = invoices.filter((inv) => inv.transactionId === txId).length;
   const wishlistCount = wishlistItems.filter((w) => w.linkedTransactionId === txId).length;
+  const todoCount = todoItems.filter((td) => td.linkedTransactionId === txId).length;
 
   return {
     exists: true,
@@ -367,7 +371,8 @@ export async function inspectTransactionLinks(
     gearCount,
     invoiceCount,
     wishlistCount,
-    totalCrossModuleLinks: drinkLogCount + consumableCount + gearCount + invoiceCount + wishlistCount
+    todoCount,
+    totalCrossModuleLinks: drinkLogCount + consumableCount + gearCount + invoiceCount + wishlistCount + todoCount
   };
 }
 
@@ -460,6 +465,15 @@ async function unlinkTransactionReferencesInTx(
     unlinkedCount += linkedWishlists.length;
     await targetDb.wishlistItems.bulkPut(
       linkedWishlists.map((w) => ({ ...w, linkedTransactionId: undefined, updatedAt: now }))
+    );
+  }
+
+  const linkedTodos = await targetDb.todoItems.filter((td) => td.linkedTransactionId === txId).toArray();
+  if (linkedTodos.length > 0) {
+    refs.todoIds = linkedTodos.map((td) => td.id);
+    unlinkedCount += linkedTodos.length;
+    await targetDb.todoItems.bulkPut(
+      linkedTodos.map((td) => ({ ...td, linkedTransactionId: undefined, updatedAt: now }))
     );
   }
 
@@ -604,6 +618,7 @@ export async function deleteTransactionWithSnapshot(
       targetDb.gearItems,
       targetDb.invoices,
       targetDb.wishlistItems,
+      targetDb.todoItems,
       targetDb.fixedPlans
     ],
     async () => {
@@ -653,6 +668,7 @@ export async function restoreTransactionSnapshot(
       targetDb.gearItems,
       targetDb.invoices,
       targetDb.wishlistItems,
+      targetDb.todoItems,
       targetDb.fixedPlans
     ],
     async () => {
@@ -728,6 +744,15 @@ export async function restoreTransactionSnapshot(
           const item = await targetDb.wishlistItems.get(wishId);
           if (item && !item.linkedTransactionId) {
             await targetDb.wishlistItems.put({ ...item, linkedTransactionId: txId, updatedAt: now });
+          }
+        }
+      }
+
+      if (refs.todoIds && refs.todoIds.length > 0) {
+        for (const todoId of refs.todoIds) {
+          const item = await targetDb.todoItems.get(todoId);
+          if (item && !item.linkedTransactionId) {
+            await targetDb.todoItems.put({ ...item, linkedTransactionId: txId, updatedAt: now });
           }
         }
       }
@@ -903,6 +928,7 @@ export async function batchDeleteTransactions(
       targetDb.gearItems,
       targetDb.invoices,
       targetDb.wishlistItems,
+      targetDb.todoItems,
       targetDb.fixedPlans
     ],
     async () => {

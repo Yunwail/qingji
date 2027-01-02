@@ -169,6 +169,20 @@ export interface MerchantAliasRule {
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
+export type WorkbenchQuickActionId =
+  | 'record_expense'
+  | 'ai_quick'
+  | 'add_drink'
+  | 'add_todo'
+  | 'supplement_checkin'
+  | 'sleep_import'
+  | 'care_checkin'
+  | 'reimburse_center'
+  | 'fixed_plans'
+  | 'ledger_stats';
+
+export type WorkbenchWidgetId = 'budget' | 'caffeine' | 'todo' | 'reimburse';
+
 export interface AppPreferences {
   theme: ThemeMode;
   includeDebtsInNetWorth: boolean;
@@ -189,6 +203,10 @@ export interface AppPreferences {
   dailySugarLimitG?: number;
   /** 是否将黄灯（代糖/轻负担）饮品一并计入红灯管控配额与连胜判定（默认 false） */
   countModerateAsUnhealthy?: boolean;
+  /** 个人工作台常用快捷动作（4~6 项，支持自定义排序） */
+  workbenchQuickActions?: WorkbenchQuickActionId[];
+  /** 个人工作台隐藏的 2x2 核心信息速览卡 */
+  workbenchHiddenWidgets?: WorkbenchWidgetId[];
   lastBackupAt: number | null;
   lastBackupTxCount: number;
 }
@@ -646,6 +664,40 @@ export interface CareRoutineItem {
   updatedAt: number;
 }
 
+export type TodoCategory = 'lab' | 'love' | 'daily' | 'memo';
+export type TodoKind = 'todo' | 'memo';
+export type TodoStatus = 'open' | 'done';
+export type TodoPriority = 'high' | 'normal' | 'low';
+
+export interface TodoChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface TodoItem {
+  id: string;
+  title: string;
+  note: string;
+  category: TodoCategory;
+  kind: TodoKind;
+  status: TodoStatus;
+  priority: TodoPriority;
+  /** 仅 todo 使用，YYYY-MM-DD */
+  dueDate?: string;
+  /** 可选时刻 HH:mm */
+  dueTime?: string;
+  /** 是否置顶到工作台「今日聚焦」 */
+  pinned?: boolean;
+  /** 轻量单层子检查项 */
+  checklist?: TodoChecklistItem[];
+  /** 可选关联账单 ID（如报销催款） */
+  linkedTransactionId?: string;
+  completedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface TransactionUnlinkedRefs {
   drinkLogIds?: string[];
   consumableIds?: string[];
@@ -654,6 +706,7 @@ export interface TransactionUnlinkedRefs {
   gearExtraCostRefs?: Array<{ gearId: string; extraCostId: string }>;
   invoiceIds?: string[];
   wishlistIds?: string[];
+  todoIds?: string[];
   fixedPlanRefs?: Array<{
     planId: string;
     lastRecordedPeriod?: string;
@@ -681,7 +734,10 @@ export interface AIDraftItem {
     | 'repay_in'
     | 'repay_out'
     | 'drink'
-    | 'wishlist';
+    | 'wishlist'
+    | 'todo'
+    | 'memo'
+    | 'health_checkin';
   amountCents: number;
   date: string;
   time?: string;
@@ -722,6 +778,21 @@ export interface AIDraftItem {
     coolingDays: number;
     targetType: WishlistTargetType;
     expectedUseDays?: number;
+  };
+  todoInfo?: {
+    title: string;
+    category: TodoCategory;
+    kind: TodoKind;
+    priority: TodoPriority;
+    dueDate?: string;
+    dueTime?: string;
+    pinned?: boolean;
+  };
+  checkinInfo?: {
+    targetType: 'supplement' | 'care';
+    targetId?: string;
+    targetName: string;
+    count?: number;
   };
   note: string;
   confidence: 'high' | 'medium' | 'low';

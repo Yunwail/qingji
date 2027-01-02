@@ -1,5 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, BarChart3, HeartPulse, ListOrdered, Plus, RefreshCw, RotateCcw, Wallet } from 'lucide-react';
+import {
+  AlertTriangle,
+  BookOpen,
+  HeartPulse,
+  LayoutDashboard,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Wallet
+} from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import {
   ensureDatabaseInitialized,
@@ -8,19 +17,22 @@ import {
   savePreferences,
   subscribeDataRevision
 } from './db/database';
-import type { ThemeMode, Transaction, TransactionSnapshot } from './types';
+import type { ThemeMode, Transaction, TransactionSnapshot, WorkbenchQuickActionId, WorkbenchWidgetId } from './types';
 import { restoreTransactionSnapshot } from './services/ledgerService';
 import { CloudSyncConflictError, pushBackupToGitHubGist } from './services/cloudSyncService';
 import { getLocalMonthString } from './utils/date';
-import { TransactionsPage } from './pages/TransactionsPage';
+import { TodayPage, type TodaySubTab } from './pages/TodayPage';
+import type { LedgerSubTab } from './pages/LedgerPage';
 import type { HealthSubTab } from './pages/HealthPage';
+import type { SupplementsSubView } from './components/health/SupplementsTab';
 import type { AssetsSubTab } from './pages/AssetsPage';
+import type { TodayReminderCategory } from './services/todayReminderService';
 import { REIMBURSE_CATEGORY_ID } from './services/reimburseService';
 import { useModalBackHandler } from './hooks/useModalBackHandler';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 
-// 非首屏 4 大页面与 6 个重型弹窗按需懒加载，显著压缩首屏主包体积
-const StatsPage = lazy(() => import('./pages/StatsPage').then((m) => ({ default: m.StatsPage })));
+// 非首屏 4 大页面（含合并后的账本页）与 6 个重型弹窗按需懒加载，显著压缩首屏主包体积
+const LedgerPage = lazy(() => import('./pages/LedgerPage').then((m) => ({ default: m.LedgerPage })));
 const HealthPage = lazy(() => import('./pages/HealthPage').then((m) => ({ default: m.HealthPage })));
 const AssetsPage = lazy(() => import('./pages/AssetsPage').then((m) => ({ default: m.AssetsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
@@ -49,7 +61,7 @@ function LazyPageFallback() {
   );
 }
 
-type NavTab = 'transactions' | 'stats' | 'health' | 'assets';
+type NavTab = 'today' | 'ledger' | 'health' | 'assets';
 
 interface ToastState {
   message: string;
@@ -59,8 +71,11 @@ interface ToastState {
 
 export default function App() {
   const [ready, setReady] = useState(false);
-  const [activeTab, setActiveTab] = useState<NavTab>('transactions');
+  const [activeTab, setActiveTab] = useState<NavTab>('today');
+  const [todaySubTab, setTodaySubTab] = useState<TodaySubTab>('workbench');
+  const [ledgerSubTab, setLedgerSubTab] = useState<LedgerSubTab>('transactions');
   const [healthSubTab, setHealthSubTab] = useState<HealthSubTab>('caffeine');
+  const [externalSupplementsSubView, setExternalSupplementsSubView] = useState<SupplementsSubView | null>(null);
   const [assetsSubTab, setAssetsSubTab] = useState<AssetsSubTab>('accounts');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedDebtIdExternal, setSelectedDebtIdExternal] = useState<string | null>(null);
@@ -377,6 +392,97 @@ export default function App() {
     setSelectedDebtIdExternal(debtId);
   };
 
+  const handleOpenReminderCategory = useCallback((category: TodayReminderCategory) => {
+    if (category === 'todos') {
+      setActiveTab('today');
+      setTodaySubTab('todos');
+    } else if (category === 'fixedPlans') {
+      setFixedPlansOpen(true);
+    } else if (category === 'debts') {
+      setActiveTab('assets');
+      setAssetsSubTab('debts');
+    } else if (category === 'wishlist') {
+      setExternalItemsSubView('wishlist');
+      setActiveTab('assets');
+      setAssetsSubTab('items');
+    } else if (category === 'careRoutines') {
+      setExternalSupplementsSubView('laundry');
+      setActiveTab('health');
+      setHealthSubTab('supplements');
+    } else {
+      setExternalSupplementsSubView('checkin');
+      setActiveTab('health');
+      setHealthSubTab('supplements');
+    }
+  }, []);
+
+  const handleTriggerQuickAction = useCallback(
+    (action: WorkbenchQuickActionId) => {
+      switch (action) {
+        case 'record_expense':
+          setEditingTx(null);
+          setRecordDefaultTab('expense');
+          setRecordDefaultCategoryId(undefined);
+          setRecordDefaultAccountId(undefined);
+          setRecordOpen(true);
+          break;
+        case 'ai_quick':
+          setAiOpen(true);
+          break;
+        case 'add_drink':
+          setActiveTab('health');
+          setHealthSubTab('caffeine');
+          break;
+        case 'add_todo':
+          setActiveTab('today');
+          setTodaySubTab('todos');
+          break;
+        case 'supplement_checkin':
+          setExternalSupplementsSubView('checkin');
+          setActiveTab('health');
+          setHealthSubTab('supplements');
+          break;
+        case 'sleep_import':
+          setActiveTab('health');
+          setHealthSubTab('sleep');
+          break;
+        case 'care_checkin':
+          setExternalSupplementsSubView('laundry');
+          setActiveTab('health');
+          setHealthSubTab('supplements');
+          break;
+        case 'reimburse_center':
+          setActiveTab('assets');
+          setAssetsSubTab('reimburse');
+          break;
+        case 'fixed_plans':
+          setFixedPlansOpen(true);
+          break;
+        case 'ledger_stats':
+          setActiveTab('ledger');
+          setLedgerSubTab('stats');
+          break;
+      }
+    },
+    []
+  );
+
+  const handleOpenWidgetTarget = useCallback((widget: WorkbenchWidgetId) => {
+    if (widget === 'budget') {
+      setActiveTab('ledger');
+      setLedgerSubTab('transactions');
+    } else if (widget === 'caffeine') {
+      setActiveTab('health');
+      setHealthSubTab('caffeine');
+    } else if (widget === 'todo') {
+      setActiveTab('today');
+      setTodaySubTab('todos');
+    } else if (widget === 'reimburse') {
+      setActiveTab('assets');
+      setAssetsSubTab('reimburse');
+    }
+  }, []);
+
   if (!ready) {
     return (
       <div className="app-viewport flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-950 gap-3">
@@ -441,10 +547,29 @@ export default function App() {
         <main>
           <ErrorBoundary level="section" resetKey={activeTab} label={`tab_${activeTab}`}>
             <Suspense fallback={<LazyPageFallback />}>
-              {activeTab === 'transactions' && (
-                <TransactionsPage
+              {activeTab === 'today' && (
+                <TodayPage
+                  activeSubTab={todaySubTab}
+                  onChangeSubTab={setTodaySubTab}
+                  hideAmounts={hideAmounts}
+                  onToggleHideAmounts={handleToggleHideAmounts}
+                  cloudConflict={cloudConflict}
+                  onOpenAI={() => setAiOpen(true)}
+                  onOpenSettings={(drawer = null) => openSettings(drawer)}
+                  onTriggerQuickAction={handleTriggerQuickAction}
+                  onOpenWidgetTarget={handleOpenWidgetTarget}
+                  onOpenReminderCategory={handleOpenReminderCategory}
+                  onToast={(m, v) => showToast(m, v)}
+                />
+              )}
+
+              {activeTab === 'ledger' && (
+                <LedgerPage
+                  activeSubTab={ledgerSubTab}
+                  onChangeSubTab={setLedgerSubTab}
                   month={month}
                   onChangeMonth={setMonth}
+                  isDark={isDark}
                   hideAmounts={hideAmounts}
                   onToggleHideAmounts={handleToggleHideAmounts}
                   onEditTransaction={handleEditTransaction}
@@ -453,22 +578,9 @@ export default function App() {
                     setActiveTab('assets');
                     setAssetsSubTab('reimburse');
                   }}
-                  onOpenReminderCategory={(category) => {
-                    if (category === 'fixedPlans') {
-                      setFixedPlansOpen(true);
-                    } else if (category === 'debts') {
-                      setActiveTab('assets');
-                      setAssetsSubTab('debts');
-                    } else if (category === 'wishlist') {
-                      setExternalItemsSubView('wishlist');
-                      setActiveTab('assets');
-                      setAssetsSubTab('items');
-                    } else {
-                      setActiveTab('health');
-                      setHealthSubTab('supplements');
-                    }
-                  }}
                   onOpenAI={() => setAiOpen(true)}
+                  onOpenAIAnalysis={(scope, m) => setAiAnalysisState({ open: true, scope, month: m })}
+                  onOpenFixedPlans={() => setFixedPlansOpen(true)}
                   onOpenBudgetSettings={() => openSettings('budget')}
                   onOpenSettings={() => openSettings(null)}
                   onDeletedWithUndo={handleDeletedWithUndo}
@@ -476,25 +588,12 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'stats' && (
-                <StatsPage
-                  month={month}
-                  onChangeMonth={setMonth}
-                  isDark={isDark}
-                  hideAmounts={hideAmounts}
-                  onToggleHideAmounts={handleToggleHideAmounts}
-                  onEditTransaction={handleEditTransaction}
-                  onOpenDebtDetail={handleOpenDebtFromTx}
-                  onOpenAIAnalysis={(scope, m) => setAiAnalysisState({ open: true, scope, month: m })}
-                  onOpenFixedPlans={() => setFixedPlansOpen(true)}
-                  onOpenSettings={() => openSettings(null)}
-                />
-              )}
-
               {activeTab === 'health' && (
                 <HealthPage
                   activeSubTab={healthSubTab}
                   onChangeSubTab={setHealthSubTab}
+                  externalSupplementsSubView={externalSupplementsSubView}
+                  onClearExternalSupplementsSubView={() => setExternalSupplementsSubView(null)}
                   isDark={isDark}
                   hideAmounts={hideAmounts}
                   onOpenSettings={() => openSettings(null)}
@@ -572,39 +671,39 @@ export default function App() {
           </div>
         )}
 
-        {/* 底部 5-Tab 毛玻璃导航栏（方案 A2：明细 | 统计 | [+] | 健康 | 资产） */}
+        {/* 底部 5-Tab 毛玻璃导航栏：今日 | 账本 | [+] | 健康 | 资产 */}
         <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border-t border-black/[0.06] dark:border-white/[0.07] safe-pb">
           <div className="max-w-lg mx-auto grid grid-cols-5 items-center h-16 px-2">
             <button
               type="button"
               onClick={() => {
                 closeSettings();
-                setActiveTab('transactions');
+                setActiveTab('today');
               }}
               className={`flex flex-col items-center justify-center gap-0.5 py-1.5 transition ${
-                !settingsOpen && activeTab === 'transactions'
+                !settingsOpen && activeTab === 'today'
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
               }`}
             >
-              <ListOrdered className={`w-5 h-5 ${!settingsOpen && activeTab === 'transactions' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
-              <span className={`text-[10px] ${!settingsOpen && activeTab === 'transactions' ? 'font-bold' : 'font-medium'}`}>明细</span>
+              <LayoutDashboard className={`w-5 h-5 ${!settingsOpen && activeTab === 'today' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
+              <span className={`text-[10px] ${!settingsOpen && activeTab === 'today' ? 'font-bold' : 'font-medium'}`}>今日</span>
             </button>
 
             <button
               type="button"
               onClick={() => {
                 closeSettings();
-                setActiveTab('stats');
+                setActiveTab('ledger');
               }}
               className={`flex flex-col items-center justify-center gap-0.5 py-1.5 transition ${
-                !settingsOpen && activeTab === 'stats'
+                !settingsOpen && activeTab === 'ledger'
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
               }`}
             >
-              <BarChart3 className={`w-5 h-5 ${!settingsOpen && activeTab === 'stats' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
-              <span className={`text-[10px] ${!settingsOpen && activeTab === 'stats' ? 'font-bold' : 'font-medium'}`}>统计</span>
+              <BookOpen className={`w-5 h-5 ${!settingsOpen && activeTab === 'ledger' ? 'stroke-[2.2]' : 'stroke-[1.75]'}`} />
+              <span className={`text-[10px] ${!settingsOpen && activeTab === 'ledger' ? 'font-bold' : 'font-medium'}`}>账本</span>
             </button>
 
             <div className="flex justify-center">

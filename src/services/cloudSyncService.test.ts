@@ -12,6 +12,7 @@ import { createCategory, upsertBudget } from './catalogService';
 import { checkInCareRoutine } from './careRoutineService';
 import { createTransaction, generateId, getAccountCurrentBalance } from './ledgerService';
 import { upsertSleepRecord } from './sleepService';
+import { createTodoItem } from './todoService';
 import { emergencyDumpAllTablesJson, exportBackupJson, restoreBackupJson } from './importExportService';
 import {
   CLOUD_GIST_FILENAME,
@@ -615,5 +616,36 @@ describe('GitHub private Gist cloud backup & restore', () => {
     expect(requestedPages).toHaveLength(2);
     expect(requestedPages[0]).toContain('page=1');
     expect(requestedPages[1]).toContain('page=2');
+  });
+
+  it('does not treat todoItems-only DB as empty during auto-backup', async () => {
+    await saveCloudSyncConfig({ enabled: true, autoBackup: true, token: 'ghp_todo_only', gistId: '' }, testDb);
+    await createTodoItem(
+      {
+        title: '只记录了一条课题组待办',
+        category: 'lab',
+        dueDate: '2027-01-05'
+      },
+      testDb
+    );
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (url.includes('/gists?per_page=100') && method === 'GET') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith('/gists') && method === 'POST') {
+        return new Response(JSON.stringify({ id: 'gist_todo_only', public: false, updated_at: '2027-01-02T10:00:00Z' }), {
+          status: 201,
+          headers: { etag: 'W/"etag-todo-1"' }
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await pushBackupToGitHubGist({ isAuto: true }, testDb);
+    expect(res.skippedEmpty).toBeFalsy();
+    expect(res.gistId).toBe('gist_todo_only');
   });
 });

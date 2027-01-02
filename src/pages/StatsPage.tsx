@@ -52,6 +52,7 @@ interface StatsPageProps {
   onOpenAIAnalysis: (scope: 'month' | 'year', month: string) => void;
   onOpenFixedPlans: () => void;
   onOpenSettings: () => void;
+  embeddedInLedger?: boolean;
 }
 
 export function StatsPage({
@@ -64,7 +65,8 @@ export function StatsPage({
   onOpenDebtDetail,
   onOpenAIAnalysis,
   onOpenFixedPlans,
-  onOpenSettings
+  onOpenSettings,
+  embeddedInLedger = false
 }: StatsPageProps) {
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
   const categories = useLiveQuery(() => db.categories.orderBy('sortOrder').toArray(), []) ?? [];
@@ -560,14 +562,16 @@ export function StatsPage({
         </div>
         )}
 
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="p-2 rounded-xl surface-card text-slate-600 dark:text-slate-300 shrink-0 active:scale-95 transition"
-          aria-label="打开设置与数据"
-        >
-          <Settings className="w-4 h-4" />
-        </button>
+        {!embeddedInLedger && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="p-2 rounded-xl surface-card text-slate-600 dark:text-slate-300 shrink-0 active:scale-95 transition"
+            aria-label="打开设置与数据"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* 极简通透白卡 · 总览数字 + AI 分析入口 */}

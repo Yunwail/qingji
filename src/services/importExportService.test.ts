@@ -6,12 +6,14 @@ import {
   getCustomDrinkPresets,
   getDrinkResistLogs,
   getMerchantAliasRules,
+  getPreferences,
   QingJiDB,
   saveAIConfig,
   saveCloudSyncConfig,
   saveCustomDrinkPresets,
   saveDrinkResistLogs,
-  saveMerchantAliasRules
+  saveMerchantAliasRules,
+  savePreferences
 } from '../db/database';
 import {
   commitImportPreview,
@@ -28,6 +30,7 @@ import {
 import { sha256Hex } from '../utils/checksum';
 import { calibrateAccountBalance, createTransaction, getAccountCurrentBalance } from './ledgerService';
 import { createDebt } from './debtService';
+import { createTodoItem } from './todoService';
 
 let testDb: QingJiDB;
 let seq = 0;
@@ -369,5 +372,53 @@ describe('Bill import/export, deduplication, batch rollback & two-stage backup',
     const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet);
     expect(rows).toHaveLength(1);
     expect(rows[0]['分类']).toBe('日常支出/三餐');
+  });
+
+  it('round-trips todoItems and preferences.workbenchQuickActions through export, validate, and restore', async () => {
+    await createTodoItem(
+      {
+        title: '提交实验室周报',
+        category: 'lab',
+        priority: 'high',
+        dueDate: '2027-01-08',
+        pinned: true,
+        checklist: [{ id: 'chk_1', text: '整理图 2', done: true }]
+      },
+      testDb
+    );
+    await savePreferences(
+      {
+        workbenchQuickActions: ['ai_quick', 'record_expense', 'add_todo', 'care_checkin'],
+        workbenchHiddenWidgets: ['reimburse']
+      },
+      testDb
+    );
+
+    const backupJson = await exportBackupJson(testDb);
+    const parsed = validateBackupPayload(backupJson);
+    expect(parsed.data.todoItems).toHaveLength(1);
+    expect(parsed.data.preferences?.workbenchQuickActions).toEqual([
+      'ai_quick',
+      'record_expense',
+      'add_todo',
+      'care_checkin'
+    ]);
+
+    await testDb.todoItems.clear();
+    await savePreferences({ workbenchQuickActions: ['record_expense', 'add_drink', 'add_todo', 'sleep_import'] }, testDb);
+
+    await restoreBackupJson(backupJson, testDb);
+    const restoredTodos = await testDb.todoItems.toArray();
+    expect(restoredTodos).toHaveLength(1);
+    expect(restoredTodos[0].title).toBe('提交实验室周报');
+    expect(restoredTodos[0].checklist?.[0].done).toBe(true);
+    const restoredPrefs = await getPreferences(testDb);
+    expect(restoredPrefs.workbenchQuickActions).toEqual([
+      'ai_quick',
+      'record_expense',
+      'add_todo',
+      'care_checkin'
+    ]);
+    expect(restoredPrefs.workbenchHiddenWidgets).toEqual(['reimburse']);
   });
 });

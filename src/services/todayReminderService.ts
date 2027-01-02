@@ -3,12 +3,14 @@ import type {
   ConsumableItem,
   Debt,
   FixedExpensePlan,
+  TodoItem,
   WishlistItem
 } from '../types';
 import { daysBetween, getLocalDateString, isValidDateString } from '../utils/date';
 import { isPlanDueSoonOrOverdue } from './fixedPlanService';
 
 export type TodayReminderCategory =
+  | 'todos'
   | 'supplements'
   | 'careRoutines'
   | 'fixedPlans'
@@ -35,6 +37,7 @@ export interface TodayRemindersInput {
   fixedPlans: FixedExpensePlan[];
   wishlistItems: WishlistItem[];
   debts: Debt[];
+  todoItems?: TodoItem[];
   todayStr?: string;
   nowMs?: number;
   fixedPlanWindowDays?: number;
@@ -110,7 +113,19 @@ export function computeTodayReminders(input: TodayRemindersInput): TodayReminder
     return daysBetween(todayStr, debt.dueDate) <= debtWindowDays;
   });
 
+  // 6. 今日到期或已逾期的未完成待办（忽略备忘 memo 与已完成项）
+  const dueTodos = (input.todoItems ?? []).filter(
+    (item) =>
+      item.kind === 'todo' &&
+      item.status === 'open' &&
+      Boolean(item.dueDate) &&
+      isValidDateString(item.dueDate!) &&
+      daysBetween(todayStr, item.dueDate!) <= 0
+  );
+  const overdueTodoCount = dueTodos.filter((item) => daysBetween(todayStr, item.dueDate!) < 0).length;
+
   const counts: Record<TodayReminderCategory, number> = {
+    todos: dueTodos.length,
     supplements: pendingSupplements.length,
     careRoutines: dueCareRoutines.length,
     fixedPlans: dueFixedPlans.length,
@@ -119,6 +134,15 @@ export function computeTodayReminders(input: TodayRemindersInput): TodayReminder
   };
 
   const items: TodayReminderItem[] = [];
+  if (counts.todos > 0) {
+    items.push({
+      category: 'todos',
+      label: `待办到期 ${counts.todos} 项`,
+      count: counts.todos,
+      detail: overdueTodoCount > 0 ? `含 ${overdueTodoCount} 项已逾期` : '今日到期待完成',
+      tone: overdueTodoCount > 0 ? 'rose' : 'amber'
+    });
+  }
   if (counts.fixedPlans > 0) {
     items.push({
       category: 'fixedPlans',
@@ -166,7 +190,7 @@ export function computeTodayReminders(input: TodayRemindersInput): TodayReminder
   }
 
   const totalCount =
-    counts.supplements + counts.careRoutines + counts.fixedPlans + counts.wishlist + counts.debts;
+    counts.todos + counts.supplements + counts.careRoutines + counts.fixedPlans + counts.wishlist + counts.debts;
 
   return {
     totalCount,

@@ -205,6 +205,7 @@ describe('Today reminder aggregation service', () => {
     });
 
     expect(res.counts).toEqual({
+      todos: 0,
       supplements: 1,
       careRoutines: 1,
       fixedPlans: 1,

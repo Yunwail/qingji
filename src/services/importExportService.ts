@@ -1247,6 +1247,35 @@ const BackupDataSchema = z.object({
       })
     )
     .optional(),
+  todoItems: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        title: z.string().min(1),
+        note: z.string(),
+        category: z.enum(['lab', 'love', 'daily', 'memo']),
+        kind: z.enum(['todo', 'memo']),
+        status: z.enum(['open', 'done']),
+        priority: z.enum(['high', 'normal', 'low']),
+        dueDate: z.string().refine(isValidDateString, '无效日期').optional(),
+        dueTime: z.string().optional(),
+        pinned: z.boolean().optional(),
+        checklist: z
+          .array(
+            z.object({
+              id: z.string().min(1),
+              text: z.string(),
+              done: z.boolean()
+            })
+          )
+          .optional(),
+        linkedTransactionId: z.string().optional(),
+        completedAt: z.number().optional(),
+        createdAt: z.number(),
+        updatedAt: z.number()
+      })
+    )
+    .optional(),
   customDrinkPresets: z
     .array(
       z.object({
@@ -1300,6 +1329,23 @@ const BackupDataSchema = z.object({
       weeklyUnhealthyDrinkLimit: z.number().int().nonnegative().optional(),
       dailySugarLimitG: z.number().positive().optional(),
       countModerateAsUnhealthy: z.boolean().optional(),
+      workbenchQuickActions: z
+        .array(
+          z.enum([
+            'record_expense',
+            'ai_quick',
+            'add_drink',
+            'add_todo',
+            'supplement_checkin',
+            'sleep_import',
+            'care_checkin',
+            'reimburse_center',
+            'fixed_plans',
+            'ledger_stats'
+          ])
+        )
+        .optional(),
+      workbenchHiddenWidgets: z.array(z.enum(['budget', 'caffeine', 'todo', 'reimburse'])).optional(),
       lastBackupAt: z.number().nullable(),
       lastBackupTxCount: z.number().int().nonnegative()
     })
@@ -1343,6 +1389,7 @@ export async function exportBackupJson(
     wishlistItems,
     sleepRecords,
     careRoutines,
+    todoItems,
     customDrinkPresets,
     drinkResistLogs,
     merchantAliasRules,
@@ -1365,6 +1412,7 @@ export async function exportBackupJson(
     targetDb.wishlistItems.toArray(),
     targetDb.sleepRecords.toArray(),
     targetDb.careRoutines.toArray(),
+    targetDb.todoItems.toArray(),
     getCustomDrinkPresets(targetDb),
     getDrinkResistLogs(targetDb),
     getMerchantAliasRules(targetDb),
@@ -1407,6 +1455,7 @@ export async function exportBackupJson(
     wishlistItems,
     sleepRecords,
     careRoutines,
+    todoItems,
     customDrinkPresets,
     drinkResistLogs,
     merchantAliasRules,
@@ -1450,6 +1499,7 @@ export async function emergencyDumpAllTablesJson(targetDb: QingJiDB = db): Promi
     ['wishlistItems', () => targetDb.wishlistItems.toArray()],
     ['sleepRecords', () => targetDb.sleepRecords.toArray()],
     ['careRoutines', () => targetDb.careRoutines.toArray()],
+    ['todoItems', () => targetDb.todoItems.toArray()],
     [
       'settings',
       async () => {
@@ -1581,6 +1631,7 @@ export async function restoreBackupJson(
         targetDb.wishlistItems,
         targetDb.sleepRecords,
         targetDb.careRoutines,
+        targetDb.todoItems,
         targetDb.settings
       ],
       async () => {
@@ -1601,6 +1652,7 @@ export async function restoreBackupJson(
         await targetDb.wishlistItems.clear();
         await targetDb.sleepRecords.clear();
         await targetDb.careRoutines.clear();
+        await targetDb.todoItems.clear();
 
         if (data.accounts.length > 0) await targetDb.accounts.bulkAdd(data.accounts);
         if (data.categories.length > 0) await targetDb.categories.bulkAdd(data.categories);
@@ -1619,6 +1671,7 @@ export async function restoreBackupJson(
         if (data.wishlistItems && data.wishlistItems.length > 0) await targetDb.wishlistItems.bulkAdd(data.wishlistItems);
         if (data.sleepRecords && data.sleepRecords.length > 0) await targetDb.sleepRecords.bulkAdd(data.sleepRecords);
         if (data.careRoutines && data.careRoutines.length > 0) await targetDb.careRoutines.bulkAdd(data.careRoutines);
+        if (data.todoItems && data.todoItems.length > 0) await targetDb.todoItems.bulkAdd(data.todoItems);
 
         if (data.preferences) {
           await targetDb.settings.put({ key: 'preferences', value: data.preferences });
